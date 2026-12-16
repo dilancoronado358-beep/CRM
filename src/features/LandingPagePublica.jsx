@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { FormularioPublico } from "./FormularioPublico";
 import { sb as supa } from "../hooks/useSupaState";
+import { belongsToOrg, orgTagFromUuid, OWNER_ORG_ID } from "../utils/tenant";
 
 // ─── Form inside landing page ─────────────────────────────────────────────────
 const LeadForm = ({ accent, org_id }) => {
@@ -14,22 +15,27 @@ const LeadForm = ({ accent, org_id }) => {
     if (!v.nombre || !v.email) return;
     setSending(true);
     try {
-      const cid = "c_lp_" + Date.now();
+      const targetOrg = org_id || OWNER_ORG_ID;
+      const tag = targetOrg !== OWNER_ORG_ID ? orgTagFromUuid(targetOrg) : "";
+      const cid = `c_lp_${tag}${Date.now()}`;
       await supa.from("contactos").insert({
-        id: cid, nombre: v.nombre, email: v.email, empresa: v.empresa || "", estado: "lead",
+        id: cid, org_id: targetOrg, nombre: v.nombre, email: v.email, empresa: v.empresa || "", estado: "lead",
         fuente: "Landing Page Web",
         creado: new Date().toISOString().slice(0, 10),
         ultimo_contacto: new Date().toISOString().slice(0, 10),
         avatar: v.nombre.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "LP",
-        color: "#111111"
+        color: "#111111",
+        custom_fields: { __org_id: targetOrg }
       });
-      const { data: pls } = await supa.from("pipelines").select("id, etapas").limit(1);
-      const pl = pls?.[0];
+      const { data: allPls } = await supa.from("pipelines").select("id, etapas, org_id").eq("org_id", targetOrg);
+      const pls = (allPls || []).filter(p => belongsToOrg(p, targetOrg, "pipelines"));
+      const pl = pls[0];
       await supa.from("deals").insert({
-        id: "d_lp_" + Date.now(), titulo: `Demo: ${v.nombre}`, contacto_id: cid,
+        id: `d_lp_${tag}${Date.now()}`, org_id: targetOrg, titulo: `Demo: ${v.nombre}`, contacto_id: cid,
         pipeline_id: pl?.id || "", etapa_id: pl?.etapas?.[0]?.id || "",
         valor: 0, prob: 15, fecha_cierre: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
         etiquetas: ["landing_page"],
+        custom_fields: { __org_id: targetOrg },
         creado: new Date().toISOString().slice(0, 10), notas: `Lead web: ${v.nombre} · ${v.email} · ${v.empresa}`
       });
       setSent(true);
@@ -318,11 +324,11 @@ export const LandingPagePublica = ({ siteSlug }) => {
       <div style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: "auto", overflow: "hidden" }}>
         {(page.floatingElements || []).map(f => {
           if (f.type === "popup") return null;
-          
+
           const z = f.zIndex !== undefined ? f.zIndex : 10;
           const scale = (f.scale || 100) / 100;
           const style = { position: "absolute", left: `${f.x || 50}%`, top: `${f.y || 50}%`, transform: `translate(-50%, -50%) scale(${scale})`, zIndex: z, pointerEvents: "auto" };
-          
+
           if (f.type === "text") {
             return <div key={f.id} style={{ ...style, background: "rgba(255,255,255,0.9)", backdropFilter: "blur(10px)", padding: "12px 20px", borderRadius: 12, boxShadow: "0 10px 25px rgba(0,0,0,0.1)", fontSize: 14, fontWeight: 600, color: "#111827", border: "1px solid rgba(0,0,0,0.05)", whiteSpace: "pre-wrap" }}>{f.content}</div>;
           } else if (f.type === "image") {

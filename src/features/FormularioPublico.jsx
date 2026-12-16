@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from "react";
 import { sileo as toast } from "../utils/sileo";
 import { createClient } from "@supabase/supabase-js";
 import { sb as supa } from "../hooks/useSupaState";
+import { extractRowOrgId, belongsToOrg, orgTagFromUuid, OWNER_ORG_ID } from "../utils/tenant";
 
 export const FormularioPublico = ({ formId, embed = false }) => {
   const [form, setForm] = useState(null);
@@ -25,7 +26,7 @@ export const FormularioPublico = ({ formId, embed = false }) => {
         const rawCampos = cfg.campos ?? cnt.campos ?? [];
         const campos = Array.isArray(rawCampos) ? rawCampos : JSON.parse(rawCampos || "[]");
         const apariencia = (cfg.apariencia && typeof cfg.apariencia === "object") ? cfg.apariencia : {};
-        setForm({ ...cfg, id: lpRow.id, nombre: lpRow.nombre || cfg.nombre || "Formulario", campos, apariencia });
+        setForm({ ...cfg, id: lpRow.id, org_id: extractRowOrgId(lpRow, "landing_pages"), nombre: lpRow.nombre || cfg.nombre || "Formulario", campos, apariencia });
       } else {
         setError("Formulario no encontrado.");
       }
@@ -76,27 +77,32 @@ export const FormularioPublico = ({ formId, embed = false }) => {
     const telefono = (telCampo && values[telCampo.id]) || "";
 
     try {
-      const contactoId = "c_web_" + Date.now();
+      const formOrgId = form?.org_id || OWNER_ORG_ID;
+      const tag = formOrgId !== OWNER_ORG_ID ? orgTagFromUuid(formOrgId) : "";
+      const contactoId = `c_web_${tag}${Date.now()}`;
       await supa.from("contactos").insert({
-        id: contactoId, nombre, email, telefono, estado: "lead",
+        id: contactoId, org_id: formOrgId, nombre, email, telefono, estado: "lead",
         fuente: `Formulario: ${form.nombre}`,
         creado: new Date().toISOString().slice(0, 10),
         ultimo_contacto: new Date().toISOString().slice(0, 10),
         avatar: nombre.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "LD",
-        color: "#111111"
+        color: "#111111",
+        custom_fields: { __org_id: formOrgId }
       });
 
-      const { data: pipelines } = await supa.from("pipelines").select("id, etapas");
-      const pl = (pipelines || []).find(p => p.id === form.pipeline_id) || pipelines?.[0];
+      const { data: allPipelines } = await supa.from("pipelines").select("id, etapas, org_id").eq("org_id", formOrgId);
+      const pipelines = (allPipelines || []).filter(p => belongsToOrg(p, formOrgId, "pipelines"));
+      const pl = pipelines.find(p => p.id === form.pipeline_id) || pipelines[0];
       const etapas = pl?.etapas || [];
 
-      const dealId = "d_web_" + Date.now();
+      const dealId = `d_web_${tag}${Date.now()}`;
       await supa.from("deals").insert({
-        id: dealId, titulo: `Lead Web: ${nombre}`, contacto_id: contactoId,
+        id: dealId, org_id: formOrgId, titulo: `Lead Web: ${nombre}`, contacto_id: contactoId,
         pipeline_id: form.pipeline_id || pl?.id || "", etapa_id: etapas[0]?.id || "",
         valor: 0, prob: 10, fecha_cierre: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
         etiquetas: ["lead_web", "formulario"],
         creado: new Date().toISOString().slice(0, 10),
+        custom_fields: { __org_id: formOrgId },
         notas: `Recibido por formulario "${form.nombre}". Campos:\n` +
           form.campos.filter(c => c.tipo !== 'section').map((c) => `- ${c.etiqueta}: ${values[c.id] || "(vacío)"}`).join("\n"),
       });

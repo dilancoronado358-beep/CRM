@@ -1,7 +1,15 @@
 import { T } from "./theme";
+import { OWNER_ORG_ID, getActiveOrgIdFromStorage, orgTagFromUuid } from "./utils/tenant";
 
-// Generador de ID aleatorio persistente
-export const uid = () => Math.random().toString(36).substr(2, 9);
+// Generador de ID aleatorio persistente (incluye etiqueta de organización para aislamiento multi-tenant)
+export const uid = () => {
+  const rand = Math.random().toString(36).substr(2, 9);
+  const activeOrg = getActiveOrgIdFromStorage();
+  if (activeOrg && activeOrg !== OWNER_ORG_ID) {
+    return `${orgTagFromUuid(activeOrg)}${rand}`;
+  }
+  return rand;
+};
 
 // Generador de UUID para base de datos
 export const uuid = () => (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {

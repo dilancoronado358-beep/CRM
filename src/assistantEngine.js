@@ -1711,10 +1711,10 @@ export async function executeTool(tool, args = {}, ctx = {}) {
 
       case "system_action": {
         if (args.action === "theme_dark" || args.action === "theme_light") {
-          const themeId = args.action === "theme_dark" ? "dark" : "light";
+          const themeId = args.action === "theme_dark" ? "matte" : "light";
           applyTheme?.(themeId);
           localStorage.setItem("crm_theme", themeId);
-          return { ok: true, badge: "Apariencia", title: themeId === "dark" ? "Modo oscuro aplicado." : "Modo claro corporativo aplicado." };
+          return { ok: true, badge: "Apariencia", title: themeId === "matte" ? "Tema Negro Mate aplicado." : "Tema Light aplicado." };
         }
         if (args.action === "reload") {
           await recargar?.();

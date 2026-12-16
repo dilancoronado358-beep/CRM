@@ -27,6 +27,7 @@ dist-ssr
 .env.*
 
 server/tg-sessions/
+server/meta-sessions/
 server/whatsapp-media/
 server/server_log.txt
 server/.wwebjs_auth/

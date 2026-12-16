@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSupaState, sb } from "./hooks/useSupaState";
-import { T, applyTheme } from "./theme";
+import { T, applyTheme, resolveThemeId } from "./theme";
 import { getApiUrl } from "./utils";
 
 import { Av, Btn, ControlSegmentado, IndSupa, Ico, SpotlightSearch, ConfirmModal } from "./components/ui";
@@ -52,6 +52,9 @@ import { ChatFacebook } from "./features/ChatFacebook";
 
 // Qualifi Bot AI
 import { QualifiBot } from "./components/QualifiBot";
+import { SubscriptionBanner, SubscriptionLockScreen, RenewalModal } from "./components/SubscriptionGuard";
+import { OWNER_ORG_ID, evaluateOrgAccess } from "./utils/suscripcion";
+import { canAccessWhatsAppAccount } from "./utils/whatsappAccess";
 
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 // DICCIONARIO GLOBAL COMPLETO  (es = clave, en/ru/fr = traducciones)
@@ -262,7 +265,7 @@ const DICT = {
 export default function App() {
   const { db, setDb, session, estadoSupa, cargando, cargandoFondo, isAppReady, guardarEnSupa, eliminarDeSupa, sendBroadcast, isRecoveryMode, setIsRecoveryMode, recargar } = useSupaState();
   
-  const currentThemeId = db?.usuario?.tema || localStorage.getItem("crm_theme") || "dark";
+  const currentThemeId = resolveThemeId(db?.usuario?.tema || localStorage.getItem("crm_theme") || "light");
   const logoUrl = currentThemeId === 'light'
     ? "/brand/logo-dark.png" // Logo oscuro (para fondo claro)
     : "/brand/logo-light.png"; // Logo claro (para fondo oscuro)
@@ -280,23 +283,121 @@ export default function App() {
   const [logoutGlobal, setLogoutGlobal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showRenewalModal, setShowRenewalModal] = useState(false);
+  const [previewLockOwner, setPreviewLockOwner] = useState(false);
   const userMenuRef = useRef(null);
   const socketRef = useRef(null);
-
-
-  // SOCKET GLOBAL PARA NOTIFICACIONES
+  const waAccessCtxRef = useRef({ accounts: [], usuario: null });
   useEffect(() => {
-    const socket = io(getApiUrl(db));
+    waAccessCtxRef.current = { accounts: db.whatsapp_accounts || [], usuario: db.usuario || null };
+  }, [db.whatsapp_accounts, db.usuario]);
+
+
+  // SOCKET GLOBAL PARA NOTIFICACIONES Y SINCRONIZACIÓN EN VIVO DE ROLES / PERMISOS / ORGANIZACIONES
+  useEffect(() => {
+    const socket = io(getApiUrl(db), { transports: ["websocket", "polling"] });
+
+    const joinRoom = () => {
+      const orgId = waAccessCtxRef.current?.usuario?.org_id;
+      if (orgId) socket.emit("join_org", orgId);
+    };
+    socket.on("connect", joinRoom);
+    if (socket.connected) joinRoom();
 
     socket.on("whatsapp_message", (msg) => {
       if (!msg.fromMe) {
+        const msgAccId = msg.accountId || msg.account_id;
+        const { accounts, usuario } = waAccessCtxRef.current;
+        if (msgAccId) {
+          const accObj = accounts.find(a => String(a.id) === String(msgAccId));
+          if (!accObj || !canAccessWhatsAppAccount(accObj, usuario)) return;
+        }
         sileo.info({
           title: "Nuevo WhatsApp",
-          description: msg.body.length > 50 ? msg.body.slice(0, 50) + "..." : msg.body,
+          description: (msg.body || "").length > 50 ? msg.body.slice(0, 50) + "..." : (msg.body || "Nuevo mensaje"),
         });
       }
     });
+
+    // Actualización instantánea de rol / permisos / creación de usuario (solo misma organización)
+    socket.on("crm_user_updated", (updatedUser) => {
+      if (!updatedUser) return;
+      setDb(prev => {
+        const activeOrg = prev.usuario?.org_id;
+        if (activeOrg && updatedUser.org_id && String(updatedUser.org_id).toLowerCase() !== String(activeOrg).toLowerCase()) {
+          return prev;
+        }
+        const list = prev.usuariosApp || [];
+        const exists = list.some(u =>
+          (updatedUser.id && u.id === updatedUser.id) || (updatedUser.email && u.email?.toLowerCase() === updatedUser.email.toLowerCase())
+        );
+        const nextUsers = exists
+          ? list.map(u =>
+              (updatedUser.id && u.id === updatedUser.id) || (updatedUser.email && u.email?.toLowerCase() === updatedUser.email.toLowerCase())
+                ? { ...u, ...updatedUser }
+                : u
+            )
+          : [...list, updatedUser];
+        let nextUsuario = prev.usuario;
+        if (prev.usuario && (
+          (updatedUser.id && prev.usuario.id === updatedUser.id) ||
+          (updatedUser.email && prev.usuario.email?.toLowerCase() === updatedUser.email.toLowerCase())
+        )) {
+          nextUsuario = { ...prev.usuario, ...updatedUser };
+          try { localStorage.setItem("crm_usuario_activo", JSON.stringify(nextUsuario)); } catch (_) {}
+        }
+        return { ...prev, usuariosApp: nextUsers, usuario: nextUsuario };
+      });
+    });
+
+    // Actualización instantánea de visibilidad/estado de canales WhatsApp (solo misma organización)
+    socket.on("crm_wa_account_updated", (payload) => {
+      if (!payload) return;
+      setDb(prev => {
+        const activeOrg = prev.usuario?.org_id;
+        const payloadOrg = payload.org_id || payload.account?.org_id;
+        if (activeOrg && payloadOrg && String(payloadOrg).toLowerCase() !== String(activeOrg).toLowerCase()) {
+          return prev;
+        }
+        const list = prev.whatsapp_accounts || [];
+        if (payload.action === "delete" && payload.id) {
+          return { ...prev, whatsapp_accounts: list.filter(a => a.id !== payload.id) };
+        }
+        if (payload.account?.id) {
+          const exists = list.some(a => a.id === payload.account.id);
+          return {
+            ...prev,
+            whatsapp_accounts: exists
+              ? list.map(a => a.id === payload.account.id ? { ...a, ...payload.account } : a)
+              : [...list, payload.account]
+          };
+        }
+        return prev;
+      });
+    });
+
+    // Actualización instantánea de bloqueo/avisos de organización (solo org activa o dueño global)
+    socket.on("crm_org_updated", ({ org }) => {
+      if (!org?.id) return;
+      setDb(prev => {
+        const activeOrg = prev.usuario?.org_id;
+        const isOwner = String(activeOrg || "").toLowerCase() === OWNER_ORG_ID || Boolean(prev.usuario?.id && localStorage.getItem("crm_owner_id") === prev.usuario.id);
+        if (!isOwner && String(org.id).toLowerCase() !== String(activeOrg || "").toLowerCase()) {
+          return prev;
+        }
+        const list = prev.organizacion || [];
+        const exists = list.some(o => o.id === org.id);
+        return {
+          ...prev,
+          organizacion: exists ? list.map(o => o.id === org.id ? { ...o, ...org } : o) : [...list, org]
+        };
+      });
+    });
+
     socketRef.current = socket;
+    window.emitCrmSync = (event, payload) => {
+      try { socketRef.current?.emit(event, payload); } catch (_) {}
+    };
 
     // Listener para disparar workflows desde useSupaState (CustomEvent Fallback)
     const handleSupaDealUpdate = (e) => {
@@ -310,9 +411,17 @@ export default function App() {
 
     return () => {
       window.removeEventListener('supa-deal-updated', handleSupaDealUpdate);
+      if (window.emitCrmSync) delete window.emitCrmSync;
       socket.disconnect();
     };
   }, []);
+
+  // Unirse a la sala de la organización en cuanto cargue o cambie org_id
+  useEffect(() => {
+    if (db.usuario?.org_id && socketRef.current?.connected) {
+      socketRef.current.emit("join_org", db.usuario.org_id);
+    }
+  }, [db.usuario?.org_id]);
 
   // Recordatorios de Tareas del Día
   useEffect(() => {
@@ -342,7 +451,7 @@ export default function App() {
 
   useEffect(() => {
     // Apply theme on mount and whenever user changes it
-    const themeId = db.usuario?.tema || localStorage.getItem("crm_theme") || "dark";
+    const themeId = resolveThemeId(db.usuario?.tema || localStorage.getItem("crm_theme") || "light");
     applyTheme(themeId);
   }, [db.usuario?.tema]);
 
@@ -563,8 +672,59 @@ export default function App() {
   const grp = MODULOS.reduce((acc, m) => { (acc[m.role] = acc[m.role] || []).push(m); return acc; }, {});
   const ModuloActivo = MODULOS.find(m => m.id === modulo)?.comp || Dashboard;
 
-  const esAdminGlobal = db.usuario?.org_id === '00000000-0000-0000-0000-000000000001';
-  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal, recargar, applyTheme };
+  const esAdminGlobal = db.usuario?.org_id === OWNER_ORG_ID;
+  const isOwnerAuditing = !esAdminGlobal && Boolean(db.usuario?.id && localStorage.getItem("crm_owner_id") === db.usuario.id);
+  const orgActiva = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || null;
+  const orgAccess = orgActiva ? evaluateOrgAccess(orgActiva) : null;
+
+  const handleReturnToOwnerOrg = async () => {
+    try {
+      const userUpdate = { ...db.usuario, org_id: OWNER_ORG_ID };
+      const { error } = await guardarEnSupa("usuariosApp", userUpdate);
+      if (!error) {
+        sessionStorage.removeItem("crm_db_cache");
+        localStorage.setItem("crm_usuario_activo", JSON.stringify(userUpdate));
+        window.location.reload();
+      }
+    } catch (_) {}
+  };
+
+  const handleDirectLogout = () => {
+    setLoggingOut(true);
+    Promise.race([
+      sb.auth.signOut({ scope: "local" }),
+      new Promise(r => setTimeout(r, 1500))
+    ]).finally(() => {
+      localStorage.removeItem("crm_usuario_activo");
+      localStorage.removeItem("crm_theme");
+      localStorage.removeItem("crm_owner_id");
+      Object.keys(localStorage).forEach(key => {
+        if (key.startsWith("sb-") && key.endsWith("-auth-token")) localStorage.removeItem(key);
+      });
+      sessionStorage.clear();
+      window.location.href = window.location.origin + window.location.pathname;
+    });
+  };
+
+  // Bloqueo automático en tiempo real para organizaciones vencidas o desactivadas (nunca bloquea al dueño)
+  if (orgActiva && orgAccess?.bloqueada && !esAdminGlobal && !isOwnerAuditing) {
+    return (
+      <>
+        <SubscriptionLockScreen
+          org={orgActiva}
+          access={orgAccess}
+          usuario={db.usuario}
+          logoUrl={logoUrl}
+          onLogout={handleDirectLogout}
+          guardarEnSupa={guardarEnSupa}
+          setDb={setDb}
+        />
+        <Toaster position="top-center" theme="dark" />
+      </>
+    );
+  }
+
+  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
 
   return (
     <div style={{ display: "flex", height: "100vh", background: T.bg0, color: T.white }}>
@@ -691,7 +851,9 @@ export default function App() {
               >
                 <div style={{ textAlign: "right" }}>
                   <div style={{ fontSize: 13, fontWeight: 600, color: T.white, lineHeight: 1.2 }}>{db.usuario?.name?.split(" ")[0]}</div>
-                  <div style={{ fontSize: 11, color: T.whiteDim, lineHeight: 1.2 }}>{db.usuario?.role === 'admin' ? 'Administrador' : 'Agente'}</div>
+                  <div style={{ fontSize: 11, color: T.whiteDim, lineHeight: 1.2 }}>
+                    {db.usuario?.role === 'admin' ? 'Administrador' : db.usuario?.role === 'manager' ? 'Manager' : 'Ventas'}
+                  </div>
                 </div>
                 {db.usuario?.profilePic ? (
                   <img src={db.usuario.profilePic} alt="avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", border: `1.5px solid ${T.borderHi}` }} />
@@ -732,6 +894,18 @@ export default function App() {
           </div>
         </div>
 
+        {/* BANNER DE PRUEBA / SUSCRIPCIÓN / RENOVACIÓN */}
+        {orgActiva && orgAccess && (
+          <SubscriptionBanner
+            org={orgActiva}
+            access={orgAccess}
+            isOwnerAuditing={isOwnerAuditing}
+            onOpenRenewal={() => setShowRenewalModal(true)}
+            onPreviewLock={() => setPreviewLockOwner(true)}
+            onReturnOwner={handleReturnToOwnerOrg}
+          />
+        )}
+
         {/* AREA DE TRABAJO */}
         <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px", position: "relative", background: T.bg0 }}>
           {/* Mantener WhatsApp montado en segundo plano para cambiar de pestaña al instante sin recargar chats ni perder audios/fotos */}
@@ -747,6 +921,30 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {/* MODAL RENOVACIÓN DE SUSCRIPCIÓN */}
+      <RenewalModal
+        open={showRenewalModal}
+        onClose={() => setShowRenewalModal(false)}
+        org={orgActiva}
+        usuario={db.usuario}
+        guardarEnSupa={guardarEnSupa}
+        setDb={setDb}
+      />
+
+      {/* PREVIEW DE BLOQUEO PARA EL DUEÑO EN MODO AUDITORÍA */}
+      {previewLockOwner && orgActiva && orgAccess && (
+        <SubscriptionLockScreen
+          org={orgActiva}
+          access={orgAccess}
+          usuario={db.usuario}
+          logoUrl={logoUrl}
+          previewMode
+          onClosePreview={() => setPreviewLockOwner(false)}
+          guardarEnSupa={guardarEnSupa}
+          setDb={setDb}
+        />
+      )}
 
       {/* GLOBAL OMNIBAR */}
       <SpotlightSearch

@@ -300,11 +300,10 @@ export const Campo = ({ label, children, col = 1, style = {} }) => (
   </div>
 );
 
-export const Modal = ({ open, onClose, title, children, width = 640 }) => {
-  if (open) console.log("ðŸ”˜ [DEBUG] Abriendo Modal:", title);
+export const Modal = ({ open, onClose, title, children, width = 640, zIndex = 90000 }) => {
   if (!open) return null;
   return createPortal(
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.7)", backdropFilter: "blur(12px)", zIndex: 90000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .3s" }}>
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.7)", backdropFilter: "blur(12px)", zIndex, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .3s" }}>
       <div onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, width: "100%", maxWidth: `min(${width}px, 94vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-premium)", animation: "slideIn .2s ease-out" }}>
         <div style={{ padding: "20px 28px", borderBottom: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
           <span style={{ fontWeight: 800, fontSize: 18, color: T.white, letterSpacing: "-.02em" }}>{title}</span>

@@ -5,8 +5,9 @@ import { io } from "socket.io-client";
 import { useSupaState, sb } from "../hooks/useSupaState";
 import { sileo as toast } from "../utils/sileo";
 import { getApiUrl, uid } from "../utils";
+import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 
-export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo }) {
+export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, recargar }) {
   const [waConnected, setWaConnected] = useState(false);
   const [waQR, setWaQR] = useState("");
   const socketRef = useRef(null);
@@ -72,19 +73,19 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   const [selectedAccountId, setSelectedAccountId] = useState(null);
   const [waStatuses, setWaStatuses] = useState({}); // { [accId]: { ready, qr } }
 
-  // Filtrar cuentas a las que el usuario tiene acceso
-  const misCuentas = (db.whatsapp_accounts || []).filter(acc => {
-    const esAdmin = db.usuario?.role === 'admin';
-    const esDueno = acc.user_id === db.usuario?.id;
-    const esPublico = acc.acceso === 'todos';
-    return esAdmin || esDueno || esPublico;
-  });
+  // Filtrar cuentas a las que el usuario tiene acceso (Privado = solo dueño)
+  const misCuentas = getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario);
+  const misCuentasIdsKey = misCuentas.map(c => c.id).join(",");
 
   useEffect(() => {
-    if (!selectedAccountId && misCuentas.length > 0) {
-      setSelectedAccountId(misCuentas[0].id);
+    const valid = misCuentas.some(c => c.id === selectedAccountId);
+    if (!valid) {
+      setSelectedAccountId(misCuentas[0]?.id || null);
+      setChats([]);
+      setActiveChatId(null);
+      setMessages({});
     }
-  }, [misCuentas]);
+  }, [misCuentasIdsKey, selectedAccountId]);
 
   useEffect(() => {
     if (socketRef.current) socketRef.current.disconnect();
@@ -105,8 +106,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       misCuentas.forEach(acc => {
         socket.emit('get_whatsapp_status', { accountId: acc.id });
       });
-      if (selectedAccountId) {
-        socket.emit('get_whatsapp_chats', { accountId: selectedAccountId });
+      if (selectedAccountId && misCuentas.some(c => c.id === selectedAccountId)) {
+        socket.emit('get_whatsapp_chats', { accountId: selectedAccountId, userId: db.usuario?.id });
       }
     };
 
@@ -124,56 +125,82 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
     socket.on('whatsapp_ready', ({ accountId }) => {
       setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: true } }));
-      if (accountId === selectedAccountId) {
-        socket.emit('get_whatsapp_chats', { accountId });
+      if (accountId === selectedAccountId && misCuentas.some(c => c.id === accountId)) {
+        socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
+      }
+    });
+
+    const normTs = (t) => {
+      const n = Number(t) || 0;
+      if (!n || isNaN(n)) return 0;
+      return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+    };
+
+    const sortWaChats = (arr) => [...arr].sort((a, b) => {
+      const aPin = Number(a.pinTime) || (a.pinned ? 1 : 0);
+      const bPin = Number(b.pinTime) || (b.pinned ? 1 : 0);
+      if (Boolean(bPin) !== Boolean(aPin)) return bPin ? 1 : -1;
+      if (aPin && bPin && aPin !== bPin) return bPin - aPin;
+      const tDiff = normTs(b.timestamp) - normTs(a.timestamp);
+      if (tDiff !== 0) return tDiff;
+      return (a.waOrder ?? 9999) - (b.waOrder ?? 9999);
+    });
+
+    socket.on('whatsapp_access_denied', ({ accountId }) => {
+      if (String(accountId) === String(selectedAccountId)) {
+        setChats([]);
+        setActiveChatId(null);
+        setMessages({});
       }
     });
 
     socket.on('whatsapp_chats_list', ({ accountId, chats: list }) => {
       addLog('CHATS_LIST_REC', { accountId, receivedCount: list?.length, activeAcc: selectedAccountId });
-      if (String(accountId) === String(selectedAccountId)) {
+      if (String(accountId) === String(selectedAccountId) && misCuentas.some(c => String(c.id) === String(accountId))) {
         setChats(prev => {
-          const newChats = [...prev];
-          (list || []).forEach(inc => {
-            const idx = newChats.findIndex(c => cleanId(c.id._serialized) === cleanId(inc.id._serialized));
-            if (idx >= 0) {
-              // Preservar name si el entrante no lo tiene, o actualizar si el entrante es mejor
-              if (inc.name && inc.name !== inc.id.user) newChats[idx].name = inc.name;
-              if (inc.phone) newChats[idx].phone = inc.phone;
-              if (inc.lastMessage) newChats[idx].lastMessage = inc.lastMessage;
-              newChats[idx].timestamp = inc.timestamp;
-            } else {
-              newChats.push(inc);
-            }
+          // Usar el listado vivo del VPS como fuente autoritativa exacta (mismo orden que WhatsApp principal)
+          const prevMap = new Map(prev.map(c => [cleanId(c.id?._serialized), c]));
+          const reconciled = (list || []).map((inc, idx) => {
+            const old = prevMap.get(cleanId(inc.id?._serialized));
+            const incTs = normTs(inc.timestamp);
+            return {
+              ...inc,
+              name: (inc.name && inc.name !== inc.id?.user) ? inc.name : (old?.name || inc.name),
+              phone: inc.phone || old?.phone || '',
+              pinned: Boolean(inc.pinned),
+              pinTime: Number(inc.pinTime) || (inc.pinned ? 1 : 0),
+              waOrder: inc.waOrder ?? idx,
+              timestamp: incTs,
+              lastMessage: inc.lastMessage || old?.lastMessage
+            };
           });
-          return newChats.sort((a, b) => b.timestamp - a.timestamp);
+          return sortWaChats(reconciled);
         });
         setSyncError("");
-        (list || []).forEach(c => socket.emit('whatsapp_get_avatar', { accountId, chatId: c.id._serialized }));
+        (list || []).slice(0, 40).forEach(c => socket.emit('whatsapp_get_avatar', { accountId, chatId: c.id._serialized }));
       }
     });
 
     // Cuando WA termina de sincronizar el historial completo, recargamos los chats automáticamente
     socket.on('whatsapp_chats_ready', ({ accountId }) => {
-      if (accountId === selectedAccountId) {
-        socket.emit('get_whatsapp_chats', { accountId });
+      if (accountId === selectedAccountId && misCuentas.some(c => c.id === accountId)) {
+        socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
       }
     });
 
-    // Actualización individual de un chat (preservando el nombre real del contacto)
+    // Actualización individual de un chat (preservando fijado y nombre real del contacto)
     socket.on('whatsapp_chat_update', ({ accountId: accId, chat }) => {
-      if (accId !== selectedAccountId) return;
+      if (accId !== selectedAccountId || !misCuentas.some(c => String(c.id) === String(accId))) return;
       const cid = chat?.id?._serialized || '';
       if (!cid || cid === 'status@broadcast' || cid.endsWith('@newsletter') || cid.endsWith('@broadcast')) return;
       setChats(prev => {
         const exists = prev.find(c => cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid);
         if (exists) {
-          return prev.map(c => (cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid)
-            ? { ...c, lastMessage: chat.lastMessage || c.lastMessage, timestamp: chat.timestamp || c.timestamp }
-            : c)
-            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          return sortWaChats(prev.map(c => (cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid)
+            ? { ...c, lastMessage: chat.lastMessage || c.lastMessage, timestamp: normTs(chat.timestamp) || normTs(c.timestamp), pinned: chat.pinned !== undefined ? Boolean(chat.pinned) : Boolean(c.pinned) }
+            : c));
         }
-        return [chat, ...prev].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        return sortWaChats([{ ...chat, timestamp: normTs(chat.timestamp) }, ...prev]);
       });
     });
 
@@ -197,6 +224,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       const rawId = data.chatId || data.chat_id || data.id || data.from;
       const cid = cleanId(rawId);
 
+      if (dataAccId && !misCuentas.some(c => String(c.id) === String(dataAccId))) return;
       if (dataAccId && selectedAccountId && String(dataAccId) !== String(selectedAccountId)) {
         addLog('BATCH_REJECTED_ACC_MISMATCH', { rec: dataAccId, active: selectedAccountId });
         return;
@@ -238,7 +266,9 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     socket.on('whatsapp_message', (msg) => {
       addLog('NEW_MSG', msg);
       const msgAccId = msg.account_id || msg.accountId;
-      if (msgAccId && selectedAccountId && msgAccId !== selectedAccountId) return;
+      if (!selectedAccountId || !misCuentas.some(c => String(c.id) === String(selectedAccountId))) return;
+      if (msgAccId && !misCuentas.some(c => String(c.id) === String(msgAccId))) return;
+      if (msgAccId && selectedAccountId && String(msgAccId) !== String(selectedAccountId)) return;
 
       const isFromMe = msg.fromMe === true || msg.from_me === true || msg.key?.fromMe === true;
       let rawChatId = msg.chat_id || msg.chatId;
@@ -295,22 +325,24 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
           return cleanId(cSer) === cid || cSer === rawChatId;
         };
         const exists = prevChats.find(matchChat);
+        const msgTs = normTs(normalizedMsg.timestamp);
         if (exists) {
-          return prevChats.map(c => {
+          return sortWaChats(prevChats.map(c => {
             if (matchChat(c)) {
-              return { ...c, lastMessage: { body: normalizedMsg.body, timestamp: normalizedMsg.timestamp }, timestamp: normalizedMsg.timestamp };
+              return { ...c, lastMessage: { body: normalizedMsg.body, timestamp: msgTs }, timestamp: Math.max(normTs(c.timestamp), msgTs) };
             }
             return c;
-          }).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          }));
         } else {
           const phoneNum = rawChatId.split('@')[0];
           const newChat = {
             id: { _serialized: rawChatId, user: phoneNum },
             name: msg.contact_name || phoneNum,
-            timestamp: normalizedMsg.timestamp,
-            lastMessage: { body: normalizedMsg.body, timestamp: normalizedMsg.timestamp }
+            pinned: false,
+            timestamp: msgTs,
+            lastMessage: { body: normalizedMsg.body, timestamp: msgTs }
           };
-          return [newChat, ...prevChats].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          return sortWaChats([newChat, ...prevChats]);
         }
       });
 
@@ -358,7 +390,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     return () => {
       if (socketRef.current) socketRef.current.disconnect();
     };
-  }, [WA_SERVER_URL, selectedAccountId, db.usuario?.org_id]);
+  }, [WA_SERVER_URL, selectedAccountId, db.usuario?.org_id, db.usuario?.id, db.usuario?.role, misCuentasIdsKey]);
 
   // Limpiar estado al cambiar de cuenta
   useEffect(() => {
@@ -367,10 +399,10 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     setMessages({});
     setSyncError("");
     // Si ya sabemos que está lista, pedimos chats de inmediato
-    if (waStatuses[selectedAccountId]?.ready) {
-      socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId });
+    if (selectedAccountId && waStatuses[selectedAccountId]?.ready && misCuentas.some(c => c.id === selectedAccountId)) {
+      socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId, userId: db.usuario?.id });
     }
-  }, [selectedAccountId]);
+  }, [selectedAccountId, misCuentasIdsKey]);
 
   useEffect(() => {
     if (activeChatId) {
@@ -425,6 +457,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     if (stagedMedia) {
       socketRef.current.emit('whatsapp_send_media', {
         accountId: selectedAccountId,
+        userId: db.usuario?.id,
         to: activeChatId,
         mediaData: stagedMedia.mediaData,
         fileName: stagedMedia.fileName,
@@ -459,6 +492,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         const clientId = Date.now().toString();
         socketRef.current.emit('whatsapp_send_message', {
           accountId: selectedAccountId,
+          userId: db.usuario?.id,
           to: activeChatId,
           text: inputMsg,
           clientId,
@@ -776,7 +810,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     setActiveChatId(chatId);
 
     if (socketRef.current) {
-      const payload = { accountId: selectedAccountId, chatId, chatId_serialized: chatId, org_id: db.usuario?.org_id };
+      const payload = { accountId: selectedAccountId, userId: db.usuario?.id, chatId, chatId_serialized: chatId, org_id: db.usuario?.org_id };
       addLog('FORCE_SYNC_EMIT', payload);
       socketRef.current.emit('whatsapp_get_chat', payload);
       socketRef.current.emit('whatsapp_get_messages', payload);
@@ -884,36 +918,58 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         </button>
         <div style={{ marginLeft: "auto", display: "flex", gap: 10, alignItems: "center" }}>
           {misCuentas.length > 0 && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 500, color: T.whiteOff, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "4px 10px" }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: waStatuses[selectedAccountId]?.ready ? T.green : T.amber }} />
-              {waStatuses[selectedAccountId]?.ready ? "En línea" : "Conectando..."}
-            </span>
+            <>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 500, color: T.whiteOff, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "4px 10px" }}>
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: waStatuses[selectedAccountId]?.ready ? T.green : T.amber }} />
+                {waStatuses[selectedAccountId]?.ready ? "En línea" : "Conectando..."}
+              </span>
+              <Btn variant="secundario" size="sm" onClick={() => { setSyncError("Re-sincronizando..."); socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId, userId: db.usuario?.id }); }}><Ico k="refresh" size={13} /> Sincronizar</Btn>
+            </>
           )}
-          <Btn variant="secundario" size="sm" onClick={() => { setSyncError("Re-sincronizando..."); socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId }); }}><Ico k="refresh" size={13} /> Sincronizar</Btn>
         </div>
       </div>
 
       <div style={{ flex: 1, display: "flex", overflow: "hidden", minHeight: 0 }}>
-        {misCuentas.length === 0 ? (
-          <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 24, textAlign: "center", animation: "fadeIn .4s" }}>
-            <div style={{ width: 80, height: 80, borderRadius: "50%", background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center", color: T.teal }}>
-              <Ico k="phone" size={40} />
-            </div>
-            <div>
-              <h2 style={{ fontSize: 28, fontWeight: 900, color: T.white, marginBottom: 8 }}>Módulo WhatsApp Multi-Canal</h2>
-              <p style={{ color: T.whiteDim, maxWidth: 500, fontSize: 15, lineHeight: 1.6 }}>
-                Bienvenido al nuevo sistema de WhatsApp. Ahora puedes vincular múltiples números, separar chats personales de equipo y usar IA avanzada.
-              </p>
-            </div>
-            <div style={{ padding: 24, background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, maxWidth: 450 }}>
-              <div style={{ display: "flex", gap: 16, alignItems: "center", textAlign: "left" }}>
-                <div style={{ width: 40, height: 40, borderRadius: "50%", border: `1px solid ${T.teal}`, display: "flex", alignItems: "center", justifyContent: "center", color: T.teal, fontWeight: 900, flexShrink: 0 }}>1</div>
-                <div style={{ fontSize: 13, color: T.whiteDim }}>Ve a la sección de <b>Configuración</b> para registrar tu primer canal.</div>
+        {misCuentas.length === 0 ? (() => {
+          const hayCanalesPrivados = (db.whatsapp_accounts || []).some(a => !a.org_id || !db.usuario?.org_id || String(a.org_id) === String(db.usuario.org_id));
+          return (
+            <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24, background: T.bg0 }}>
+              <div style={{ maxWidth: 560, width: "100%", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "32px 28px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+                <div style={{ width: 44, height: 44, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, color: T.white, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <Ico k={hayCanalesPrivados ? "lock" : "phone"} size={20} />
+                </div>
+                <div style={{ fontSize: 16, fontWeight: 700, color: T.white }}>
+                  {hayCanalesPrivados ? "Canal de WhatsApp Privado" : "Sin canales de WhatsApp vinculados"}
+                </div>
+                <div style={{ fontSize: 13, color: T.whiteDim, lineHeight: 1.55, maxWidth: 460 }}>
+                  {hayCanalesPrivados ? (
+                    <>
+                      El canal de WhatsApp conectado en esta organización está configurado como <strong>Personal (Solo tú y admins)</strong>. No puedes ver esas conversaciones con tu rol actual; puedes <strong>vincular otro número de WhatsApp</strong> o pedir a un administrador que lo cambie a <strong>Público (Todos)</strong>.
+                    </>
+                  ) : (
+                    <>Aún no tienes un número de WhatsApp vinculado a tu cuenta. Registra un canal para empezar a gestionar tus conversaciones desde el CRM.</>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap", justifyContent: "center" }}>
+                  <Btn
+                    variant="primario"
+                    size="sm"
+                    onClick={() => {
+                      localStorage.setItem("config_active_tab", "wa_channels");
+                      localStorage.setItem("config_open_new_wa", "1");
+                      setModulo("config");
+                    }}
+                  >
+                    <Ico k="plus" size={13} /> {hayCanalesPrivados ? "Vincular otro WhatsApp" : "Vincular mi WhatsApp"}
+                  </Btn>
+                  <Btn variant="secundario" size="sm" onClick={() => recargar && recargar()}>
+                    <Ico k="refresh" size={13} /> Verificar nuevamente
+                  </Btn>
+                </div>
               </div>
             </div>
-            <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ padding: "14px 40px" }}>Configurar mi Primer Canal</Btn>
-          </div>
-        ) : (
+          );
+        })() : (
           <>
             {tab === "chats" && (
               <div style={{ display: "flex", gap: 0, flex: 1, minHeight: 0, minWidth: 0 }}>
@@ -1003,13 +1059,21 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                                     return rec?.nombre ? String(rec.nombre) : String(c.name || c.id?.user || p);
                                   })()}
                                 </div>
-                                <div style={{ fontSize: 10.5, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                                <div style={{ fontSize: 10.5, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums", display: "flex", alignItems: "center", gap: 4 }}>
+                                  {c.pinned && <span title="Chat fijado" style={{ fontSize: 9.5, fontWeight: 700, padding: "1px 5px", borderRadius: 4, background: T.bg2, border: `1px solid ${T.border}`, color: T.white }}>Fijado</span>}
                                   {(() => {
                                     try {
-                                      const ts = Number(c.timestamp);
-                                      if (!ts || isNaN(ts)) return '';
+                                      const raw = Number(c.timestamp);
+                                      if (!raw || isNaN(raw)) return '';
+                                      const ts = raw > 1e12 ? Math.floor(raw / 1000) : raw;
                                       const d = new Date(ts * 1000);
-                                      return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                                      if (isNaN(d.getTime())) return '';
+                                      const now = new Date();
+                                      const isToday = d.toDateString() === now.toDateString();
+                                      if (isToday) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                                      const yest = new Date(now); yest.setDate(now.getDate() - 1);
+                                      if (d.toDateString() === yest.toDateString()) return 'Ayer';
+                                      return d.toLocaleDateString('es-EC', { day: '2-digit', month: '2-digit' });
                                     } catch (e) { return ''; }
                                   })()}
                                 </div>

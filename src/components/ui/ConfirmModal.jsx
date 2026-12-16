@@ -1,40 +1,41 @@
 import React from 'react';
-import { Modal, Btn, Ico } from './index';
+import { Modal, Ico } from './index';
 import { T } from '../../theme';
 
 export const ConfirmModal = ({
   open,
   onClose,
   onConfirm,
-  title = "Confirmar Acción",
-  description = "¿Estás seguro de que deseas realizar esta acción?",
+  title = "Confirmar acción",
+  description = "¿Estás seguro de que deseas continuar?",
   confirmText = "Confirmar",
   cancelText = "Cancelar",
-  variant = "danger",
+  variant = "primary",
   extraContent = null
 }) => {
   const isDanger = variant === "danger";
 
   return (
-    <Modal open={open} onClose={onClose} title={title} width={400}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 20, alignItems: 'center', textAlign: 'center', padding: '10px 0' }}>
-        <div style={{
-          width: 64,
-          height: 64,
-          borderRadius: '50%',
-          background: isDanger ? 'rgba(239, 68, 68, 0.1)' : 'rgba(37, 99, 235, 0.1)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          border: `1px solid ${isDanger ? 'rgba(239, 68, 68, 0.2)' : 'rgba(37, 99, 235, 0.2)'}`,
-          boxShadow: `0 0 20px ${isDanger ? 'rgba(239, 68, 68, 0.15)' : 'rgba(37, 99, 235, 0.15)'}`
-        }}>
-          <Ico k={isDanger ? "trash" : "help"} size={32} style={{ color: isDanger ? '#EF4444' : '#2563EB' }} />
-        </div>
-
-        <div>
-          <h3 style={{ margin: '0 0 8px', fontSize: 18, color: T.white, fontWeight: 800 }}>{title}</h3>
-          <p style={{ margin: 0, fontSize: 14, color: T.whiteDim, lineHeight: 1.5 }}>{description}</p>
+    <Modal open={open} onClose={onClose} title={title} width={440} zIndex={97000}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+          <div style={{
+            width: 36,
+            height: 36,
+            borderRadius: 8,
+            background: isDanger ? '#FEF2F2' : T.bg0,
+            border: `1px solid ${isDanger ? '#FECACA' : T.border}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+            color: isDanger ? '#DC2626' : T.white
+          }}>
+            <Ico k={isDanger ? "trash" : "lock"} size={17} />
+          </div>
+          <p style={{ margin: '2px 0 0', fontSize: 13.5, color: T.whiteOff, lineHeight: 1.55 }}>
+            {description}
+          </p>
         </div>
 
         {extraContent && (
@@ -43,43 +44,44 @@ export const ConfirmModal = ({
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, width: '100%', marginTop: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 12, borderTop: `1px solid ${T.border}` }}>
           <button
+            type="button"
             onClick={onClose}
             style={{
-              padding: '12px',
-              borderRadius: 12,
-              border: `1px solid ${T.borderHi}`,
-              background: 'transparent',
-              color: T.whiteOff,
-              fontSize: 14,
+              height: 34,
+              padding: '0 14px',
+              borderRadius: 6,
+              border: `1px solid ${T.border}`,
+              background: T.bg0,
+              color: T.white,
+              fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer',
-              transition: 'all 0.2s'
+              fontFamily: 'inherit'
             }}
-            onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.05)'}
-            onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
           >
             {cancelText}
           </button>
           <button
-            onClick={() => { onConfirm(); onClose(); }}
-            style={{
-              padding: '12px',
-              borderRadius: 12,
-              border: 'none',
-              background: isDanger ? 'linear-gradient(135deg, #EF4444 0%, #B91C1C 100%)' : 'linear-gradient(135deg, #06B6D4 0%, #0891B2 100%)',
-              color: '#FFF',
-              fontSize: 14,
-              fontWeight: 700,
-              cursor: 'pointer',
-              boxShadow: isDanger ? '0 4px 15px rgba(239, 68, 68, 0.3)' : '0 4px 15px rgba(6, 182, 212, 0.3)',
-              transition: 'transform 0.1s, filter 0.2s'
+            type="button"
+            onClick={() => {
+              const fn = onConfirm;
+              onClose?.();
+              if (fn) fn();
             }}
-            onMouseEnter={e => e.currentTarget.style.filter = 'brightness(1.1)'}
-            onMouseLeave={e => e.currentTarget.style.filter = 'none'}
-            onMouseDown={e => e.currentTarget.style.transform = 'scale(0.96)'}
-            onMouseUp={e => e.currentTarget.style.transform = 'scale(1)'}
+            style={{
+              height: 34,
+              padding: '0 16px',
+              borderRadius: 6,
+              border: 'none',
+              background: isDanger ? '#DC2626' : T.teal,
+              color: isDanger ? '#FFFFFF' : T.btnText,
+              fontSize: 12.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+              fontFamily: 'inherit'
+            }}
           >
             {confirmText}
           </button>

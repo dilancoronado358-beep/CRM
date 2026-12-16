@@ -82,7 +82,7 @@ function extractUserSummary(me) {
   };
 }
 
-function initTelegram(app, io, logFile = console.log) {
+function initTelegram(app, io, logFile = console.log, supabase = null) {
   if (!TelegramClient) {
     logFile('⚠️ [TG] Módulo Telegram deshabilitado (falta npm install telegram).');
     return;
@@ -91,6 +91,27 @@ function initTelegram(app, io, logFile = console.log) {
   const emitOrg = (orgId, event, payload) => {
     if (orgId) io.to(`org_${orgId}`).emit(event, payload);
     else io.emit(event, payload);
+  };
+
+  // Verifica si el usuario puede ver/gestionar la sesión de Telegram:
+  // - Admin: ve y gestiona siempre (público y personal)
+  // - Público ("todos"): todos los usuarios (admin, manager, ventas)
+  // - Personal ("personal"): manager y ventas NO pueden verlo salvo que sean el ownerUserId
+  const checkTelegramPermission = async (inst, userId, fallbackRole = '') => {
+    if (!inst) return { allowed: true, canManage: true, isAdmin: fallbackRole === 'admin' };
+    let role = String(fallbackRole || '').toLowerCase();
+    if (supabase && userId) {
+      try {
+        const { data } = await supabase.from('usuariosApp').select('role').eq('id', userId).maybeSingle();
+        if (data?.role) role = String(data.role).toLowerCase();
+      } catch (_) {}
+    }
+    const isAdmin = role === 'admin';
+    const isOwner = Boolean(userId && inst.ownerUserId && String(inst.ownerUserId) === String(userId));
+    const isPublic = inst.acceso === 'todos';
+    const allowed = isAdmin || isPublic || isOwner;
+    const canManage = isAdmin || isOwner;
+    return { allowed, canManage, isAdmin };
   };
 
   const attachRealtimeListener = (orgId, client, meId) => {
@@ -112,6 +133,7 @@ function initTelegram(app, io, logFile = console.log) {
           senderPhone = chat?.phone ? `+${chat.phone}` : '';
         } catch (_) {}
 
+        const instCurr = tgInstances[orgId];
         const payload = {
           orgId,
           id: String(msg.id),
@@ -122,7 +144,9 @@ function initTelegram(app, io, logFile = console.log) {
           hasMedia: Boolean(msg.media),
           chatName: senderName,
           username: senderUsername,
-          phone: senderPhone
+          phone: senderPhone,
+          acceso: instCurr?.acceso || 'personal',
+          ownerUserId: instCurr?.ownerUserId || ''
         };
         emitOrg(orgId, 'telegram_message', payload);
       } catch (err) {
@@ -132,19 +156,22 @@ function initTelegram(app, io, logFile = console.log) {
   };
 
   const resolveDialogs = async (client, meId, instRef = null) => {
-    const dialogs = await client.getDialogs({ limit: 50 });
+    const dialogs = await client.getDialogs({ limit: 80 });
     const list = [];
     if (instRef && !instRef.entities) instRef.entities = {};
-    for (const d of dialogs) {
+    for (let idx = 0; idx < dialogs.length; idx++) {
+      const d = dialogs[idx];
       if (!d || !d.entity) continue;
       const entity = d.entity;
-      // Omitir canales broadcast y Mensajes Guardados (chat propio)
+      // Omitir archivados (folderId === 1), canales broadcast y Mensajes Guardados (chat propio)
+      if (d.archived || d.folderId === 1) continue;
       if (entity.className === 'Channel' && entity.broadcast) continue;
       const idStr = String(d.id);
       if (idStr === String(meId)) continue;
       if (instRef) instRef.entities[idStr] = d.inputEntity || entity;
 
       const isGroup = Boolean(d.isGroup);
+      const pinned = Boolean(d.pinned);
       const name = d.title || [entity.firstName, entity.lastName].filter(Boolean).join(' ').trim() || entity.username || idStr;
       const username = entity.username || '';
       const phone = entity.phone ? `+${entity.phone}` : '';
@@ -156,6 +183,8 @@ function initTelegram(app, io, logFile = console.log) {
         username,
         phone,
         isGroup,
+        pinned,
+        tgOrder: idx,
         unreadCount: d.unreadCount || 0,
         timestamp: lastMsg?.date || d.date || 0,
         lastMessage: {
@@ -164,7 +193,11 @@ function initTelegram(app, io, logFile = console.log) {
         }
       });
     }
-    return list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    return list.sort((a, b) => {
+      if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
+      if (a.pinned && b.pinned) return (a.tgOrder ?? 0) - (b.tgOrder ?? 0);
+      return (b.timestamp || 0) - (a.timestamp || 0);
+    });
   };
 
   // Restaurar sesiones guardadas al iniciar el servidor
@@ -189,9 +222,11 @@ function initTelegram(app, io, logFile = console.log) {
           if (authorized) {
             const me = await client.getMe();
             const user = extractUserSummary(me);
-            tgInstances[orgId] = { client, ready: true, user, meId: String(me.id), qr: '', qrInProgress: false };
+            const acceso = saved.acceso === 'todos' ? 'todos' : 'personal';
+            const ownerUserId = saved.ownerUserId || '';
+            tgInstances[orgId] = { client, ready: true, user, meId: String(me.id), qr: '', qrInProgress: false, acceso, ownerUserId };
             attachRealtimeListener(orgId, client, String(me.id));
-            logFile(`✅ [TG] Sesión restaurada: ${user.name} (${user.phone || '@' + user.username})`);
+            logFile(`✅ [TG] Sesión restaurada: ${user.name} (${user.phone || '@' + user.username}) [acceso=${acceso}]`);
           } else {
             await client.disconnect().catch(() => {});
             deleteSession(orgId);
@@ -207,7 +242,7 @@ function initTelegram(app, io, logFile = console.log) {
   setTimeout(restoreExistingSessions, 2500);
 
   // Iniciar flujo QR real de Telegram
-  const startQrLogin = async (orgId, forceNew = false) => {
+  const startQrLogin = async (orgId, forceNew = false, opts = {}) => {
     const cfg = readSavedConfig();
     if (!cfg) {
       emitOrg(orgId, 'telegram_config_needed', { orgId });
@@ -216,8 +251,8 @@ function initTelegram(app, io, logFile = console.log) {
 
     const existing = tgInstances[orgId];
     if (existing?.ready && !forceNew) {
-      emitOrg(orgId, 'telegram_ready', { orgId, user: existing.user });
-      return { ok: true, ready: true, user: existing.user };
+      emitOrg(orgId, 'telegram_ready', { orgId, user: existing.user, acceso: existing.acceso || 'personal', ownerUserId: existing.ownerUserId || '' });
+      return { ok: true, ready: true, user: existing.user, acceso: existing.acceso || 'personal', ownerUserId: existing.ownerUserId || '' };
     }
     if (existing?.qrInProgress && !forceNew) {
       if (existing.qr) emitOrg(orgId, 'telegram_qr', { orgId, qr: existing.qr, url: existing.qrUrl });
@@ -234,6 +269,9 @@ function initTelegram(app, io, logFile = console.log) {
     });
     client.setLogLevel('none');
 
+    const accesoInicial = opts.acceso === 'todos' ? 'todos' : 'personal';
+    const ownerInicial = String(opts.userId || existing?.ownerUserId || '');
+
     const inst = {
       client,
       ready: false,
@@ -242,7 +280,9 @@ function initTelegram(app, io, logFile = console.log) {
       qr: '',
       qrUrl: '',
       qrInProgress: true,
-      pending2FA: null
+      pending2FA: null,
+      acceso: accesoInicial,
+      ownerUserId: ownerInicial
     };
     tgInstances[orgId] = inst;
 
@@ -283,7 +323,15 @@ function initTelegram(app, io, logFile = console.log) {
         const me = await client.getMe();
         const user = extractUserSummary(me);
         const sessionString = client.session.save();
-        saveSession(orgId, { orgId, apiId: cfg.apiId, apiHash: cfg.apiHash, sessionString, user });
+        saveSession(orgId, {
+          orgId,
+          apiId: cfg.apiId,
+          apiHash: cfg.apiHash,
+          sessionString,
+          user,
+          acceso: inst.acceso || 'personal',
+          ownerUserId: inst.ownerUserId || ''
+        });
 
         inst.ready = true;
         inst.qr = '';
@@ -293,8 +341,8 @@ function initTelegram(app, io, logFile = console.log) {
         inst.meId = String(me.id);
 
         attachRealtimeListener(orgId, client, String(me.id));
-        logFile(`✅ [TG] Conectado por QR: ${user.name} (${user.phone || '@' + user.username})`);
-        emitOrg(orgId, 'telegram_ready', { orgId, user });
+        logFile(`✅ [TG] Conectado por QR: ${user.name} (${user.phone || '@' + user.username}) [acceso=${inst.acceso}]`);
+        emitOrg(orgId, 'telegram_ready', { orgId, user, acceso: inst.acceso || 'personal', ownerUserId: inst.ownerUserId || '' });
       } catch (err) {
         inst.qrInProgress = false;
         logFile(`❌ [TG QR Error] ${err.message}`);
@@ -306,22 +354,85 @@ function initTelegram(app, io, logFile = console.log) {
   };
 
   // ── ENDPOINTS HTTP ────────────────────────────────────────────────────────
-  app.get('/api/telegram/status', (req, res) => {
+  app.get('/api/telegram/status', async (req, res) => {
     const orgId = String(req.query.orgId || 'default');
+    const userId = String(req.query.userId || '');
+    const userRole = String(req.query.userRole || '');
     const cfg = readSavedConfig();
     const inst = tgInstances[orgId];
+    const acceso = inst?.acceso || 'personal';
+    const ownerUserId = inst?.ownerUserId || '';
+
+    if (inst?.ready) {
+      const perm = await checkTelegramPermission(inst, userId, userRole);
+      if (!perm.allowed) {
+        return res.json({
+          ok: true,
+          configured: Boolean(cfg),
+          ready: false,
+          restricted: true,
+          acceso,
+          ownerUserId,
+          canManage: false,
+          user: null,
+          qr: '',
+          qrInProgress: false
+        });
+      }
+      return res.json({
+        ok: true,
+        configured: Boolean(cfg),
+        ready: true,
+        restricted: false,
+        acceso,
+        ownerUserId,
+        canManage: perm.canManage,
+        user: inst.user || null,
+        qr: '',
+        qrInProgress: false
+      });
+    }
+
     res.json({
       ok: true,
       configured: Boolean(cfg),
-      ready: Boolean(inst?.ready),
-      user: inst?.user || null,
+      ready: false,
+      restricted: false,
+      acceso,
+      ownerUserId,
+      canManage: true,
+      user: null,
       qr: inst?.qr || '',
       qrInProgress: Boolean(inst?.qrInProgress)
     });
   });
 
+  app.post('/api/telegram/access', async (req, res) => {
+    const { orgId = 'default', acceso, userId = '', userRole = '' } = req.body || {};
+    if (!['todos', 'personal'].includes(acceso)) {
+      return res.status(400).json({ ok: false, error: 'Visibilidad inválida (usa "todos" o "personal").' });
+    }
+    const inst = tgInstances[String(orgId)];
+    if (!inst?.ready) return res.status(400).json({ ok: false, error: 'Telegram no está conectado.' });
+
+    const perm = await checkTelegramPermission(inst, userId, userRole);
+    if (!perm.canManage) {
+      return res.status(403).json({ ok: false, error: 'Solo administradores o el propietario pueden cambiar la visibilidad de Telegram.' });
+    }
+
+    inst.acceso = acceso;
+    if (!inst.ownerUserId && userId) inst.ownerUserId = String(userId);
+    const saved = loadSavedSession(String(orgId));
+    if (saved) {
+      saveSession(String(orgId), { ...saved, acceso, ownerUserId: inst.ownerUserId });
+    }
+    logFile(`🔒 [TG Access] Org ${orgId} cambiado a "${acceso}" por usuario ${userId}`);
+    emitOrg(String(orgId), 'telegram_access_updated', { orgId: String(orgId), acceso, ownerUserId: inst.ownerUserId });
+    res.json({ ok: true, acceso, ownerUserId: inst.ownerUserId });
+  });
+
   app.post('/api/telegram/config', async (req, res) => {
-    const { apiId, apiHash, orgId = 'default' } = req.body || {};
+    const { apiId, apiHash, orgId = 'default', userId = '', acceso = 'personal' } = req.body || {};
     const numId = Number(apiId);
     if (!numId || !apiHash || String(apiHash).trim().length < 10) {
       return res.status(400).json({ ok: false, error: 'API ID (numérico) y API Hash válidos son requeridos.' });
@@ -329,7 +440,7 @@ function initTelegram(app, io, logFile = console.log) {
     try {
       saveConfig(numId, String(apiHash).trim());
       logFile(`⚙️ [TG] Credenciales API guardadas (API ID: ${numId})`);
-      await startQrLogin(String(orgId), true);
+      await startQrLogin(String(orgId), true, { userId, acceso });
       res.json({ ok: true });
     } catch (e) {
       res.status(500).json({ ok: false, error: e.message });
@@ -339,7 +450,9 @@ function initTelegram(app, io, logFile = console.log) {
   app.post('/api/telegram/start-qr', async (req, res) => {
     const orgId = String(req.body?.orgId || 'default');
     const force = Boolean(req.body?.force);
-    const out = await startQrLogin(orgId, force);
+    const userId = String(req.body?.userId || '');
+    const acceso = req.body?.acceso === 'todos' ? 'todos' : 'personal';
+    const out = await startQrLogin(orgId, force, { userId, acceso });
     res.json(out);
   });
 
@@ -355,7 +468,13 @@ function initTelegram(app, io, logFile = console.log) {
 
   app.post('/api/telegram/disconnect', async (req, res) => {
     const orgId = String(req.body?.orgId || 'default');
+    const userId = String(req.body?.userId || '');
+    const userRole = String(req.body?.userRole || '');
     const inst = tgInstances[orgId];
+    if (inst?.ready) {
+      const perm = await checkTelegramPermission(inst, userId, userRole);
+      if (!perm.canManage) return res.status(403).json({ ok: false, error: 'No tienes permisos para desconectar este canal de Telegram.' });
+    }
     try {
       if (inst?.client) {
         try { await inst.client.invoke(new Api.auth.LogOut()); } catch (_) {}
@@ -373,8 +492,12 @@ function initTelegram(app, io, logFile = console.log) {
 
   app.get('/api/telegram/chats', async (req, res) => {
     const orgId = String(req.query.orgId || 'default');
+    const userId = String(req.query.userId || '');
+    const userRole = String(req.query.userRole || '');
     const inst = tgInstances[orgId];
     if (!inst?.ready || !inst.client) return res.status(400).json({ ok: false, error: 'Telegram no conectado' });
+    const perm = await checkTelegramPermission(inst, userId, userRole);
+    if (!perm.allowed) return res.status(403).json({ ok: false, restricted: true, error: 'Canal de Telegram privado.' });
     try {
       const chats = await resolveDialogs(inst.client, inst.meId, inst);
       res.json({ ok: true, chats });
@@ -396,8 +519,12 @@ function initTelegram(app, io, logFile = console.log) {
   app.get('/api/telegram/messages', async (req, res) => {
     const orgId = String(req.query.orgId || 'default');
     const chatId = String(req.query.chatId || '');
+    const userId = String(req.query.userId || '');
+    const userRole = String(req.query.userRole || '');
     const inst = tgInstances[orgId];
     if (!inst?.ready || !inst.client || !chatId) return res.status(400).json({ ok: false, error: 'Falta sesión o chatId' });
+    const perm = await checkTelegramPermission(inst, userId, userRole);
+    if (!perm.allowed) return res.status(403).json({ ok: false, restricted: true, error: 'Canal de Telegram privado.' });
     try {
       const entity = await resolvePeerEntity(inst, chatId);
       const raw = await inst.client.getMessages(entity, { limit: 50 });
@@ -416,11 +543,13 @@ function initTelegram(app, io, logFile = console.log) {
   });
 
   app.post('/api/telegram/send', async (req, res) => {
-    const { orgId = 'default', chatId, text } = req.body || {};
+    const { orgId = 'default', chatId, text, userId = '', userRole = '' } = req.body || {};
     const inst = tgInstances[String(orgId)];
     if (!inst?.ready || !inst.client || !chatId || !text) {
       return res.status(400).json({ ok: false, error: 'Falta sesión activa, chatId o mensaje' });
     }
+    const perm = await checkTelegramPermission(inst, userId, userRole);
+    if (!perm.allowed) return res.status(403).json({ ok: false, restricted: true, error: 'Canal de Telegram privado.' });
     try {
       const entity = await resolvePeerEntity(inst, String(chatId));
       const sent = await inst.client.sendMessage(entity, { message: String(text) });
@@ -430,7 +559,9 @@ function initTelegram(app, io, logFile = console.log) {
         chatId: String(chatId),
         body: String(text),
         fromMe: true,
-        timestamp: sent?.date || Math.floor(Date.now() / 1000)
+        timestamp: sent?.date || Math.floor(Date.now() / 1000),
+        acceso: inst.acceso || 'personal',
+        ownerUserId: inst.ownerUserId || ''
       };
       emitOrg(String(orgId), 'telegram_message', msgObj);
       res.json({ ok: true, message: msgObj });

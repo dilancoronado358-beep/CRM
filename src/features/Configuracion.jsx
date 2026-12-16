@@ -1,11 +1,15 @@
 import { useState, useEffect, useRef } from "react";
-import { T, THEMES, applyTheme } from "../theme";
+import { T, THEMES, applyTheme, resolveThemeId } from "../theme";
 import { Btn, Inp, Sel, Campo, Tarjeta, EncabezadoSeccion, Celda, CabeceraTabla, FilaTabla, Chip, Ico, Modal, ConfirmModal, IndSupa } from "../components/ui";
 import { fdtm, uuid, getApiUrl } from "../utils";
 import { sb } from "../hooks/useSupaState";
 import axios from "axios";
 import { sileo } from "../utils/sileo";
 import { checkPlanLimit, getPlanLimitError, PLAN_META, PLAN_LIMITS, getUsageStats } from "../utils/planes";
+import { OrganizacionesAdmin } from "./OrganizacionesAdmin";
+import { RenewalModal } from "../components/SubscriptionGuard";
+import { evaluateOrgAccess, addDaysISO, PLANTILLAS_MENSAJE, DEFAULT_SUSCRIPCION, formatFechaES } from "../utils/suscripcion";
+import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 
 // Importamos el cliente de web sockets para comunicarse con el bot local
 import { io } from "socket.io-client";
@@ -43,6 +47,11 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   useEffect(() => {
     // Limpiar el puente de navegación para que no persista en recargas manuales
     localStorage.removeItem("config_active_tab");
+    if (localStorage.getItem("config_open_new_wa") === "1") {
+      localStorage.removeItem("config_open_new_wa");
+      setTab("wa_channels");
+      setShowWAModal(true);
+    }
   }, []);
 
   const [fPerfil, setFPerfil] = useState({ name: db.usuario?.name || "", email: db.usuario?.email || "", idioma: db.usuario?.idioma || "es" });
@@ -126,7 +135,9 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   const [showDelEmailModal, setShowDelEmailModal] = useState(false);
   const [selectedEmailAcc, setSelectedEmailAcc] = useState(null);
   const [fWebhook, setFWebhook] = useState({ url: "", evento: "deal.ganado" });
-  const [fOrg, setFOrg] = useState({ nombre: "", slug: "" });
+  const [fOrg, setFOrg] = useState({ nombre: "", slug: "", plan: "estandar", modo: "prueba", dias_prueba: 7 });
+  const [showRenewalModal, setShowRenewalModal] = useState(false);
+  const [confirmDlg, setConfirmDlg] = useState(null);
   const [showSwitchModal, setShowSwitchModal] = useState(false);
   const [targetOrgId, setTargetOrgId] = useState(null);
   const [cargandoApi, setCargandoApi] = useState(false);
@@ -168,7 +179,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       if (db.usuario?.org_id) {
         socket.emit('join_org', db.usuario.org_id);
       }
-      db.whatsapp_accounts?.forEach(acc => {
+      getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario).forEach(acc => {
         socket.emit('get_whatsapp_status', { accountId: acc.id });
       });
     };
@@ -224,10 +235,17 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   };
 
   const desvincularWA = (accountId) => {
-    if (!confirm("¿Cerrar sesión de WhatsApp en este canal?")) return;
-    if (socketRef.current) {
-      socketRef.current.emit('whatsapp_logout', { accountId });
-    }
+    setConfirmDlg({
+      title: "Desconectar canal de WhatsApp",
+      description: "¿Deseas cerrar la sesión de WhatsApp en este canal? Podrás volver a vincularlo escaneando un nuevo código QR.",
+      confirmText: "Desconectar",
+      variant: "danger",
+      onConfirm: () => {
+        if (socketRef.current) {
+          socketRef.current.emit('whatsapp_logout', { accountId });
+        }
+      }
+    });
   };
 
   const agregarCuentaWA = async () => {
@@ -257,6 +275,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     const { data: confirmado, error } = await guardarEnSupa("whatsapp_accounts", nueva);
 
     if (!error) {
+      window.emitCrmSync?.("crm_wa_account_updated", { action: "upsert", org_id: nueva.org_id, account: confirmado || nueva });
       setShowWAModal(false);
       if (fWAAccount.provider === 'meta') {
         sileo.success("✅ Canal Meta Creado. ¡Ya está conectado!");
@@ -267,26 +286,30 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       setMetaStep(1);
     } else {
       console.error("Error guardando cuenta WA:", error);
-      fetch('http://localhost:3001/log-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error, payload: nueva }) }).catch(() => { });
-      alert(`Error Supabase: ${error?.message || JSON.stringify(error)}`);
-      sileo.error(`❌ Error: ${error?.message || "No se pudo guardar el canal"}`);
+      sileo.error(`Error: ${error?.message || "No se pudo guardar el canal"}`);
     }
   };
 
-  const eliminarWhatsAppAcc = async (id) => {
-    if (!confirm("¿Eliminar este canal permanentemente?")) return;
-    // Usar eliminarDeSupa que maneja RLS correctamente y actualiza el estado
-    const { error } = await eliminarDeSupa("whatsapp_accounts", id);
-    if (!error) {
-      // Actualizar el estado local para que la UI se refresque de inmediato
-      setDb(prev => ({
-        ...prev,
-        whatsapp_accounts: (prev.whatsapp_accounts || []).filter(a => a.id !== id)
-      }));
-      sileo.success("Canal eliminado.");
-    } else {
-      sileo.error("Error al eliminar el canal: " + error?.message);
-    }
+  const eliminarWhatsAppAcc = (id) => {
+    setConfirmDlg({
+      title: "Eliminar canal de WhatsApp",
+      description: "Esta acción eliminará el canal permanentemente de tu organización. ¿Deseas continuar?",
+      confirmText: "Eliminar canal",
+      variant: "danger",
+      onConfirm: async () => {
+        const { error } = await eliminarDeSupa("whatsapp_accounts", id);
+        if (!error) {
+          setDb(prev => ({
+            ...prev,
+            whatsapp_accounts: (prev.whatsapp_accounts || []).filter(a => a.id !== id)
+          }));
+          window.emitCrmSync?.("crm_wa_account_updated", { action: "delete", org_id: db.usuario?.org_id, id });
+          sileo.success("Canal eliminado.");
+        } else {
+          sileo.error("Error al eliminar el canal: " + error?.message);
+        }
+      }
+    });
   };
 
 
@@ -405,7 +428,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
 
   const guardarPerfil = async () => {
     if (!db.usuario?.id) {
-      alert("❌ Error: No se detectó un ID de usuario válido en tu sesión. Por favor, cierra sesión y vuelve a entrar para sincronizar tu cuenta con la base de datos.");
+      sileo.error("No se detectó un ID de usuario válido en tu sesión. Cierra sesión y vuelve a entrar.");
       return;
     }
 
@@ -428,12 +451,12 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
 
       if (!error) {
         setDb(d => ({ ...d, usuario: { ...d.usuario, ...payload } }));
-        alert("✅ ¡Éxito! Tu perfil ha sido actualizado. Los cambios ya están en la base de datos.");
+        sileo.success("Perfil actualizado correctamente.");
       } else {
-        alert("❌ Error de Base de Datos al guardar: " + error.message);
+        sileo.error("Error al guardar perfil: " + error.message);
       }
     } catch (e) {
-      alert("⚠️ Error crítico en JavaScript: " + e.message);
+      sileo.error("Error al guardar perfil: " + e.message);
     }
   };
 
@@ -517,14 +540,12 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
             empresaConfigs: { ...d.empresaConfigs, nombre: fEmpresa }
           };
         });
-        alert("✅ ¡Estructura sincronizada correctamente!");
-        sileo.success({ title: "¡Estructura sincronizada!", description: "Cambios aplicados correctamente." });
+        sileo.success({ title: "Estructura sincronizada", description: "Cambios aplicados correctamente." });
       } else {
-        alert("❌ Error guardando organización: " + error.message);
-        sileo.error("❌ Error guardando organización: " + error.message);
+        sileo.error("Error guardando organización: " + error.message);
       }
     } catch (e) {
-      alert("⚠️ Error crítico en JS al sincronizar tenant: " + e.message);
+      sileo.error("Error al sincronizar tenant: " + e.message);
     }
   };
 
@@ -550,12 +571,12 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       const initials = fNuevoUser.name.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
       let newUser = null;
 
-      // ── ESTRATEGIA 1: Servidor admin (no toca la sesión) ─────────────────
+      // ── ESTRATEGIA 1: Servidor admin (no toca la sesión ni tiene límite de correos) ──
       let viaServer = false;
       try {
         const API_URL = getApiUrl(db);
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 10000);
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
 
         const res = await fetch(`${API_URL}/api/admin/create-user`, {
           method: "POST",
@@ -572,12 +593,26 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
         clearTimeout(timeoutId);
 
         const result = await res.json();
-        if (!res.ok) throw new Error(result.error || "Error del servidor");
+        if (!res.ok) {
+          if (result.code && result.code !== "MISSING_SERVICE_KEY") {
+            const hardErr = new Error(result.error || "Error del servidor");
+            hardErr.noFallback = true;
+            throw hardErr;
+          }
+          throw new Error(result.error || "Error del servidor");
+        }
         newUser = result.user;
         viaServer = true;
+        if (newUser?.id) {
+          setDb(prev => ({
+            ...prev,
+            usuariosApp: [...(prev.usuariosApp || []).filter(u => u.id !== newUser.id), newUser]
+          }));
+        }
       } catch (serverErr) {
-        // El servidor no está corriendo — usar fallback con restauración de sesión
-        console.warn("[Crear Usuario] Servidor no disponible, usando fallback:", serverErr.message);
+        if (serverErr.noFallback) throw serverErr;
+        // El servidor no está disponible o falta SUPA_SERVICE_ROLE_KEY — usar fallback
+        console.warn("[Crear Usuario] Fallback a signUp:", serverErr.message);
       }
 
       // ── ESTRATEGIA 2 (fallback): signUp + restaurar sesión del admin ─────
@@ -591,7 +626,12 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
           password: fNuevoUser.password,
           options: { data: { name: fNuevoUser.name, role: fNuevoUser.role, org_id: db.usuario.org_id } }
         });
-        if (error) throw error;
+        if (error) {
+          if (String(error.message || "").toLowerCase().includes("rate limit")) {
+            throw new Error("Supabase alcanzó el límite de correos por hora (2/hora). Configura la clave Secret (service_role) en el VPS o desactiva 'Confirm email' en Supabase Authentication.");
+          }
+          throw error;
+        }
 
         // 3. Restaurar INMEDIATAMENTE la sesión del administrador
         if (adminSession?.access_token && adminSession?.refresh_token) {
@@ -632,33 +672,45 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     }
   };
 
-  const handleResetPasswordUser = async (emailUsuario) => {
-    if (confirm(`¿Enviar correo con enlace seguro de recuperación de contraseña a ${emailUsuario}?`)) {
-      try {
-        const { error } = await sb.auth.resetPasswordForEmail(emailUsuario, {
-          redirectTo: window.location.origin + window.location.pathname,
-        });
-        if (error) throw error;
-        sileo.success(`Se han enviado las instrucciones al correo ${emailUsuario}`);
-      } catch (err) {
-        sileo.error("No se pudo enviar el correo de recuperación: " + err.message);
+  const handleResetPasswordUser = (emailUsuario) => {
+    setConfirmDlg({
+      title: "Restablecer contraseña",
+      description: `¿Enviar correo con enlace seguro de recuperación de contraseña a ${emailUsuario}?`,
+      confirmText: "Enviar enlace",
+      variant: "primary",
+      onConfirm: async () => {
+        try {
+          const { error } = await sb.auth.resetPasswordForEmail(emailUsuario, {
+            redirectTo: window.location.origin + window.location.pathname,
+          });
+          if (error) throw error;
+          sileo.success(`Se enviaron las instrucciones al correo ${emailUsuario}`);
+        } catch (err) {
+          sileo.error("No se pudo enviar el correo de recuperación: " + err.message);
+        }
       }
-    }
+    });
   };
 
-  const handleEliminarUsuario = async (userId, userEmail) => {
+  const handleEliminarUsuario = (userId, userEmail) => {
     if (userEmail === db.usuario?.email) {
       sileo.error("No puedes eliminar tu propio usuario de administrador.");
       return;
     }
-    if (confirm(`⚠️ ALERTA: Estás a punto de revocar el acceso a ${userEmail}. ¿Continuar?`)) {
-      const { error } = await eliminarDeSupa("usuariosApp", userId);
-      if (error) {
-        sileo.error("No se pudo eliminar el usuario porque tiene registros vinculados (tareas, contactos, etc).");
-      } else {
-        sileo.success("Usuario eliminado del directorio IAM.");
+    setConfirmDlg({
+      title: "Eliminar usuario",
+      description: `Estás a punto de revocar permanentemente el acceso a ${userEmail}. ¿Deseas continuar?`,
+      confirmText: "Eliminar usuario",
+      variant: "danger",
+      onConfirm: async () => {
+        const { error } = await eliminarDeSupa("usuariosApp", userId);
+        if (error) {
+          sileo.error("No se pudo eliminar el usuario porque tiene registros vinculados (tareas, contactos, etc).");
+        } else {
+          sileo.success("Usuario eliminado del directorio.");
+        }
       }
-    }
+    });
   };
 
   const handleChangeRole = (userId, userEmail, newRole) => {
@@ -666,39 +718,60 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       sileo.error("No puedes cambiar tu propio rol.");
       return;
     }
-    if (confirm(`¿Estás seguro de cambiar el nivel de acceso de ${userEmail} a ${newRole.toUpperCase()}?`)) {
-      const u = db.usuariosApp.find(x => x.id === userId);
-      if (u) {
-        setDb(d => ({
-          ...d,
-          usuariosApp: d.usuariosApp.map(user => user.id === userId ? { ...user, role: newRole } : user)
-        }));
-        guardarEnSupa("usuariosApp", { ...u, role: newRole });
+    const roleLabel = newRole === "admin" ? "Administrador (ADMIN)" : newRole === "manager" ? "Manager" : "Ventas";
+    setConfirmDlg({
+      title: "Cambiar nivel de acceso",
+      description: `¿Deseas cambiar el rol de ${userEmail} a ${roleLabel}? Los permisos del usuario se actualizarán de inmediato.`,
+      confirmText: "Cambiar rol",
+      variant: "primary",
+      onConfirm: async () => {
+        const u = db.usuariosApp.find(x => x.id === userId);
+        if (u) {
+          const updatedU = { ...u, role: newRole };
+          setDb(d => ({
+            ...d,
+            usuariosApp: d.usuariosApp.map(user => user.id === userId ? updatedU : user)
+          }));
+          await guardarEnSupa("usuariosApp", updatedU);
+          window.emitCrmSync?.("crm_user_updated", { ...updatedU, org_id: updatedU.org_id || db.usuario?.org_id });
+          sileo.success(`Rol de ${userEmail} actualizado a ${roleLabel}.`);
+        }
       }
-    }
+    });
   };
 
   const handleToggleWhatsApp = (userId) => {
     const u = db.usuariosApp.find(x => x.id === userId);
-    if (u) guardarEnSupa("usuariosApp", { ...u, whatsappAccess: !u.whatsappAccess });
+    if (u) {
+      const updatedU = { ...u, whatsappAccess: !u.whatsappAccess };
+      guardarEnSupa("usuariosApp", updatedU);
+      window.emitCrmSync?.("crm_user_updated", { ...updatedU, org_id: updatedU.org_id || db.usuario?.org_id });
+    }
   };
 
-  const rotateApiToken = async () => {
+  const rotateApiToken = () => {
     const orgId = db.usuario?.org_id;
     if (!orgId) return sileo.error("Error: No se encontró organización vinculada.");
-    if (!confirm("⚠️ ¿Deseas rotar el secreto de API?")) return;
-    setCargandoApi(true);
-    const newToken = "sk_dev_" + Math.random().toString(36).substring(2, 11) + Math.random().toString(36).substring(2, 11);
-    const payload = { id: "api_cfg_" + orgId, api_token: newToken, org_id: orgId, creado: new Date().toISOString() };
-    try {
-      await guardarEnSupa("api_settings", payload);
-      setDb(d => ({ ...d, api_settings: [payload] }));
-      sileo.success("✅ Token rotado exitosamente!");
-    } catch (e) {
-      sileo.error("Error crítico: " + e.message);
-    } finally {
-      setCargandoApi(false);
-    }
+    setConfirmDlg({
+      title: "Rotar secreto de API",
+      description: "El token anterior dejará de funcionar inmediatamente en integraciones externas. ¿Deseas generar uno nuevo?",
+      confirmText: "Rotar token",
+      variant: "danger",
+      onConfirm: async () => {
+        setCargandoApi(true);
+        const newToken = "sk_dev_" + Math.random().toString(36).substring(2, 11) + Math.random().toString(36).substring(2, 11);
+        const payload = { id: "api_cfg_" + orgId, api_token: newToken, org_id: orgId, creado: new Date().toISOString() };
+        try {
+          await guardarEnSupa("api_settings", payload);
+          setDb(d => ({ ...d, api_settings: [payload] }));
+          sileo.success("Token rotado exitosamente.");
+        } catch (e) {
+          sileo.error("Error crítico: " + e.message);
+        } finally {
+          setCargandoApi(false);
+        }
+      }
+    });
   };
 
   const copiarToken = () => {
@@ -716,23 +789,55 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     setFWebhook({ url: "", evento: "deal.ganado" });
   };
 
-  const eliminarWebhook = async (id) => {
-    if (!confirm("¿Eliminar este webhook?")) return;
-    await sb.from("webhook_subscriptions").delete().eq("id", id);
-    setDb(d => ({ ...d, webhook_subscriptions: d.webhook_subscriptions.filter(w => w.id !== id) }));
+  const eliminarWebhook = (id) => {
+    setConfirmDlg({
+      title: "Eliminar webhook",
+      description: "¿Deseas eliminar esta suscripción de webhook?",
+      confirmText: "Eliminar",
+      variant: "danger",
+      onConfirm: async () => {
+        await sb.from("webhook_subscriptions").delete().eq("id", id);
+        setDb(d => ({ ...d, webhook_subscriptions: d.webhook_subscriptions.filter(w => w.id !== id) }));
+        sileo.success("Webhook eliminado.");
+      }
+    });
   };
 
   const handleCrearOrg = async () => {
     if (!fOrg.nombre || !fOrg.slug) return sileo.error("Completa todos los campos");
     setCargandoOrg(true);
     const nuevaId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : uid();
-    const nueva = { id: nuevaId, nombre: fOrg.nombre };
+    const modo = fOrg.modo || "prueba";
+    const dias = Math.max(1, Number(fOrg.dias_prueba) || 7);
+    const suscripcionInicial = modo === "ilimitada"
+      ? { ...DEFAULT_SUSCRIPCION, activo: true, modo: "ilimitada", fecha_vencimiento: "", mostrar_banner: false }
+      : {
+          ...DEFAULT_SUSCRIPCION,
+          activo: true,
+          modo,
+          fecha_vencimiento: addDaysISO(dias),
+          bloquear_al_vencer: true,
+          mostrar_banner: modo === "prueba",
+          plantilla: modo === "prueba" ? "prueba" : "recordatorio",
+          mensaje_banner: modo === "prueba" ? PLANTILLAS_MENSAJE.prueba.texto : ""
+        };
+    const nueva = {
+      id: nuevaId,
+      nombre: fOrg.nombre,
+      slug: fOrg.slug,
+      plan: fOrg.plan || "estandar",
+      config: {
+        slug: fOrg.slug,
+        plan: fOrg.plan || "estandar",
+        suscripcion: suscripcionInicial
+      }
+    };
     try {
       const { error } = await guardarEnSupa("organizacion", nueva);
       if (!error) {
         setShowOrgModal(false);
-        setFOrg({ nombre: "", slug: "" });
-        sileo.success("Organización creada ✅");
+        setFOrg({ nombre: "", slug: "", plan: "estandar", modo: "prueba", dias_prueba: 7 });
+        sileo.success("Organización creada correctamente.");
       } else {
         sileo.error("Error al crear: " + error.message);
       }
@@ -743,38 +848,52 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     }
   };
 
-  const handleEliminarOrg = async (id, nombre) => {
+  const handleEliminarOrg = (id, nombre) => {
     if (id === '00000000-0000-0000-0000-000000000001') return sileo.error("No se puede eliminar la principal.");
-    if (!confirm(`⚠️ ¿Borrar organización "${nombre}"?`)) return;
-    setCargandoOrg(true);
-    try {
-      const { error } = await eliminarDeSupa("organizacion", id);
-      if (error) {
-        if (error.message.includes("foreign key constraint")) {
-          throw new Error("No puedes borrar esta empresa porque aún tiene usuarios, contactos o datos vinculados. Debes vaciarla primero.");
+    setConfirmDlg({
+      title: "Eliminar organización",
+      description: `¿Deseas eliminar permanentemente la organización "${nombre}"?`,
+      confirmText: "Eliminar organización",
+      variant: "danger",
+      onConfirm: async () => {
+        setCargandoOrg(true);
+        try {
+          const { error } = await eliminarDeSupa("organizacion", id);
+          if (error) {
+            if (error.message.includes("foreign key constraint")) {
+              throw new Error("No puedes borrar esta empresa porque aún tiene usuarios, contactos o datos vinculados. Debes vaciarla primero.");
+            }
+            throw error;
+          }
+          sileo.success("Organización eliminada permanentemente.");
+        } catch (e) {
+          sileo.error("Error: " + e.message);
+        } finally {
+          setCargandoOrg(false);
         }
-        throw error;
       }
-      sileo.success("Empresa borrada permanentemente.");
-    } catch (e) {
-      sileo.error("Error: " + e.message);
-    } finally {
-      setCargandoOrg(false);
-    }
+    });
   };
 
-  const handleCambiarPlan = async (orgId, nuevoPlan) => {
-    if (!confirm(`¿Cambiar el plan de esta organización a ${nuevoPlan.toUpperCase()}?`)) return;
-    try {
-      const org = db.organizacion.find(o => o.id === orgId);
-      if (org) {
-        setDb(prev => ({ ...prev, organizacion: prev.organizacion.map(o => o.id === orgId ? { ...o, plan: nuevoPlan } : o) }));
-        await guardarEnSupa("organizacion", { ...org, plan: nuevoPlan });
-        sileo.success(`Plan actualizado a ${nuevoPlan.toUpperCase()}`);
+  const handleCambiarPlan = (orgId, nuevoPlan) => {
+    setConfirmDlg({
+      title: "Cambiar plan de organización",
+      description: `¿Confirmas cambiar el plan de esta organización a ${nuevoPlan.toUpperCase()}?`,
+      confirmText: "Actualizar plan",
+      variant: "primary",
+      onConfirm: async () => {
+        try {
+          const org = db.organizacion.find(o => o.id === orgId);
+          if (org) {
+            setDb(prev => ({ ...prev, organizacion: prev.organizacion.map(o => o.id === orgId ? { ...o, plan: nuevoPlan } : o) }));
+            await guardarEnSupa("organizacion", { ...org, plan: nuevoPlan });
+            sileo.success(`Plan actualizado a ${nuevoPlan.toUpperCase()}`);
+          }
+        } catch (e) {
+          sileo.error("Error cambiando plan: " + e.message);
+        }
       }
-    } catch (e) {
-      sileo.error("Error cambiando plan: " + e.message);
-    }
+    });
   };
 
   const handleSwitchFinal = async () => {
@@ -783,6 +902,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       const userUpdate = { ...db.usuario, org_id: targetOrgId };
       const { error } = await guardarEnSupa("usuariosApp", userUpdate);
       if (!error) {
+        sessionStorage.removeItem("crm_db_cache");
         localStorage.setItem("crm_usuario_activo", JSON.stringify(userUpdate));
         window.location.reload();
       }
@@ -869,21 +989,42 @@ END $$;`;
 
       <div style={{ flex: 1, maxWidth: 900, animation: "fadeIn .3s" }}>
         {tab === "apariencia" && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><Ico k="star" size={24} style={{ color: T.teal }} /> Tema del Sistema</div>
-            <div style={{ fontSize: 14, color: T.whiteDim, marginBottom: 28 }}>Elige el estilo visual del CRM.</div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 16 }}>
+          <Tarjeta style={{ padding: 28 }}>
+            <div style={{ fontSize: 16, fontWeight: 700, color: T.white, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}>
+              <Ico k="star" size={18} style={{ color: T.white }} /> Tema del Sistema
+            </div>
+            <div style={{ fontSize: 12.5, color: T.whiteDim, marginBottom: 22 }}>
+              Selecciona el estilo visual corporativo del CRM.
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 16, maxWidth: 520 }}>
               {Object.values(THEMES).map(th => {
-                const isSel = (db.usuario?.tema || localStorage.getItem("crm_theme") || "dark") === th.id;
+                const activeThemeId = resolveThemeId(db.usuario?.tema || localStorage.getItem("crm_theme") || "light");
+                const isSel = activeThemeId === th.id;
                 return (
-                  <div key={th.id} onClick={() => cambiarTema(th.id)}
-                    style={{ border: `2px solid ${isSel ? T.teal : T.borderHi}`, borderRadius: 14, overflow: "hidden", cursor: "pointer", transition: "all .2s", transform: isSel ? "scale(1.03)" : "scale(1)", background: T.bg2 }}>
-                    <div style={{ height: 60, background: th.bg0, display: "flex", padding: 10, gap: 4 }}>
-                      <div style={{ width: 20, background: th.bg1, borderRadius: 4 }} />
-                      <div style={{ flex: 1, background: th.bg2, borderRadius: 4 }} />
+                  <div
+                    key={th.id}
+                    onClick={() => cambiarTema(th.id)}
+                    style={{
+                      border: `1.5px solid ${isSel ? T.teal : T.borderHi}`,
+                      borderRadius: 10,
+                      overflow: "hidden",
+                      cursor: "pointer",
+                      transition: "border-color .15s, box-shadow .15s",
+                      boxShadow: isSel ? "0 0 0 2px rgba(17,17,17,.08)" : "none",
+                      background: T.bg1
+                    }}
+                  >
+                    <div style={{ height: 68, background: th.bg0, display: "flex", padding: 10, gap: 6, borderBottom: `1px solid ${th.border}` }}>
+                      <div style={{ width: 22, background: th.bg1, border: `1px solid ${th.border}`, borderRadius: 4 }} />
+                      <div style={{ flex: 1, background: th.bg2, border: `1px solid ${th.border}`, borderRadius: 4 }} />
                     </div>
-                    <div style={{ padding: "10px 14px", background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: T.white }}>{th.icon} {th.label}</div>
+                    <div style={{ padding: "11px 14px", background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: T.white }}>{th.label}</div>
+                      {isSel && (
+                        <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: T.teal, color: T.btnText }}>
+                          Activo
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -894,51 +1035,69 @@ END $$;`;
 
         {tab === "suscripcion" && (() => {
           const orgActual = db.organizacion?.find(o => o.id === db.usuario?.org_id);
-          const planActualId = orgActual?.plan || "estandar";
+          const planActualId = orgActual?.plan || orgActual?.config?.plan || "estandar";
           const planActual = PLAN_META[planActualId] || PLAN_META.estandar;
+          const accessActual = orgActual ? evaluateOrgAccess(orgActual) : null;
           const usage = getUsageStats(db);
           const ORDEN_PLANES = ["estandar", "premium", "business"];
           const planActualIdx = ORDEN_PLANES.indexOf(planActualId);
 
           const UsageBar = ({ label, actual, limite, icon }) => {
             const pct = limite === Infinity ? 0 : Math.min(100, Math.round((actual / limite) * 100));
-            const color = pct >= 90 ? "#EF4444" : pct >= 70 ? "#F59E0B" : "#10B981";
+            const color = pct >= 90 ? "#EF4444" : pct >= 70 ? "#F59E0B" : "#111111";
             return (
-              <div style={{ marginBottom: 16 }}>
+              <div style={{ marginBottom: 14 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: T.whiteDim }}>
-                    <Ico k={icon} size={14} /> {label}
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteDim }}>
+                    <Ico k={icon} size={13} /> {label}
                   </div>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: pct >= 90 ? "#EF4444" : T.white }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: pct >= 90 ? "#EF4444" : T.white, fontVariantNumeric: "tabular-nums" }}>
                     {actual} / {limite === Infinity ? "\u221e" : limite}
                   </span>
                 </div>
-                <div style={{ height: 6, background: T.bg1, borderRadius: 99, overflow: "hidden" }}>
-                  <div style={{ height: "100%", width: limite === Infinity ? "0%" : `${pct}%`, background: color, borderRadius: 99, transition: "width 1s ease", boxShadow: pct >= 70 ? `0 0 8px ${color}` : "none" }} />
+                <div style={{ height: 5, background: T.bg2, borderRadius: 99, overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: limite === Infinity ? "0%" : `${pct}%`, background: color, borderRadius: 99, transition: "width .5s ease" }} />
                 </div>
               </div>
             );
           };
 
           return (
-            <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
-              <div style={{ padding: "24px 28px", borderRadius: 20, background: planActual.gradient, border: `1px solid ${planActual.color}40`, display: "flex", alignItems: "center", justifyContent: "space-between", boxShadow: `0 8px 32px ${planActual.color}20` }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+              <div style={{ padding: "22px 24px", borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 800, color: planActual.color, textTransform: "uppercase", letterSpacing: 2, marginBottom: 6 }}>Plan Actual</div>
-                  <div style={{ fontSize: 28, fontWeight: 900, color: "#fff" }}>{planActual.nombre}</div>
-                  <div style={{ fontSize: 13, color: "rgba(255,255,255,0.65)", marginTop: 4 }}>{planActual.descripcion}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".06em" }}>Plan Actual</span>
+                    {accessActual && (
+                      <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 4, background: accessActual.urgencia === "critica" ? "#FEF2F2" : T.bg0, color: accessActual.urgencia === "critica" ? "#B91C1C" : T.white, border: `1px solid ${accessActual.urgencia === "critica" ? "#FECACA" : T.border}` }}>
+                        {accessActual.badgeTexto}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 22, fontWeight: 800, color: T.white, letterSpacing: "-0.02em" }}>{planActual.nombre}</div>
+                  <div style={{ fontSize: 12.5, color: T.whiteDim, marginTop: 4 }}>{planActual.descripcion}</div>
+                  {accessActual && !accessActual.isOwnerOrg && accessActual.sub.fecha_vencimiento && (
+                    <div style={{ fontSize: 12, color: T.whiteOff, marginTop: 8 }}>
+                      Vencimiento: <strong>{formatFechaES(accessActual.sub.fecha_vencimiento)}</strong>
+                      {accessActual.diasRestantes !== null && accessActual.diasRestantes >= 0 ? ` (${accessActual.diasRestantes === 0 ? "vence hoy" : accessActual.diasRestantes === 1 ? "vence mañana" : `faltan ${accessActual.diasRestantes} días`})` : ""}
+                    </div>
+                  )}
                 </div>
-                <div style={{ textAlign: "right" }}>
-                  <div style={{ fontSize: 42, fontWeight: 900, color: planActual.color }}>${planActual.precio}<span style={{ fontSize: 16, fontWeight: 400, color: "rgba(255,255,255,0.5)" }}>/mes</span></div>
-                  {planActual.badge && <div style={{ marginTop: 8, display: "inline-block", background: `${planActual.color}30`, border: `1px solid ${planActual.color}60`, borderRadius: 20, padding: "4px 14px", fontSize: 12, fontWeight: 700, color: planActual.color }}>{planActual.badge}</div>}
+                <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 10 }}>
+                  <div style={{ fontSize: 32, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>${planActual.precio}<span style={{ fontSize: 13, fontWeight: 500, color: T.whiteDim }}>/mes</span></div>
+                  {accessActual && !accessActual.isOwnerOrg && (
+                    <Btn variant="primario" size="sm" onClick={() => setShowRenewalModal(true)}>
+                      Renovar / Cambiar plan
+                    </Btn>
+                  )}
                 </div>
               </div>
 
-              <Tarjeta style={{ padding: 28 }}>
-                <div style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 20, display: "flex", alignItems: "center", gap: 10 }}>
-                  <Ico k="chart" size={20} style={{ color: T.teal }} /> Uso Actual de Recursos
+              <Tarjeta style={{ padding: 22 }}>
+                <div style={{ fontSize: 14, fontWeight: 700, color: T.white, marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Ico k="chart" size={16} style={{ color: T.teal }} /> Uso Actual de Recursos
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 40px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 32px" }}>
                   <UsageBar label="Usuarios" actual={usage.usuarios?.actual || 0} limite={usage.usuarios?.limite || 10} icon="users" />
                   <UsageBar label="Canales WhatsApp" actual={usage.whatsapp?.actual || 0} limite={usage.whatsapp?.limite || 2} icon="phone" />
                   <UsageBar label="Contactos" actual={usage.contactos?.actual || 0} limite={usage.contactos?.limite || 500} icon="user" />
@@ -949,38 +1108,47 @@ END $$;`;
               </Tarjeta>
 
               <div>
-                <div style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 6 }}>Planes Disponibles</div>
-                <div style={{ fontSize: 13, color: T.whiteDim, marginBottom: 20 }}>Actualiza tu plan para desbloquear m\u00e1s recursos y funcionalidades.</div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 20 }}>
+                <div style={{ fontSize: 14, fontWeight: 700, color: T.white, marginBottom: 4 }}>Planes Disponibles</div>
+                <div style={{ fontSize: 12, color: T.whiteDim, marginBottom: 14 }}>Actualiza o renueva tu plan para ampliar los recursos de tu organización.</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 14 }}>
                   {ORDEN_PLANES.map((pid, idx) => {
                     const meta = PLAN_META[pid];
                     const esCurrent = pid === planActualId;
                     const esUpgrade = idx > planActualIdx;
                     return (
-                      <div key={pid} style={{ borderRadius: 20, border: `2px solid ${esCurrent ? meta.color : T.borderHi}`, background: esCurrent ? `${meta.color}08` : T.bg2, padding: 24, display: "flex", flexDirection: "column", position: "relative", transition: "all .3s", transform: esCurrent ? "scale(1.02)" : "scale(1)", boxShadow: esCurrent ? `0 8px 32px ${meta.color}20` : "none" }}>
-                        {meta.badge && <div style={{ position: "absolute", top: -12, left: "50%", transform: "translateX(-50%)", background: meta.color, borderRadius: 20, padding: "3px 14px", fontSize: 11, fontWeight: 800, color: "#000", whiteSpace: "nowrap" }}>{meta.badge}</div>}
-                        <div style={{ fontSize: 11, fontWeight: 800, color: meta.color, textTransform: "uppercase", letterSpacing: 2, marginBottom: 8 }}>{meta.nombre}</div>
-                        <div style={{ fontSize: 32, fontWeight: 900, color: T.white, marginBottom: 4 }}>${meta.precio}<span style={{ fontSize: 13, fontWeight: 400, color: T.whiteDim }}>/mes</span></div>
-                        <div style={{ fontSize: 12, color: T.whiteDim, marginBottom: 20, lineHeight: 1.5 }}>{meta.descripcion}</div>
-                        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, marginBottom: 20 }}>
+                      <div key={pid} style={{ borderRadius: 8, border: esCurrent ? `2px solid ${T.teal}` : `1px solid ${T.border}`, background: T.bg1, padding: 18, display: "flex", flexDirection: "column" }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 6 }}>{meta.nombre}</div>
+                        <div style={{ fontSize: 26, fontWeight: 800, color: T.white, marginBottom: 4, fontVariantNumeric: "tabular-nums" }}>${meta.precio}<span style={{ fontSize: 12, fontWeight: 500, color: T.whiteDim }}>/mes</span></div>
+                        <div style={{ fontSize: 12, color: T.whiteDim, marginBottom: 14, lineHeight: 1.5 }}>{meta.descripcion}</div>
+                        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6, marginBottom: 16 }}>
                           {meta.features.map((f, i) => (
-                            <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: f.disabled ? T.whiteDim : T.white, opacity: f.disabled ? 0.4 : 1 }}>
-                              <div style={{ width: 18, height: 18, borderRadius: "50%", background: f.disabled ? T.bg1 : `${meta.color}20`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                                <Ico k={f.disabled ? "x" : "check_plain"} size={10} style={{ color: f.disabled ? T.whiteDim : meta.color }} />
-                              </div>
+                            <div key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: f.disabled ? T.whiteDim : T.white, opacity: f.disabled ? 0.45 : 1 }}>
+                              <Ico k={f.disabled ? "x" : "check_plain"} size={12} style={{ color: f.disabled ? T.whiteDim : T.teal, flexShrink: 0 }} />
                               {f.text}
                             </div>
                           ))}
                         </div>
-                        <button onClick={() => { if (esUpgrade) { setTargetPlan(meta); setShowCheckout(true); } }} disabled={!esUpgrade}
-                          style={{ padding: "12px 0", borderRadius: 12, border: "none", fontFamily: "inherit", fontWeight: 800, fontSize: 13, cursor: esUpgrade ? "pointer" : "default", transition: "all .2s", background: esCurrent ? `${meta.color}20` : esUpgrade ? meta.color : T.bg1, color: esCurrent ? meta.color : esUpgrade ? "#000" : T.whiteDim }}>
-                          {esCurrent ? "\u2713 Plan Actual" : esUpgrade ? `Upgrade a ${meta.nombre}` : "Plan Inferior"}
-                        </button>
+                        <Btn
+                          variant={esCurrent ? "secundario" : "primario"}
+                          size="sm"
+                          onClick={() => { if (!esCurrent) { setTargetPlan(meta); setShowCheckout(true); } else setShowRenewalModal(true); }}
+                          style={{ justifyContent: "center" }}
+                        >
+                          {esCurrent ? "Renovar Plan Actual" : esUpgrade ? `Subir a ${meta.nombre}` : `Cambiar a ${meta.nombre}`}
+                        </Btn>
                       </div>
                     );
                   })}
                 </div>
               </div>
+              <RenewalModal
+                open={showRenewalModal}
+                onClose={() => setShowRenewalModal(false)}
+                org={orgActual}
+                usuario={db.usuario}
+                guardarEnSupa={guardarEnSupa}
+                setDb={setDb}
+              />
             </div>
           );
         })()}
@@ -993,7 +1161,7 @@ END $$;`;
               </div>
               <Btn onClick={() => {
                 if (!checkPlanLimit(db, "whatsapp")) return sileo.error(getPlanLimitError("canales de WhatsApp"));
-                setFWAAccount({ nombre: "", acceso: "todos" }); setShowWAModal(true);
+                setFWAAccount({ nombre: "", acceso: "todos", provider: "wwebjs", meta_token: "", meta_phone_id: "", meta_verify_token: "" }); setShowWAModal(true);
               }} style={{ background: "#25D366", color: "#000" }}>
                 <Ico k="plus" size={16} /> Agregar Canal
               </Btn>
@@ -1013,55 +1181,76 @@ END $$;`;
                 </tr>
               </thead>
               <tbody>
-                {db.whatsapp_accounts?.map(acc => {
-                  const status = waInstancesStatus[acc.id] || {};
-                  return (
-                    <tr key={acc.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
-                      <Celda>
-                        <div style={{ fontWeight: 700, color: T.white }}>{acc.nombre}</div>
-                        <div style={{ fontSize: 11, color: T.whiteDim }}>{acc.numero || "Número no vinculado"}</div>
-                      </Celda>
-                      <Celda>
-                        <Chip
-                          label={acc.acceso === 'todos' ? 'Público (Todos)' : 'Personal (Privado)'}
-                          color={acc.acceso === 'todos' ? T.teal : T.amber}
-                          bg={acc.acceso === 'todos' ? T.tealSoft : T.amberS}
-                        />
-                      </Celda>
-                      <Celda>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <div style={{ width: 8, height: 8, borderRadius: "50%", background: status.ready || acc.estado === 'conectado' ? T.green : T.red, boxShadow: status.ready || acc.estado === 'conectado' ? `0 0 10px ${T.green}` : "none" }} />
-                          <span style={{ fontSize: 12, color: T.white }}>{status.ready || acc.estado === 'conectado' ? 'Conectado' : 'Desconectado'}</span>
-                        </div>
-                      </Celda>
-                      <Celda align="right">
-                        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", alignItems: "center" }}>
-                          {status.qr && !status.ready && acc.estado !== 'conectado' && (
-                            <div
-                              style={{ background: "#FFF", padding: 6, borderRadius: 10, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.2)", transition: "all .2s" }}
-                              onMouseEnter={e => e.currentTarget.style.transform = "scale(1.1)"}
-                              onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}
-                              onClick={() => { setCurrentAccountQR(acc); setShowQRModal(true); }}
-                            >
-                              <img src={status.qr} style={{ width: 44, height: 44, display: "block" }} title="Ampliar QR" />
-                            </div>
-                          )}
-                          {!status.ready ? (
-                            <Btn size="sm" variant="fantasma" onClick={() => vincularWA(acc.id)} style={{ color: T.teal, fontWeight: 800 }}>
-                              {status.qr ? 'Ver QR' : 'Vincular'}
-                            </Btn>
-                          ) : (
-                            <Btn size="sm" variant="fantasma" onClick={() => desvincularWA(acc.id)} style={{ color: T.red }}>Desconectar</Btn>
-                          )}
-                          <Btn size="sm" variant="fantasma" onClick={() => eliminarWhatsAppAcc(acc.id)} style={{ color: T.whiteDim }}><Ico k="trash" size={14} /></Btn>
-                        </div>
-                      </Celda>
-                    </tr>
-                  );
-                })}
-                {(!db.whatsapp_accounts || db.whatsapp_accounts.length === 0) && (
-                  <tr><td colSpan={4} style={{ padding: 40, textAlign: "center", color: T.whiteDim }}>Aún no has agregado canales de WhatsApp.</td></tr>
-                )}
+                {(() => {
+                  const cuentasVisibles = getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario);
+                  if (cuentasVisibles.length === 0) {
+                    return <tr><td colSpan={4} style={{ padding: 40, textAlign: "center", color: T.whiteDim }}>No tienes canales de WhatsApp visibles. Agrega uno propio o solicita acceso a un canal público.</td></tr>;
+                  }
+                  return cuentasVisibles.map(acc => {
+                    const status = waInstancesStatus[acc.id] || {};
+                    const puedeGestionar = db.usuario?.role === "admin" || !acc.user_id || String(acc.user_id) === String(db.usuario?.id);
+                    const toggleVisibilidad = async () => {
+                      const nuevoAcceso = acc.acceso === 'todos' ? 'personal' : 'todos';
+                      const updated = { ...acc, acceso: nuevoAcceso, user_id: acc.user_id || db.usuario?.id };
+                      setDb(prev => ({ ...prev, whatsapp_accounts: (prev.whatsapp_accounts || []).map(a => a.id === acc.id ? updated : a) }));
+                      await guardarEnSupa("whatsapp_accounts", updated);
+                      window.emitCrmSync?.("crm_wa_account_updated", { action: "upsert", org_id: updated.org_id || db.usuario?.org_id, account: updated });
+                      sileo.success(nuevoAcceso === 'todos' ? "Canal cambiado a Público (Todos)" : "Canal cambiado a Personal (Solo tú y admins)");
+                    };
+                    return (
+                      <tr key={acc.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
+                        <Celda>
+                          <div style={{ fontWeight: 700, color: T.white }}>{acc.nombre}</div>
+                          <div style={{ fontSize: 11, color: T.whiteDim }}>{acc.numero || "Número no vinculado"}</div>
+                        </Celda>
+                        <Celda>
+                          <button
+                            type="button"
+                            onClick={puedeGestionar ? toggleVisibilidad : undefined}
+                            title={puedeGestionar ? "Clic para cambiar entre Público y Personal" : "Visibilidad configurada por el administrador"}
+                            style={{ background: "transparent", border: "none", padding: 0, cursor: puedeGestionar ? "pointer" : "default" }}
+                          >
+                            <Chip
+                              label={acc.acceso === 'todos' ? 'Público (Todos)' : 'Personal (Solo tú y admins)'}
+                              color={acc.acceso === 'todos' ? T.teal : T.amber}
+                              bg={acc.acceso === 'todos' ? T.tealSoft : T.amberS}
+                            />
+                          </button>
+                        </Celda>
+                        <Celda>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <div style={{ width: 8, height: 8, borderRadius: "50%", background: status.ready || acc.estado === 'conectado' ? T.green : T.red, boxShadow: status.ready || acc.estado === 'conectado' ? `0 0 10px ${T.green}` : "none" }} />
+                            <span style={{ fontSize: 12, color: T.white }}>{status.ready || acc.estado === 'conectado' ? 'Conectado' : 'Desconectado'}</span>
+                          </div>
+                        </Celda>
+                        <Celda align="right">
+                          <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", alignItems: "center" }}>
+                            {status.qr && !status.ready && acc.estado !== 'conectado' && (
+                              <div
+                                style={{ background: "#FFF", padding: 6, borderRadius: 10, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.2)", transition: "all .2s" }}
+                                onMouseEnter={e => e.currentTarget.style.transform = "scale(1.1)"}
+                                onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}
+                                onClick={() => { setCurrentAccountQR(acc); setShowQRModal(true); }}
+                              >
+                                <img src={status.qr} style={{ width: 44, height: 44, display: "block" }} title="Ampliar QR" />
+                              </div>
+                            )}
+                            {puedeGestionar && (!status.ready ? (
+                              <Btn size="sm" variant="fantasma" onClick={() => vincularWA(acc.id)} style={{ color: T.teal, fontWeight: 800 }}>
+                                {status.qr ? 'Ver QR' : 'Vincular'}
+                              </Btn>
+                            ) : (
+                              <Btn size="sm" variant="fantasma" onClick={() => desvincularWA(acc.id)} style={{ color: T.red }}>Desconectar</Btn>
+                            ))}
+                            {puedeGestionar && (
+                              <Btn size="sm" variant="fantasma" onClick={() => eliminarWhatsAppAcc(acc.id)} style={{ color: T.whiteDim }}><Ico k="trash" size={14} /></Btn>
+                            )}
+                          </div>
+                        </Celda>
+                      </tr>
+                    );
+                  });
+                })()}
               </tbody>
             </table>
           </Tarjeta>
@@ -1162,52 +1351,17 @@ END $$;`;
         )}
 
         {tab === "organizaciones" && esAdminGlobal && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 24, alignItems: "center" }}>
-              <div style={{ fontSize: 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}><Ico k="grid" size={24} style={{ color: T.teal }} /> Organizaciones & Aislamiento</div>
-              <Btn onClick={() => setShowOrgModal(true)} style={{ background: T.teal, color: T.btnText }}><Ico k="plus" size={16} /> Nueva</Btn>
-            </div>
-            <div style={{ marginBottom: 24, padding: 16, background: T.amberS, borderRadius: 10, display: "flex", justifyContent: "space-between", alignItems: "center", border: `1px solid rgba(245, 158, 11, 0.2)` }}>
-              <div style={{ fontSize: 13, color: T.whiteOff }}>¿Activando nuevas tablas? Ejecuta el script de migración multi-tenant.</div>
-              <Btn variant="secundario" size="sm" onClick={() => { navigator.clipboard.writeText(SQL_MIGRATION); sileo.success("¡Script SQL copiado!"); }}>Copiar SQL</Btn>
-            </div>
-            <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <CabeceraTabla cols={["Empresa / Organización", "Slug ID", "Plan", "Usuarios", "Acciones"]} />
-                <tbody>
-                  {(db.organizacion || []).map(org => (
-                    <FilaTabla key={org.id}>
-                      <Celda>
-                        <div style={{ fontWeight: 800, color: T.white }}>{org.nombre}</div>
-                        <div style={{ fontSize: 11, color: T.whiteDim }}>{org.id}</div>
-                      </Celda>
-                      <Celda><Chip label={org.slug} /></Celda>
-                      <Celda>
-                        <select
-                          value={org.id === '00000000-0000-0000-0000-000000000001' ? "business" : (org.plan || "estandar")}
-                          onChange={e => handleCambiarPlan(org.id, e.target.value)}
-                          disabled={org.id === '00000000-0000-0000-0000-000000000001'}
-                          style={{ background: T.bg2, color: T.white, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: "4px 8px", fontSize: 11, cursor: org.id === '00000000-0000-0000-0000-000000000001' ? "not-allowed" : "pointer", outline: "none", fontWeight: 800 }}
-                        >
-                          <option value="estandar">ESTÁNDAR</option>
-                          <option value="premium">PREMIUM</option>
-                          <option value="business">BUSINESS</option>
-                        </select>
-                      </Celda>
-                      <Celda>{(db.usuariosApp || []).filter(u => u.org_id === org.id).length} colaboradores</Celda>
-                      <Celda>
-                        <div style={{ display: "flex", gap: 8 }}>
-                          <Btn variant="fantasma" onClick={() => { setOrgAuditada(org); setShowUserListModal(true); }}><Ico k="eye" size={18} style={{ color: T.teal }} /></Btn>
-                          <Btn variant="fantasma" onClick={() => confirmSwitch(org.id)} style={{ color: org.id === db.usuario?.org_id ? T.green : T.whiteOff }}><Ico k={org.id === db.usuario?.org_id ? "check" : "lightning"} size={18} /></Btn>
-                          <Btn variant="fantasma" onClick={() => handleEliminarOrg(org.id, org.nombre)} style={{ color: T.red }} disabled={org.id === '00000000-0000-0000-0000-000000000001'}><Ico k="trash" size={18} /></Btn>
-                        </div>
-                      </Celda>
-                    </FilaTabla>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Tarjeta>
+          <OrganizacionesAdmin
+            db={db}
+            setDb={setDb}
+            guardarEnSupa={guardarEnSupa}
+            onOpenNuevaOrg={() => setShowOrgModal(true)}
+            onAuditarOrg={(org) => { setOrgAuditada(org); setShowUserListModal(true); }}
+            onSwitchOrg={(id) => confirmSwitch(id)}
+            onEliminarOrg={(id, nombre) => handleEliminarOrg(id, nombre)}
+            onCambiarPlan={(id, plan) => handleCambiarPlan(id, plan)}
+            sqlMigration={SQL_MIGRATION}
+          />
         )}
 
         {tab === "usuarios" && (
@@ -1226,7 +1380,7 @@ END $$;`;
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <CabeceraTabla cols={["Colaborador / Email", "Jerarquía (Rol)", "WA", "Health", ""]} />
                 <tbody>
-                  {(db.usuariosApp || []).filter(u => esAdminGlobal ? true : u.org_id === db.usuario?.org_id).map(u => {
+                  {(db.usuariosApp || []).filter(u => u.org_id === db.usuario?.org_id).map(u => {
                     const org = db.organizacion?.find(o => o.id === u.org_id);
                     return (
                       <FilaTabla key={u.id}>
@@ -1549,7 +1703,13 @@ END $$;`;
             <div style={{ marginTop: 24, padding: 24, background: "rgba(239, 68, 68, 0.05)", borderRadius: 16, border: "1px solid rgba(239, 68, 68, 0.15)" }}>
               <div style={{ fontWeight: 800, color: T.red, fontSize: 18 }}>Wipe Cluster Cache</div>
               <div style={{ fontSize: 13, color: T.whiteOff, margin: "12px 0 24px" }}>Esta acción purga todos los datos locales (IndexedDB) forzando una sincronización inmediata desde la nube en el próximo reinicio. Útil si detectas corrupción de datos persistente.</div>
-              <Btn variant="peligro" onClick={() => { if (confirm("⚠️ ¿Estás 100% seguro de vaciar la cache local del clúster?")) { localStorage.clear(); window.location.reload(); } }} style={{ fontWeight: 800 }}>WIPE LOCAL STORAGE & RELOAD</Btn>
+              <Btn variant="peligro" onClick={() => setConfirmDlg({
+                title: "Vaciar caché local",
+                description: "¿Estás seguro de vaciar la caché local y recargar el CRM desde cero?",
+                confirmText: "Vaciar y recargar",
+                variant: "danger",
+                onConfirm: () => { localStorage.clear(); window.location.reload(); }
+              })} style={{ fontWeight: 700 }}>Vaciar caché local y recargar</Btn>
             </div>
           </Tarjeta>
         )}
@@ -1559,10 +1719,10 @@ END $$;`;
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
 
           {/* Info banner */}
-          <div style={{ background: `${T.teal}12`, border: `1px solid ${T.teal}30`, borderRadius: 12, padding: "12px 16px", display: "flex", alignItems: "flex-start", gap: 10 }}>
-            <Ico k="mail" size={16} style={{ color: T.teal, marginTop: 1, flexShrink: 0 }} />
-            <div style={{ fontSize: 12, color: T.whiteDim, lineHeight: 1.6 }}>
-              El usuario recibirá un correo de verificación en su email. Una vez que confirme, podrá ingresar al CRM con las credenciales que aquí definas.
+          <div style={{ background: T.bg2, border: `1px solid ${T.border}`, borderRadius: 8, padding: "11px 14px", display: "flex", alignItems: "flex-start", gap: 10 }}>
+            <Ico k="shield" size={15} style={{ color: T.white, marginTop: 1, flexShrink: 0 }} />
+            <div style={{ fontSize: 12, color: T.whiteDim, lineHeight: 1.55 }}>
+              El usuario quedará activo de inmediato sin necesidad de confirmar correo y podrá ingresar al CRM con las credenciales que aquí definas.
             </div>
           </div>
 
@@ -1571,7 +1731,7 @@ END $$;`;
               value={fNuevoUser.name}
               onChange={e => setFNuevoUser({ ...fNuevoUser, name: e.target.value })}
               placeholder="Ej: María García"
-              style={{ fontSize: 15 }}
+              style={{ fontSize: 14 }}
             />
           </Campo>
 
@@ -1581,7 +1741,7 @@ END $$;`;
               value={fNuevoUser.email}
               onChange={e => setFNuevoUser({ ...fNuevoUser, email: e.target.value })}
               placeholder="correo@empresa.com"
-              style={{ fontSize: 15 }}
+              style={{ fontSize: 14 }}
             />
           </Campo>
 
@@ -1591,7 +1751,7 @@ END $$;`;
               value={fNuevoUser.password}
               onChange={e => setFNuevoUser({ ...fNuevoUser, password: e.target.value })}
               placeholder="Mínimo 6 caracteres"
-              style={{ fontSize: 15 }}
+              style={{ fontSize: 14 }}
             />
           </Campo>
 
@@ -1599,10 +1759,10 @@ END $$;`;
             <Sel
               value={fNuevoUser.role}
               onChange={e => setFNuevoUser({ ...fNuevoUser, role: e.target.value })}
-              style={{ height: 48 }}>
+              style={{ height: 42 }}>
               <option value="admin">Administrador — Acceso total</option>
-              <option value="ventas">Vendedor — Sólo ve sus propios leads</option>
-              <option value="viewer">Observador — Solo lectura</option>
+              <option value="manager">Manager — Gestión comercial</option>
+              <option value="ventas">Ventas — Solo ve canales públicos o propios</option>
             </Sel>
           </Campo>
 
@@ -1616,19 +1776,49 @@ END $$;`;
         </div>
       </Modal>
 
-      <Modal open={showOrgModal} onClose={() => setShowOrgModal(false)} title="Registrar Nueva Organización (Tenant)">
-        <Campo label="Nombre de la Organización">
-          <Inp
-            value={fOrg.nombre}
-            onChange={e => {
-              const val = e.target.value;
-              setFOrg({ ...fOrg, nombre: val, slug: val.toLowerCase().trim().replace(/[\s\W-]+/g, '-') });
-            }}
-            style={{ fontSize: 15 }}
-          />
-        </Campo>
-        <Campo label="Identificador Único (Slug)"><Inp value={fOrg.slug} onChange={e => setFOrg({ ...fOrg, slug: e.target.value })} style={{ fontSize: 15 }} disabled /></Campo>
-        <Btn onClick={handleCrearOrg} full style={{ marginTop: 24, padding: 14 }}>Crear Instancia</Btn>
+      <Modal open={showOrgModal} onClose={() => setShowOrgModal(false)} title="Registrar Nueva Organización" width={500}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <Campo label="Nombre de la Organización">
+            <Inp
+              value={fOrg.nombre}
+              onChange={e => {
+                const val = e.target.value;
+                setFOrg(p => ({ ...p, nombre: val, slug: val.toLowerCase().trim().replace(/[\s\W-]+/g, '-') }));
+              }}
+              placeholder="Ej. Constructora Norte S.A."
+            />
+          </Campo>
+          <Campo label="Identificador Único (Slug)">
+            <Inp value={fOrg.slug} onChange={e => setFOrg(p => ({ ...p, slug: e.target.value }))} disabled />
+          </Campo>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Plan inicial">
+              <Sel value={fOrg.plan || "estandar"} onChange={e => setFOrg(p => ({ ...p, plan: e.target.value }))}>
+                <option value="estandar">Estándar ($79/mes)</option>
+                <option value="premium">Premium ($200/mes)</option>
+                <option value="business">Business ($375/mes)</option>
+              </Sel>
+            </Campo>
+            <Campo label="Tipo de licencia">
+              <Sel value={fOrg.modo || "prueba"} onChange={e => setFOrg(p => ({ ...p, modo: e.target.value, dias_prueba: e.target.value === "suscripcion" ? 30 : 7 }))}>
+                <option value="prueba">Período de prueba</option>
+                <option value="suscripcion">Suscripción activa</option>
+                <option value="ilimitada">Ilimitada</option>
+              </Sel>
+            </Campo>
+          </div>
+          {fOrg.modo !== "ilimitada" && (
+            <Campo label={fOrg.modo === "prueba" ? "Días de prueba (luego se bloquea automáticamente)" : "Duración inicial en días"}>
+              <Inp type="number" min={1} max={365} value={fOrg.dias_prueba ?? 7} onChange={e => setFOrg(p => ({ ...p, dias_prueba: Number(e.target.value) || 7 }))} />
+            </Campo>
+          )}
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 10, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" size="sm" onClick={() => setShowOrgModal(false)}>Cancelar</Btn>
+            <Btn variant="primario" size="sm" onClick={handleCrearOrg} disabled={cargandoOrg || !fOrg.nombre}>
+              {cargandoOrg ? "Creando..." : "Crear Organización"}
+            </Btn>
+          </div>
+        </div>
       </Modal>
 
       {showSwitchModal && (
@@ -1885,6 +2075,18 @@ END $$;`;
           </div>
         </div>
       </Modal>
+
+      {confirmDlg && (
+        <ConfirmModal
+          open
+          onClose={() => setConfirmDlg(null)}
+          onConfirm={confirmDlg.onConfirm}
+          title={confirmDlg.title}
+          description={confirmDlg.description}
+          confirmText={confirmDlg.confirmText}
+          variant={confirmDlg.variant || "primary"}
+        />
+      )}
 
       {showDelEmailModal && (
         <ConfirmModal

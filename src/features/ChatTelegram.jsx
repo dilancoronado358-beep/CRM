@@ -8,6 +8,8 @@ import { io } from "socket.io-client";
 export function ChatTelegram({ db, setDb, guardarEnSupa }) {
   const API_URL = getApiUrl(db);
   const orgId = db.usuario?.org_id || "default";
+  const userId = db.usuario?.id || "";
+  const userRole = db.usuario?.role || "";
 
   const [statusLoading, setStatusLoading] = useState(true);
   const [configured, setConfigured] = useState(false);
@@ -17,6 +19,10 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
   const [savingCfg, setSavingCfg] = useState(false);
 
   const [ready, setReady] = useState(false);
+  const [restricted, setRestricted] = useState(false);
+  const [acceso, setAcceso] = useState("personal"); // "personal" | "todos"
+  const [canManage, setCanManage] = useState(true);
+  const [updatingAccess, setUpdatingAccess] = useState(false);
   const [user, setUser] = useState(null);
   const [qr, setQr] = useState("");
   const [qrLoading, setQrLoading] = useState(false);
@@ -48,12 +54,31 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
 
   useEffect(() => { activeChatRef.current = activeChatId; }, [activeChatId]);
 
+  const sortTgChats = (list) => [...list].sort((a, b) => {
+    if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
+    if (a.pinned && b.pinned) return (a.tgOrder ?? 0) - (b.tgOrder ?? 0);
+    return (b.timestamp || 0) - (a.timestamp || 0);
+  });
+
+  const userCanSee = (accMode, ownerId) => {
+    if (userRole === "admin") return true;
+    if (accMode === "todos") return true;
+    return Boolean(userId && ownerId && String(ownerId) === String(userId));
+  };
+
   const fetchChats = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/telegram/chats?orgId=${encodeURIComponent(orgId)}`);
+      const q = new URLSearchParams({ orgId, userId, userRole });
+      const res = await fetch(`${API_URL}/api/telegram/chats?${q.toString()}`);
       const data = await res.json();
+      if (data.restricted) {
+        setRestricted(true);
+        setReady(false);
+        setChats([]);
+        return;
+      }
       if (data.ok && Array.isArray(data.chats)) {
-        setChats(data.chats);
+        setChats(sortTgChats(data.chats));
       }
     } catch (_) {}
   };
@@ -61,16 +86,20 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
   const fetchStatusAndInit = async () => {
     setStatusLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/telegram/status?orgId=${encodeURIComponent(orgId)}`);
+      const q = new URLSearchParams({ orgId, userId, userRole });
+      const res = await fetch(`${API_URL}/api/telegram/status?${q.toString()}`);
       const data = await res.json();
       if (data.ok) {
         setConfigured(Boolean(data.configured));
-        setReady(Boolean(data.ready));
+        setRestricted(Boolean(data.restricted));
+        setAcceso(data.acceso === "todos" ? "todos" : "personal");
+        setCanManage(Boolean(data.canManage));
+        setReady(Boolean(data.ready) && !data.restricted);
         setUser(data.user || null);
-        if (data.qr) setQr(data.qr);
-        if (data.ready) {
+        if (data.qr && !data.restricted) setQr(data.qr);
+        if (data.ready && !data.restricted) {
           fetchChats();
-        } else if (data.configured && !data.qr) {
+        } else if (data.configured && !data.qr && !data.restricted && userRole === "admin") {
           requestQr(false);
         }
       }
@@ -89,20 +118,47 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       const res = await fetch(`${API_URL}/api/telegram/start-qr`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orgId, force })
+        body: JSON.stringify({ orgId, force, userId, acceso })
       });
       const data = await res.json();
       if (data.needsConfig) {
         setConfigured(false);
       } else if (data.ready) {
-        setReady(true);
-        setUser(data.user || null);
-        fetchChats();
+        if (userCanSee(data.acceso || "personal", data.ownerUserId)) {
+          setReady(true);
+          setRestricted(false);
+          setAcceso(data.acceso === "todos" ? "todos" : "personal");
+          setUser(data.user || null);
+          fetchChats();
+        } else {
+          setReady(false);
+          setRestricted(true);
+        }
       }
     } catch (e) {
       setQrError(e.message || "Error generando código QR");
     } finally {
       setQrLoading(false);
+    }
+  };
+
+  const handleToggleAccess = async () => {
+    const nextAcceso = acceso === "todos" ? "personal" : "todos";
+    setUpdatingAccess(true);
+    try {
+      const res = await fetch(`${API_URL}/api/telegram/access`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orgId, acceso: nextAcceso, userId, userRole })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "No se pudo cambiar la visibilidad");
+      setAcceso(nextAcceso);
+      toast.success(nextAcceso === "todos" ? "Telegram ahora es Público (Todos pueden verlo)" : "Telegram ahora es Personal (Solo tú y admins)");
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setUpdatingAccess(false);
     }
   };
 
@@ -137,7 +193,19 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       setQrLoading(false);
     });
 
-    socket.on("telegram_ready", ({ user: u }) => {
+    socket.on("telegram_ready", ({ user: u, acceso: accMode = "personal", ownerUserId = "" }) => {
+      const allowed = userCanSee(accMode, ownerUserId);
+      setAcceso(accMode === "todos" ? "todos" : "personal");
+      setCanManage(userRole === "admin" || (Boolean(userId) && String(ownerUserId) === String(userId)));
+      if (!allowed) {
+        setReady(false);
+        setRestricted(true);
+        setChats([]);
+        setMessages({});
+        setActiveChatId(null);
+        return;
+      }
+      setRestricted(false);
       setReady(true);
       setUser(u || null);
       setQr("");
@@ -148,8 +216,24 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       fetchChats();
     });
 
+    socket.on("telegram_access_updated", ({ acceso: accMode, ownerUserId }) => {
+      setAcceso(accMode === "todos" ? "todos" : "personal");
+      const allowed = userCanSee(accMode, ownerUserId);
+      if (!allowed) {
+        setRestricted(true);
+        setReady(false);
+        setChats([]);
+        setMessages({});
+        setActiveChatId(null);
+      } else {
+        setRestricted(false);
+        fetchStatusAndInit();
+      }
+    });
+
     socket.on("telegram_disconnected", () => {
       setReady(false);
+      setRestricted(false);
       setUser(null);
       setChats([]);
       setMessages({});
@@ -163,6 +247,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
 
     socket.on("telegram_message", (msg) => {
       if (!msg?.chatId) return;
+      if (!userCanSee(msg.acceso || "personal", msg.ownerUserId || "")) return;
       const cid = String(msg.chatId);
       setMessages(prev => {
         const list = prev[cid] || [];
@@ -184,12 +269,13 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
               username: msg.username || "",
               phone: msg.phone || "",
               isGroup: cid.startsWith("-"),
+              pinned: false,
               unreadCount: msg.fromMe ? 0 : 1,
               timestamp: msg.timestamp,
               lastMessage: { body: msg.body, fromMe: msg.fromMe }
             };
         const rest = prev.filter(c => String(c.id) !== cid);
-        return [updatedChat, ...rest].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        return sortTgChats([updatedChat, ...rest]);
       });
       if (activeChatRef.current === cid) {
         setTimeout(() => endRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
@@ -199,7 +285,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
     return () => {
       socket.disconnect();
     };
-  }, [API_URL, orgId]);
+  }, [API_URL, orgId, userId, userRole]);
 
   const handleSaveConfig = async () => {
     if (!apiId.trim() || !apiHash.trim()) {
@@ -212,7 +298,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       const res = await fetch(`${API_URL}/api/telegram/config`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiId: Number(apiId.trim()), apiHash: apiHash.trim(), orgId })
+        body: JSON.stringify({ apiId: Number(apiId.trim()), apiHash: apiHash.trim(), orgId, userId, acceso })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "Error guardando credenciales");
@@ -252,7 +338,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       await fetch(`${API_URL}/api/telegram/disconnect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orgId })
+        body: JSON.stringify({ orgId, userId, userRole })
       });
       setReady(false);
       setUser(null);
@@ -272,8 +358,14 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
     setChats(prev => prev.map(c => String(c.id) === cid ? { ...c, unreadCount: 0 } : c));
     setLoadingMsgs(true);
     try {
-      const res = await fetch(`${API_URL}/api/telegram/messages?orgId=${encodeURIComponent(orgId)}&chatId=${encodeURIComponent(cid)}`);
+      const q = new URLSearchParams({ orgId, chatId: cid, userId, userRole });
+      const res = await fetch(`${API_URL}/api/telegram/messages?${q.toString()}`);
       const data = await res.json();
+      if (data.restricted) {
+        setRestricted(true);
+        setReady(false);
+        return;
+      }
       if (data.ok && Array.isArray(data.messages)) {
         setMessages(prev => ({ ...prev, [cid]: data.messages }));
       }
@@ -293,7 +385,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       const res = await fetch(`${API_URL}/api/telegram/send`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orgId, chatId: activeChatId, text })
+        body: JSON.stringify({ orgId, chatId: activeChatId, text, userId, userRole })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "No se pudo enviar");
@@ -368,6 +460,24 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       setLinkSaving(false);
     }
   };
+
+  // ── PANTALLA DE ACCESO RESTRINGIDO (TELEGRAM PRIVADO PARA MANAGER/VENTAS) ──
+  if (restricted) {
+    return (
+      <div style={{ maxWidth: 640, margin: "40px auto", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "32px 28px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+        <div style={{ width: 44, height: 44, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, color: T.white, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <Ico k="lock" size={20} />
+        </div>
+        <div style={{ fontSize: 16, fontWeight: 700, color: T.white }}>Canal de Telegram Privado</div>
+        <div style={{ fontSize: 13, color: T.whiteDim, lineHeight: 1.55, maxWidth: 460 }}>
+          La cuenta de Telegram conectada en esta organización está configurada como <strong>Personal (Solo tú y admins)</strong>. Un administrador debe cambiar su visibilidad a <strong>Público (Todos)</strong> para que los roles de Manager o Ventas puedan ver las conversaciones.
+        </div>
+        <Btn variant="secundario" size="sm" onClick={fetchStatusAndInit} style={{ marginTop: 6 }}>
+          <Ico k="refresh" size={13} /> Verificar nuevamente
+        </Btn>
+      </div>
+    );
+  }
 
   // ── PANTALLA DE CONEXIÓN POR CÓDIGO QR ─────────────────────────────────────
   if (!ready) {
@@ -445,6 +555,27 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
               {/* INSTRUCCIONES + 2FA */}
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ fontSize: 14, fontWeight: 700, color: T.white }}>Escanea con tu aplicación de Telegram</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: T.whiteDim }}>Visibilidad al conectar:</span>
+                  {[
+                    { id: "personal", label: "Personal (Solo tú y admins)" },
+                    { id: "todos", label: "Público (Todos)" }
+                  ].map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAcceso(opt.id)}
+                      style={{
+                        padding: "4px 10px", fontSize: 11.5, fontWeight: 600, borderRadius: 5, cursor: "pointer",
+                        border: `1px solid ${acceso === opt.id ? T.teal : T.border}`,
+                        background: acceso === opt.id ? T.teal : T.bg0,
+                        color: acceso === opt.id ? T.btnText : T.white
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13, color: T.whiteOff }}>
                   <div style={{ display: "flex", gap: 10, alignItems: "flex-start" }}>
                     <span style={{ width: 22, height: 22, borderRadius: 5, background: T.teal, color: T.btnText, fontSize: 11, fontWeight: 700, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>1</span>
@@ -509,13 +640,34 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
             </div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <button
+            type="button"
+            disabled={!canManage || updatingAccess}
+            onClick={canManage ? handleToggleAccess : undefined}
+            title={canManage ? "Clic para cambiar entre Público y Personal (Solo tú y admins)" : "Visibilidad controlada por administradores"}
+            style={{
+              height: 30,
+              padding: "0 10px",
+              borderRadius: 6,
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: canManage ? "pointer" : "default",
+              border: `1px solid ${acceso === "todos" ? T.border : "#FDE68A"}`,
+              background: acceso === "todos" ? T.bg0 : "#FFFBEB",
+              color: acceso === "todos" ? T.white : "#92400E"
+            }}
+          >
+            {acceso === "todos" ? "Público (Todos)" : "Personal (Solo tú y admins)"}
+          </button>
           <Btn variant="secundario" size="sm" onClick={fetchChats}>
             <Ico k="refresh" size={13} /> Sincronizar
           </Btn>
-          <Btn variant="secundario" size="sm" onClick={handleDisconnect} style={{ color: T.red }}>
-            Desconectar
-          </Btn>
+          {canManage && (
+            <Btn variant="secundario" size="sm" onClick={handleDisconnect} style={{ color: T.red }}>
+              Desconectar
+            </Btn>
+          )}
         </div>
       </div>
 
@@ -551,11 +703,18 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 6 }}>
                       <span style={{ fontSize: 12.5, fontWeight: 600, color: T.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.name}</span>
-                      {c.timestamp > 0 && (
-                        <span style={{ fontSize: 10, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                          {new Date(c.timestamp * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                        </span>
-                      )}
+                      <span style={{ fontSize: 10, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums", display: "flex", alignItems: "center", gap: 4 }}>
+                        {c.pinned && <span style={{ fontSize: 9.5, fontWeight: 700, padding: "1px 5px", borderRadius: 4, background: T.bg2, border: `1px solid ${T.border}`, color: T.white }}>Fijado</span>}
+                        {(() => {
+                          if (!c.timestamp) return "";
+                          const d = new Date(c.timestamp * 1000);
+                          const now = new Date();
+                          if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+                          const yest = new Date(now); yest.setDate(now.getDate() - 1);
+                          if (d.toDateString() === yest.toDateString()) return "Ayer";
+                          return d.toLocaleDateString("es-EC", { day: "2-digit", month: "2-digit" });
+                        })()}
+                      </span>
                     </div>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, marginTop: 2 }}>
                       <span style={{ fontSize: 11.5, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

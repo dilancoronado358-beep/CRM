@@ -5,6 +5,7 @@ import { io } from "socket.io-client";
 import { sb } from "../hooks/useSupaState";
 import { getApiUrl } from "../utils";
 import { sileo as toast } from "../utils/sileo";
+import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 
 export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo }) {
   const WA_SERVER_URL = getApiUrl(db);
@@ -21,12 +22,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
   }, [telefono]);
 
   const misCuentas = useMemo(() => {
-    return (db?.whatsapp_accounts || []).filter(acc => {
-      const esAdmin = db?.usuario?.role === "admin";
-      const esDueno = acc.user_id === db?.usuario?.id;
-      const esPublico = acc.acceso === "todos";
-      return esAdmin || esDueno || esPublico;
-    });
+    return getAccessibleWhatsAppAccounts(db?.whatsapp_accounts, db?.usuario);
   }, [db?.whatsapp_accounts, db?.usuario]);
 
   const [selectedAccountId, setSelectedAccountId] = useState(misCuentas[0]?.id || null);
@@ -45,14 +41,16 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
   const [lightboxImg, setLightboxImg] = useState(null);
 
   useEffect(() => {
-    if (!selectedAccountId && misCuentas.length > 0) {
-      setSelectedAccountId(misCuentas[0].id);
+    const valid = misCuentas.some(c => c.id === selectedAccountId);
+    if (!valid) {
+      setSelectedAccountId(misCuentas[0]?.id || null);
     }
   }, [misCuentas, selectedAccountId]);
 
-  // Resolver el chat_id exacto (@c.us vs @lid) desde Supabase primero
+  // Resolver el chat_id exacto (@c.us vs @lid) desde Supabase primero (solo en cuentas autorizadas)
   useEffect(() => {
-    if (!cleanPhone) {
+    const allowedIds = misCuentas.map(c => c.id);
+    if (!cleanPhone || allowedIds.length === 0) {
       setResolvedChatId("");
       setMessages([]);
       return;
@@ -64,6 +62,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
         let q = sb
           .from("whatsapp_messages")
           .select("*")
+          .in("account_id", allowedIds)
           .ilike("chat_id", `%${cleanPhone}%`)
           .order("timestamp", { ascending: true })
           .limit(100);
@@ -171,7 +170,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       if (db?.usuario?.org_id) socket.emit("join_org", db.usuario.org_id);
       socket.emit("get_whatsapp_status", { accountId: selectedAccountId });
       // Pedir lista de chats para detectar si el número usa @lid o @c.us
-      socket.emit("get_whatsapp_chats", { accountId: selectedAccountId });
+      socket.emit("get_whatsapp_chats", { accountId: selectedAccountId, userId: db?.usuario?.id });
       if (resolvedChatIdRef.current) {
         requestLiveChat(resolvedChatIdRef.current);
       }
@@ -192,7 +191,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     socket.on("whatsapp_ready", ({ accountId }) => {
       if (accountId === selectedAccountId) {
         setWaReady(true);
-        socket.emit("get_whatsapp_chats", { accountId: selectedAccountId });
+        socket.emit("get_whatsapp_chats", { accountId: selectedAccountId, userId: db?.usuario?.id });
       }
     });
 
