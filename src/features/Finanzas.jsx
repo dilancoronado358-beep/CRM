@@ -137,7 +137,7 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             </div>
             <div style={{ display: "flex", gap: 12, marginTop: 10 }}>
               <Btn variant="secundario" onClick={() => setShowGastoModal(false)} full>Cancelar</Btn>
-              <Btn onClick={handleGuardarGasto} full style={{ background: T.teal, color: "#000" }}>Guardar Gasto</Btn>
+              <Btn onClick={handleGuardarGasto} full style={{ background: T.teal, color: T.btnText }}>Guardar Gasto</Btn>
             </div>
           </div>
         </Modal>

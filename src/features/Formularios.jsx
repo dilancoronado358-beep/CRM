@@ -6,37 +6,38 @@ import { sileo as toast } from "../utils/sileo";
 import { checkPlanLimit, getPlanLimitError } from "../utils/planes";
 
 const FIELD_TYPES = [
-  { value: "text", label: "Texto Corto", icon: "type" },
+  { value: "text", label: "Texto Corto", icon: "file" },
   { value: "email", label: "Email", icon: "mail" },
   { value: "tel", label: "Teléfono", icon: "phone" },
-  { value: "number", label: "Número", icon: "hash" },
-  { value: "textarea", label: "Área de Texto", icon: "align-left" },
+  { value: "number", label: "Número", icon: "grid" },
+  { value: "textarea", label: "Área de Texto", icon: "note" },
   { value: "select", label: "Desplegable", icon: "list" },
-  { value: "checkbox", label: "Casilla", icon: "check-square" },
+  { value: "checkbox", label: "Casilla", icon: "check" },
   { value: "url", label: "Sitio Web", icon: "link" },
   { value: "date", label: "Fecha", icon: "calendar" },
-  { value: "section", label: "Sección", icon: "layout" },
+  { value: "section", label: "Sección", icon: "board" },
 ];
 
 const DEFAULT_FORM = () => ({
   id: uuid(),
-  nombre: "Nuevo Formulario Premium",
+  nombre: "Formulario de Contacto",
   pipeline_id: "",
   apariencia: {
-    accentColor: "#6366f1",
-    bgColor: "rgba(255, 255, 255, 0.8)",
-    textColor: "#1f2937",
+    accentColor: "#111111",
+    bgColor: "#ffffff",
+    textColor: "#111111",
     fontFamily: "'Inter', sans-serif",
-    borderRadius: 16,
-    buttonText: "Enviar →",
-    subtitulo: "Déjanos tus datos y te contactaremos.",
-    footerText: "🔒 Datos protegidos bajo estrictas normas de seguridad",
-    theme: "glass", // solid, glass, dark
+    borderRadius: 8,
+    buttonText: "Enviar solicitud",
+    subtitulo: "Completa tus datos y nuestro equipo se pondrá en contacto.",
+    footerText: "Tus datos están protegidos y se tratan de forma confidencial.",
+    theme: "solid",
   },
   campos: [
     { id: "c1x", tipo: "text", etiqueta: "Nombre Completo", req: true, opciones: "" },
     { id: "c2x", tipo: "email", etiqueta: "Correo Electrónico", req: true, opciones: "" },
-    { id: "c3x", tipo: "textarea", etiqueta: "Mensaje", req: false, opciones: "" },
+    { id: "c3x", tipo: "tel", etiqueta: "Teléfono / WhatsApp", req: false, opciones: "" },
+    { id: "c4x", tipo: "textarea", etiqueta: "Mensaje", req: false, opciones: "" },
   ],
 });
 
@@ -79,7 +80,8 @@ export const Formularios = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
   const addCampo = (tipo = "text") => {
     if (!activo) return;
-    const nc = { id: "c" + uid(), tipo, etiqueta: "Nuevo Campo", req: false, opciones: "" };
+    const def = FIELD_TYPES.find(t => t.value === tipo);
+    const nc = { id: "c" + uid(), tipo, etiqueta: def?.label || "Nuevo Campo", req: false, opciones: "" };
     updateActivo({ campos: [...activo.campos, nc] });
     setActiveFieldId(nc.id);
   };
@@ -106,26 +108,40 @@ export const Formularios = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     if (!activo) return;
     setSaving(true);
     const payload = {
-      id: activo.id, nombre: activo.nombre, color: activo.apariencia?.accentColor || "#6366f1",
-      campos: activo.campos || [], apariencia: activo.apariencia || {}, pipeline_id: activo.pipeline_id || null,
+      id: activo.id,
+      nombre: activo.nombre,
+      color: activo.apariencia?.accentColor || "#111111",
+      campos: activo.campos || [],
+      apariencia: activo.apariencia || {},
+      pipeline_id: activo.pipeline_id || null,
     };
     const { error } = await guardarEnSupa("formularios_publicos", payload);
     setSaving(false);
     if (error) toast.error("Error al guardar: " + error.message);
     else {
-      toast.success("¡Formulario guardado!", {
-        description: `Link público actualizado.`,
-        action: { label: "Copiar Link", onClick: () => navigator.clipboard.writeText(`${BASE_URL}/#/f/${activo.id}`) }
-      });
+      toast.success("Formulario guardado correctamente");
     }
   };
 
   const nuevoFormulario = async () => {
     const nf = DEFAULT_FORM();
-    const { error } = await guardarEnSupa("formularios_publicos", {
-      id: nf.id, nombre: nf.nombre, color: "#6366f1", campos: nf.campos, apariencia: nf.apariencia, pipeline_id: null,
-    });
-    if (!error) { setForms((p) => [...p, nf]); setActivoId(nf.id); setTab("campos"); }
+    nf.nombre = `Formulario ${forms.length + 1}`;
+    const payload = {
+      id: nf.id,
+      nombre: nf.nombre,
+      color: "#111111",
+      campos: nf.campos,
+      apariencia: nf.apariencia,
+      pipeline_id: pipelines[0]?.id || null,
+    };
+    nf.pipeline_id = payload.pipeline_id;
+    const { error } = await guardarEnSupa("formularios_publicos", payload);
+    if (!error) {
+      setForms((p) => [...p, nf]);
+      setActivoId(nf.id);
+      setTab("campos");
+      toast.success("Formulario creado");
+    }
   };
 
   const confirmEliminar = async () => {
@@ -138,304 +154,363 @@ export const Formularios = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     setIdToDelete(null);
   };
 
+  const copyLink = () => {
+    if (!activo) return;
+    navigator.clipboard?.writeText(`${BASE_URL}/#/f/${activo.id}`);
+    toast.success("Enlace público copiado");
+  };
+
   if (loading) return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", gap: 16, color: T.whiteDim }}>
-      <div style={{ width: 24, height: 24, border: `2px solid ${T.tealSoft}`, borderTopColor: T.teal, borderRadius: "50%", animation: "spin 1s linear infinite" }} />
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      Preparando el estudio...
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: 320, color: T.whiteDim, fontSize: 13 }}>
+      Cargando formularios...
     </div>
   );
 
   const A = activo?.apariencia || {};
+  const accent = A.accentColor || "#111111";
   const selectedPipeline = pipelines.find((p) => p.id === activo?.pipeline_id);
 
   return (
-    <div style={{ display: "flex", height: "calc(100vh - 120px)", overflow: "hidden", background: T.bg0, fontFamily: "'Inter', sans-serif" }}>
-      {/* PANEL IZQUIERDO (BUILDER) */}
-      <div style={{ width: 420, display: "flex", flexDirection: "column", background: T.bg1, borderRight: `1px solid ${T.borderHi}`, flexShrink: 0, zIndex: 10, boxShadow: "4px 0 24px rgba(0,0,0,0.2)" }}>
+    <div style={{ display: "flex", height: "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8 }}>
+      {/* PANEL IZQUIERDO: CONFIGURACIÓN */}
+      <div style={{ width: 340, display: "flex", flexDirection: "column", background: T.bg1, borderRight: `1px solid ${T.border}`, flexShrink: 0 }}>
         
         {/* HEADER */}
-        <div style={{ padding: "20px 24px", borderBottom: `1px solid ${T.borderHi}`, flexShrink: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
-            <div style={{ width: 32, height: 32, borderRadius: 10, background: "linear-gradient(135deg, #6366f1, #a855f7)", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 16 }}>✨</div>
+        <div style={{ padding: "14px 16px", borderBottom: `1px solid ${T.border}`, flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
             <div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: T.white, letterSpacing: "-0.02em" }}>Form Studio</div>
-              <div style={{ fontSize: 12, color: T.whiteDim }}>Creador de experiencias premium</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: T.white, letterSpacing: "-0.01em" }}>Formularios</div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim }}>Captura de leads conectada al CRM</div>
             </div>
-          </div>
-          
-          <div style={{ marginTop: 20, marginBottom: 12 }}>
-            <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4, scrollbarWidth: "none" }}>
-              {forms.map((f) => (
-                <button key={f.id} onClick={() => setActivoId(f.id)} style={{ padding: "8px 16px", borderRadius: 12, border: `1px solid ${activoId === f.id ? "#6366f1" : T.borderHi}`, background: activoId === f.id ? "rgba(99, 102, 241, 0.1)" : T.bg2, color: activoId === f.id ? "#818cf8" : T.whiteDim, fontSize: 13, fontWeight: activoId === f.id ? 600 : 400, cursor: "pointer", whiteSpace: "nowrap", transition: "all 0.2s" }}>
-                  {f.nombre}
-                </button>
-              ))}
-              <button onClick={() => { if(!checkPlanLimit(db, "formularios")) return toast.error(getPlanLimitError("formularios")); nuevoFormulario(); }} style={{ padding: "8px 16px", borderRadius: 12, border: `1px dashed ${T.borderHi}`, background: "transparent", color: T.whiteDim, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap", transition: "all 0.2s" }}>
-                + Nuevo
-              </button>
-            </div>
+            <Btn
+              variant="secundario"
+              size="sm"
+              onClick={() => { if (!checkPlanLimit(db, "formularios")) return toast.error(getPlanLimitError("formularios")); nuevoFormulario(); }}
+              style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
+            >
+              <Ico k="plus" size={12} /> Nuevo
+            </Btn>
           </div>
 
-          <div style={{ display: "flex", gap: 8 }}>
-            <Btn variant="secundario" size="sm" onClick={() => navigator.clipboard.writeText(`${BASE_URL}/#/f/${activo?.id}`)} style={{ flex: 1, borderRadius: 10 }}>🔗 Copiar Link</Btn>
-            <Btn size="sm" onClick={guardar} style={{ flex: 1, background: "linear-gradient(135deg, #6366f1, #8b5cf6)", color: "#fff", border: "none", borderRadius: 10, boxShadow: "0 4px 12px rgba(99, 102, 241, 0.3)" }} disabled={saving}>
-              {saving ? "Guardando..." : "Guardar Cambios"}
+          {forms.length > 0 && (
+            <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, marginBottom: 10 }}>
+              {forms.map((f) => {
+                const isSel = activoId === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    onClick={() => setActivoId(f.id)}
+                    style={{
+                      padding: "5px 10px",
+                      borderRadius: 5,
+                      border: `1px solid ${isSel ? T.teal : T.border}`,
+                      background: isSel ? T.teal : T.bg0,
+                      color: isSel ? T.btnText : T.whiteDim,
+                      fontSize: 11.5,
+                      fontWeight: isSel ? 600 : 500,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap"
+                    }}
+                  >
+                    {f.nombre}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div style={{ display: "flex", gap: 6 }}>
+            <Btn variant="secundario" size="sm" onClick={copyLink} disabled={!activo} style={{ flex: 1, height: 30, fontSize: 11.5 }}>
+              <Ico k="link" size={12} /> Copiar enlace
             </Btn>
-            {activo && <button onClick={() => setIdToDelete(activo.id)} style={{ background: "transparent", border: `1px solid rgba(239, 68, 68, 0.2)`, color: "#ef4444", borderRadius: 10, padding: "0 12px", fontSize: 14, cursor: "pointer", transition: "all 0.2s" }}>🗑</button>}
+            <Btn variant="primario" size="sm" onClick={guardar} disabled={saving || !activo} style={{ flex: 1, height: 30, fontSize: 11.5 }}>
+              {saving ? "Guardando..." : "Guardar"}
+            </Btn>
+            {activo && (
+              <button
+                onClick={() => setIdToDelete(activo.id)}
+                title="Eliminar formulario"
+                style={{ width: 30, height: 30, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.red, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+              >
+                <Ico k="trash" size={12} />
+              </button>
+            )}
           </div>
         </div>
 
         {/* TABS */}
-        <div style={{ display: "flex", padding: "0 12px", borderBottom: `1px solid ${T.borderHi}`, flexShrink: 0 }}>
-          {[["campos", "🎨 Campos"], ["apariencia", "✨ Diseño"], ["config", "⚙️ Ajustes"]].map(([k, lbl]) => (
-            <button key={k} onClick={() => setTab(k)} style={{ flex: 1, padding: "16px 0", background: "transparent", border: "none", color: tab === k ? "#818cf8" : T.whiteDim, fontWeight: tab === k ? 700 : 500, fontSize: 13, cursor: "pointer", borderBottom: `2px solid ${tab === k ? "#6366f1" : "transparent"}`, transition: "all 0.2s" }}>
-              {lbl}
-            </button>
-          ))}
+        <div style={{ display: "flex", borderBottom: `1px solid ${T.border}`, background: T.bg0, flexShrink: 0 }}>
+          {[["campos", "Campos"], ["apariencia", "Diseño"], ["config", "Integración"]].map(([k, lbl]) => {
+            const act = tab === k;
+            return (
+              <button
+                key={k}
+                onClick={() => setTab(k)}
+                style={{
+                  flex: 1,
+                  padding: "10px 0",
+                  background: "transparent",
+                  border: "none",
+                  borderBottom: `2px solid ${act ? T.teal : "transparent"}`,
+                  color: act ? T.white : T.whiteDim,
+                  fontWeight: act ? 600 : 500,
+                  fontSize: 12,
+                  cursor: "pointer"
+                }}
+              >
+                {lbl}
+              </button>
+            );
+          })}
         </div>
 
         {/* CONTENT */}
-        <div style={{ flex: 1, overflowY: "auto", padding: 24 }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
           {!activo ? (
-            <div style={{ textAlign: "center", color: T.whiteDim, fontSize: 14, marginTop: 60 }}>Selecciona o crea un formulario</div>
-          ) : (<>
+            <div style={{ textAlign: "center", padding: "48px 16px", color: T.whiteDim }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: T.white, marginBottom: 6 }}>Sin formulario seleccionado</div>
+              <div style={{ fontSize: 12, marginBottom: 14 }}>Crea un formulario para generar tu enlace de captura de leads.</div>
+              <Btn variant="primario" size="sm" onClick={nuevoFormulario}><Ico k="plus" size={12} /> Crear formulario</Btn>
+            </div>
+          ) : (
+            <>
+              {/* CAMPOS */}
+              {tab === "campos" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {activo.campos.map((c, idx) => {
+                    const isActive = activeFieldId === c.id;
+                    const isDragOver = dragOver === idx;
+                    const fieldDef = FIELD_TYPES.find(t => t.value === c.tipo) || FIELD_TYPES[0];
 
-            {/* CAMPOS */}
-            {tab === "campos" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                {activo.campos.map((c, idx) => {
-                  const isActive = activeFieldId === c.id;
-                  const isDragOver = dragOver === idx;
-                  const fieldDef = FIELD_TYPES.find(t => t.value === c.tipo) || FIELD_TYPES[0];
-                  
-                  return (
-                    <div key={c.id} draggable onDragStart={(e) => onDragStart(e, idx)} onDragEnter={() => setDragOver(idx)} onDragEnd={onDragEnd} onDragOver={(e) => e.preventDefault()}
-                      style={{ background: isDragOver ? "rgba(99, 102, 241, 0.1)" : (isActive ? T.bg2 : "transparent"), border: `1px solid ${isActive ? "#6366f1" : T.borderHi}`, borderRadius: 12, padding: 16, transition: "all .2s", cursor: isActive ? "default" : "pointer" }}
-                      onClick={() => !isActive && setActiveFieldId(c.id)}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                        <div style={{ cursor: "grab", color: T.whiteDim, padding: "4px", margin: "-4px" }}>⠿</div>
-                        <div style={{ width: 32, height: 32, borderRadius: 8, background: T.bg1, border: `1px solid ${T.borderHi}`, display: "flex", alignItems: "center", justifyContent: "center", color: T.whiteDim }}>
-                          <Ico k={fieldDef.icon} size={14} />
+                    return (
+                      <div
+                        key={c.id}
+                        draggable
+                        onDragStart={(e) => onDragStart(e, idx)}
+                        onDragEnter={() => setDragOver(idx)}
+                        onDragEnd={onDragEnd}
+                        onDragOver={(e) => e.preventDefault()}
+                        onClick={() => !isActive && setActiveFieldId(c.id)}
+                        style={{
+                          background: isDragOver ? T.bg2 : T.bg0,
+                          border: `1px solid ${isActive ? T.teal : T.border}`,
+                          borderRadius: 6,
+                          padding: "10px 12px",
+                          cursor: isActive ? "default" : "pointer"
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <span style={{ cursor: "grab", color: T.whiteFade, fontSize: 12 }}>⠿</span>
+                          <Ico k={fieldDef.icon} size={13} style={{ color: T.whiteDim, flexShrink: 0 }} />
+                          <div style={{ flex: 1, fontWeight: 600, color: T.white, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.etiqueta}</div>
+                          {c.req && <span style={{ fontSize: 9.5, border: `1px solid ${T.borderHi}`, color: T.whiteDim, padding: "1px 5px", borderRadius: 4, fontWeight: 600 }}>REQ</span>}
+                          <button onClick={(e) => { e.stopPropagation(); delCampo(c.id); }} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 2 }}>
+                            <Ico k="x" size={12} />
+                          </button>
                         </div>
-                        <div style={{ flex: 1, fontWeight: 600, color: T.white, fontSize: 14 }}>{c.etiqueta}</div>
-                        {c.req && <div style={{ fontSize: 10, background: "rgba(239, 68, 68, 0.1)", color: "#ef4444", padding: "2px 6px", borderRadius: 4, fontWeight: 700 }}>REQ</div>}
-                        <button onClick={(e) => { e.stopPropagation(); delCampo(c.id); }} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 4 }}>✕</button>
-                      </div>
 
-                      {/* EDIT PANEL */}
-                      {isActive && (
-                        <div style={{ marginTop: 16, paddingTop: 16, borderTop: `1px dashed ${T.borderHi}`, display: "flex", flexDirection: "column", gap: 12, animation: "fadeIn 0.2s" }}>
-                          <div>
-                            <div style={lblStyle}>Etiqueta del Campo</div>
-                            <Inp value={c.etiqueta} onChange={(e) => upCampo(c.id, "etiqueta", e.target.value)} style={inpStyle} />
-                          </div>
-                          <div style={{ display: "flex", gap: 12 }}>
-                            <div style={{ flex: 1 }}>
-                              <div style={lblStyle}>Tipo de Campo</div>
-                              <Sel value={c.tipo} onChange={(e) => upCampo(c.id, "tipo", e.target.value)} style={inpStyle}>
-                                {FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                              </Sel>
+                        {isActive && (
+                          <div style={{ marginTop: 10, paddingTop: 10, borderTop: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 10 }}>
+                            <div>
+                              <div style={lblStyle}>Etiqueta</div>
+                              <Inp value={c.etiqueta} onChange={(e) => upCampo(c.id, "etiqueta", e.target.value)} />
                             </div>
-                            {c.tipo !== "section" && (
-                              <div style={{ display: "flex", alignItems: "flex-end", paddingBottom: 8 }}>
-                                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: T.white, cursor: "pointer" }}>
-                                  <input type="checkbox" checked={!!c.req} onChange={(e) => upCampo(c.id, "req", e.target.checked)} style={{ width: 16, height: 16, accentColor: "#6366f1" }} />
+                            <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+                              <div style={{ flex: 1 }}>
+                                <div style={lblStyle}>Tipo</div>
+                                <Sel value={c.tipo} onChange={(e) => upCampo(c.id, "tipo", e.target.value)}>
+                                  {FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                                </Sel>
+                              </div>
+                              {c.tipo !== "section" && (
+                                <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: T.white, cursor: "pointer", height: 34, padding: "0 4px" }}>
+                                  <input type="checkbox" checked={!!c.req} onChange={(e) => upCampo(c.id, "req", e.target.checked)} style={{ accentColor: T.teal }} />
                                   Obligatorio
                                 </label>
+                              )}
+                            </div>
+                            {c.tipo === "select" && (
+                              <div>
+                                <div style={lblStyle}>Opciones (separadas por coma)</div>
+                                <Inp value={c.opciones || ""} onChange={(e) => upCampo(c.id, "opciones", e.target.value)} placeholder="Opción 1, Opción 2" />
                               </div>
                             )}
                           </div>
-                          {c.tipo === "select" && (
-                            <div>
-                              <div style={lblStyle}>Opciones (separadas por coma)</div>
-                              <Inp value={c.opciones || ""} onChange={(e) => upCampo(c.id, "opciones", e.target.value)} placeholder="Ej: Opción 1, Opción 2" style={inpStyle} />
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-                
-                <div style={{ marginTop: 12, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                  <button onClick={() => addCampo("text")} style={addBtnStyle}><Ico k="type" size={14} /> + Texto</button>
-                  <button onClick={() => addCampo("email")} style={addBtnStyle}><Ico k="mail" size={14} /> + Email</button>
-                  <button onClick={() => addCampo("select")} style={addBtnStyle}><Ico k="list" size={14} /> + Lista</button>
-                  <button onClick={() => addCampo("section")} style={{ ...addBtnStyle, gridColumn: "span 2" }}><Ico k="layout" size={14} /> + Añadir Sección</button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div style={{ marginTop: 8, paddingTop: 10, borderTop: `1px solid ${T.border}`, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                    <button onClick={() => addCampo("text")} style={addBtnStyle}><Ico k="plus" size={11} /> Texto</button>
+                    <button onClick={() => addCampo("email")} style={addBtnStyle}><Ico k="plus" size={11} /> Email</button>
+                    <button onClick={() => addCampo("tel")} style={addBtnStyle}><Ico k="plus" size={11} /> Teléfono</button>
+                    <button onClick={() => addCampo("select")} style={addBtnStyle}><Ico k="plus" size={11} /> Lista</button>
+                    <button onClick={() => addCampo("textarea")} style={addBtnStyle}><Ico k="plus" size={11} /> Mensaje</button>
+                    <button onClick={() => addCampo("section")} style={addBtnStyle}><Ico k="plus" size={11} /> Sección</button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* APARIENCIA */}
-            {tab === "apariencia" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-                <Section title="Textos Generales">
-                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    <div><div style={lblStyle}>Título del Formulario</div><Inp value={activo.nombre} onChange={(e) => updateActivo({ nombre: e.target.value })} style={inpStyle} /></div>
-                    <div><div style={lblStyle}>Subtítulo</div><Inp value={A.subtitulo || ""} onChange={(e) => updateApariencia({ subtitulo: e.target.value })} style={inpStyle} placeholder="Ej: Te responderemos pronto" /></div>
-                    <div><div style={lblStyle}>Texto del Botón</div><Inp value={A.buttonText || "Enviar"} onChange={(e) => updateApariencia({ buttonText: e.target.value })} style={inpStyle} /></div>
-                    <div><div style={lblStyle}>Nota al Pie (Seguridad)</div><Inp value={A.footerText ?? ""} onChange={(e) => updateApariencia({ footerText: e.target.value })} style={inpStyle} placeholder="Dejar en blanco para ocultar" /></div>
-                  </div>
-                </Section>
-                
-                <Section title="Estilo Visual">
-                  <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                    <div>
-                      <div style={lblStyle}>Tema Global</div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        {[{v:"glass",l:"Glassmorphism"},{v:"solid",l:"Sólido Claro"},{v:"dark",l:"Sólido Oscuro"}].map(t => (
-                          <button key={t.v} onClick={() => updateApariencia({ theme: t.v, bgColor: t.v==="dark"?"#111827":t.v==="solid"?"#ffffff":"rgba(255,255,255,0.7)", textColor: t.v==="dark"?"#f3f4f6":"#1f2937" })} style={{ flex: 1, padding: "10px", borderRadius: 8, background: A.theme === t.v ? "rgba(99, 102, 241, 0.15)" : T.bg2, border: `1px solid ${A.theme === t.v ? "#6366f1" : T.borderHi}`, color: A.theme === t.v ? "#818cf8" : T.white, fontSize: 12, fontWeight: 600, cursor: "pointer", transition: "all 0.2s" }}>{t.l}</button>
-                        ))}
+              {/* DISEÑO */}
+              {tab === "apariencia" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <Section title="Textos">
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      <div><div style={lblStyle}>Título</div><Inp value={activo.nombre} onChange={(e) => updateActivo({ nombre: e.target.value })} /></div>
+                      <div><div style={lblStyle}>Subtítulo</div><Inp value={A.subtitulo || ""} onChange={(e) => updateApariencia({ subtitulo: e.target.value })} placeholder="Descripción breve..." /></div>
+                      <div><div style={lblStyle}>Texto del botón</div><Inp value={A.buttonText || "Enviar"} onChange={(e) => updateApariencia({ buttonText: e.target.value })} /></div>
+                      <div><div style={lblStyle}>Nota al pie</div><Inp value={A.footerText ?? ""} onChange={(e) => updateApariencia({ footerText: e.target.value })} placeholder="Opcional" /></div>
+                    </div>
+                  </Section>
+
+                  <Section title="Estilo Visual">
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div>
+                        <div style={lblStyle}>Tema</div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          {[{ v: "solid", l: "Claro" }, { v: "dark", l: "Oscuro" }].map(t => (
+                            <button
+                              key={t.v}
+                              onClick={() => updateApariencia({ theme: t.v, bgColor: t.v === "dark" ? "#111111" : "#ffffff", textColor: t.v === "dark" ? "#f4f4f5" : "#111111" })}
+                              style={{
+                                flex: 1, padding: "7px", borderRadius: 6,
+                                background: A.theme === t.v ? T.teal : T.bg0,
+                                border: `1px solid ${A.theme === t.v ? T.teal : T.border}`,
+                                color: A.theme === t.v ? T.btnText : T.white,
+                                fontSize: 12, fontWeight: 600, cursor: "pointer"
+                              }}
+                            >
+                              {t.l}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                        <div>
+                          <div style={lblStyle}>Color acento</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, background: T.bg0, padding: "4px 8px", borderRadius: 6, border: `1px solid ${T.border}`, height: 34 }}>
+                            <input type="color" value={accent} onChange={(e) => updateApariencia({ accentColor: e.target.value })} style={{ width: 20, height: 20, border: "none", background: "transparent", cursor: "pointer", padding: 0 }} />
+                            <span style={{ fontSize: 12, color: T.white, fontFamily: "monospace" }}>{accent}</span>
+                          </div>
+                        </div>
+                        <div>
+                          <div style={lblStyle}>Redondeo</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, height: 34 }}>
+                            <input type="range" min="0" max="16" value={A.borderRadius ?? 8} onChange={(e) => updateApariencia({ borderRadius: +e.target.value })} style={{ flex: 1, accentColor: T.teal }} />
+                            <span style={{ fontSize: 12, color: T.white, width: 28 }}>{A.borderRadius ?? 8}px</span>
+                          </div>
+                        </div>
                       </div>
                     </div>
-                    
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  </Section>
+                </div>
+              )}
+
+              {/* INTEGRACIÓN */}
+              {tab === "config" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <Section title="Destino de Leads">
+                    <div style={lblStyle}>Pipeline destino</div>
+                    <Sel value={activo.pipeline_id || ""} onChange={(e) => updateActivo({ pipeline_id: e.target.value })}>
+                      <option value="">Solo guardar en Contactos</option>
+                      {pipelines.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                    </Sel>
+                    {selectedPipeline && (
+                      <div style={{ marginTop: 10, padding: "9px 11px", background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}`, fontSize: 12, color: T.whiteDim }}>
+                        Cada envío creará un contacto y un lead en <strong style={{ color: T.white }}>{selectedPipeline.nombre}</strong> ({selectedPipeline.etapas?.[0]?.nombre || "Primera etapa"}).
+                      </div>
+                    )}
+                  </Section>
+
+                  <Section title="Enlace e Inserción">
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                       <div>
-                        <div style={lblStyle}>Color Principal</div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, background: T.bg2, padding: "4px 12px", borderRadius: 8, border: `1px solid ${T.borderHi}` }}>
-                          <input type="color" value={A.accentColor || "#6366f1"} onChange={(e) => updateApariencia({ accentColor: e.target.value })} style={{ width: 24, height: 24, border: "none", background: "transparent", cursor: "pointer", padding: 0 }} />
-                          <span style={{ fontSize: 13, color: T.white, fontFamily: "monospace" }}>{A.accentColor || "#6366f1"}</span>
+                        <div style={lblStyle}>URL Pública</div>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <Inp readOnly value={`${BASE_URL}/#/f/${activo.id}`} style={{ fontSize: 11.5 }} />
+                          <Btn variant="secundario" size="sm" onClick={copyLink} style={{ flexShrink: 0 }}>Copiar</Btn>
                         </div>
                       </div>
                       <div>
-                        <div style={lblStyle}>Redondeo (Bordes)</div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 12, height: 34 }}>
-                          <input type="range" min="0" max="32" value={A.borderRadius ?? 16} onChange={(e) => updateApariencia({ borderRadius: +e.target.value })} style={{ flex: 1, accentColor: "#6366f1" }} />
-                          <span style={{ fontSize: 13, color: T.white, width: 30 }}>{A.borderRadius ?? 16}px</span>
-                        </div>
+                        <div style={lblStyle}>Código Embed (Iframe)</div>
+                        <textarea
+                          readOnly
+                          value={`<iframe src="${BASE_URL}/#/f/${activo.id}" width="100%" height="600" frameborder="0" style="border:none;"></iframe>`}
+                          rows={3}
+                          style={{ width: "100%", padding: "8px 10px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, fontFamily: "monospace", fontSize: 11, color: T.whiteDim, resize: "none", outline: "none" }}
+                        />
                       </div>
                     </div>
-
-                    <div>
-                      <div style={lblStyle}>Tipografía</div>
-                      <Sel value={A.fontFamily || "'Inter', sans-serif"} onChange={(e) => updateApariencia({ fontFamily: e.target.value })} style={inpStyle}>
-                        <option value="'Inter', sans-serif">Inter (Moderna & Limpia)</option>
-                        <option value="'Outfit', sans-serif">Outfit (Geométrica)</option>
-                        <option value="'Playfair Display', serif">Playfair (Elegante)</option>
-                        <option value="'Space Grotesk', sans-serif">Space Grotesk (Tech)</option>
-                      </Sel>
-                    </div>
-                  </div>
-                </Section>
-              </div>
-            )}
-
-            {/* CONFIG */}
-            {tab === "config" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-                <Section title="Destino de Leads">
-                  <div style={lblStyle}>¿A qué Pipeline irán los contactos capturados?</div>
-                  <Sel value={activo.pipeline_id || ""} onChange={(e) => updateActivo({ pipeline_id: e.target.value })} style={inpStyle}>
-                    <option value="">-- Solo guardar en Contactos --</option>
-                    {pipelines.map((p) => <option key={p.id} value={p.id}>{p.nombre}</option>)}
-                  </Sel>
-                  {selectedPipeline && (
-                    <div style={{ marginTop: 12, padding: "12px", background: "rgba(16, 185, 129, 0.1)", borderRadius: 8, border: `1px solid rgba(16, 185, 129, 0.2)`, display: "flex", gap: 10, alignItems: "flex-start" }}>
-                      <div style={{ color: "#10b981", marginTop: 2 }}>⚡</div>
-                      <div>
-                        <div style={{ color: "#10b981", fontSize: 13, fontWeight: 700 }}>Automatización Activa</div>
-                        <div style={{ color: "rgba(16, 185, 129, 0.8)", fontSize: 12, marginTop: 2 }}>Se creará un Deal en "{selectedPipeline.etapas?.[0]?.nombre || "Primera etapa"}" por cada envío.</div>
-                      </div>
-                    </div>
-                  )}
-                </Section>
-
-                <Section title="Compartir & Embed">
-                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    <div>
-                      <div style={lblStyle}>Link Público Válido</div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <div style={{ flex: 1, padding: "10px 12px", background: T.bg2, borderRadius: 8, border: `1px solid ${T.borderHi}`, fontSize: 12, color: "#818cf8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {BASE_URL}/#/f/{activo.id}
-                        </div>
-                        <Btn onClick={() => navigator.clipboard.writeText(`${BASE_URL}/#/f/${activo.id}`)} style={{ background: T.bg2, color: T.white, border: `1px solid ${T.borderHi}` }}>Copiar</Btn>
-                      </div>
-                    </div>
-                    <div>
-                      <div style={lblStyle}>Código Iframe para tu Web</div>
-                      <textarea readOnly value={`<iframe src="${BASE_URL}/#/f/${activo.id}" width="100%" height="600" frameborder="0" style="border:none; background:transparent;"></iframe>`} rows={3} style={{ ...inpStyle, fontFamily: "monospace", fontSize: 11, color: T.whiteDim, resize: "none" }} />
-                    </div>
-                  </div>
-                </Section>
-              </div>
-            )}
-          </>)}
+                  </Section>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </div>
 
-      {/* ── CANVAS DE PREVISUALIZACIÓN (PREMIUM) ── */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", position: "relative", overflow: "hidden", background: "#f3f4f6" }}>
-        
-        {/* Fondo decorativo (Mesh Gradient) */}
-        <div style={{ position: "absolute", top: -100, left: -100, width: "70%", height: "70%", background: A.accentColor ? `${A.accentColor}33` : "rgba(99, 102, 241, 0.2)", filter: "blur(100px)", borderRadius: "50%", zIndex: 0, transition: "all 0.5s ease" }} />
-        <div style={{ position: "absolute", bottom: -100, right: -100, width: "60%", height: "60%", background: "rgba(168, 85, 247, 0.2)", filter: "blur(100px)", borderRadius: "50%", zIndex: 0 }} />
-
-        {/* Topbar Preview */}
-        <div style={{ height: 48, background: "rgba(255,255,255,0.6)", backdropFilter: "blur(12px)", borderBottom: "1px solid rgba(0,0,0,0.05)", display: "flex", alignItems: "center", padding: "0 20px", gap: 16, zIndex: 10 }}>
-          <div style={{ display: "flex", gap: 6 }}>{["#ef4444", "#f59e0b", "#10b981"].map((c, i) => <div key={i} style={{ width: 12, height: 12, borderRadius: "50%", background: c, boxShadow: "inset 0 1px 2px rgba(0,0,0,0.1)" }} />)}</div>
-          <div style={{ flex: 1, display: "flex", justifyContent: "center" }}>
-            <div style={{ background: "rgba(255,255,255,0.8)", padding: "4px 16px", borderRadius: 12, fontSize: 12, color: "#6b7280", fontWeight: 500, border: "1px solid rgba(0,0,0,0.05)", display: "flex", alignItems: "center", gap: 6, boxShadow: "0 2px 4px rgba(0,0,0,0.02)" }}>
-              <Ico k="lock" size={10} /> form.ensin.com/f/{activo?.id?.substring(0,8)}...
+      {/* PANEL DERECHO: VISTA PREVIA SOBRIA */}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F4F4F5", overflow: "hidden" }}>
+        <div style={{ height: 44, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px", gap: 12, flexShrink: 0 }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: T.white }}>Vista Previa</div>
+          {activo && (
+            <div style={{ fontSize: 11.5, color: T.whiteDim, background: T.bg0, border: `1px solid ${T.border}`, padding: "3px 10px", borderRadius: 5, fontFamily: "monospace", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 360 }}>
+              {BASE_URL}/#/f/{activo.id}
             </div>
-          </div>
-          <a href={`${BASE_URL}/#/f/${activo?.id}`} target="_blank" rel="noreferrer" style={{ textDecoration: "none", fontSize: 12, fontWeight: 700, color: "#6366f1", display: "flex", alignItems: "center", gap: 4 }}>
-            Ver Real <Ico k="external-link" size={12} />
-          </a>
+          )}
+          {activo ? (
+            <a href={`${BASE_URL}/#/f/${activo.id}`} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+              <Btn variant="secundario" size="sm" style={{ height: 28, fontSize: 11.5 }}>Abrir enlace</Btn>
+            </a>
+          ) : <div />}
         </div>
 
-        {/* Scrollable Container */}
-        <div style={{ flex: 1, overflowY: "auto", display: "flex", padding: "40px 20px", zIndex: 1 }}>
-          {activo && (
-            <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
-              
-              {/* EL FORMULARIO EN SÍ */}
-              <div style={{ 
-                background: A.bgColor || "rgba(255, 255, 255, 0.8)",
-                backdropFilter: A.theme === "glass" ? "blur(20px)" : "none",
-                borderRadius: A.borderRadius ?? 16, 
-                padding: "40px 32px", 
-                boxShadow: A.theme === "dark" ? "0 25px 50px -12px rgba(0,0,0,0.5)" : "0 20px 40px -10px rgba(0,0,0,0.1), 0 10px 20px -15px rgba(0,0,0,0.05)",
-                border: A.theme === "glass" ? "1px solid rgba(255,255,255,0.5)" : "none",
+        <div style={{ flex: 1, overflowY: "auto", display: "flex", padding: "28px 20px" }}>
+          {!activo ? (
+            <div style={{ margin: "auto", textAlign: "center", color: T.whiteDim, fontSize: 13 }}>
+              Crea o selecciona un formulario en el panel izquierdo para previsualizarlo aquí.
+            </div>
+          ) : (
+            <div style={{ margin: "auto", width: "100%", maxWidth: 460 }}>
+              <div style={{
+                background: A.theme === "dark" ? "#111111" : "#ffffff",
+                borderRadius: A.borderRadius ?? 8,
+                padding: "28px 26px",
+                border: A.theme === "dark" ? "1px solid #27272A" : "1px solid #E4E4E7",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.05)",
                 fontFamily: A.fontFamily || "'Inter', sans-serif",
-                color: A.textColor || "#1f2937",
-                transition: "all 0.3s ease"
+                color: A.theme === "dark" ? "#F4F4F5" : "#111111"
               }}>
-                
-                {/* Cabecera */}
-                <div style={{ textAlign: "center", marginBottom: 32 }}>
-                  <h2 style={{ margin: "0 0 8px", fontSize: 26, fontWeight: 800, letterSpacing: "-0.02em", lineHeight: 1.2 }}>{activo.nombre}</h2>
-                  {A.subtitulo && <p style={{ margin: 0, fontSize: 15, opacity: 0.7, lineHeight: 1.5 }}>{A.subtitulo}</p>}
+                <div style={{ marginBottom: 22 }}>
+                  <h2 style={{ margin: "0 0 6px", fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em" }}>{activo.nombre}</h2>
+                  {A.subtitulo && <p style={{ margin: 0, fontSize: 13, opacity: 0.7, lineHeight: 1.5 }}>{A.subtitulo}</p>}
                 </div>
 
-                {/* Campos */}
-                <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                   {activo.campos.map((c) => (
                     <div key={c.id}>
                       {c.tipo === "section" ? (
-                        <div style={{ marginTop: 16, paddingBottom: 8, borderBottom: `2px solid ${A.accentColor || "#6366f1"}33` }}>
-                          <span style={{ fontSize: 18, fontWeight: 700, color: A.accentColor || "#6366f1" }}>{c.etiqueta}</span>
+                        <div style={{ marginTop: 8, paddingBottom: 6, borderBottom: `1px solid ${A.theme === "dark" ? "#27272A" : "#E4E4E7"}` }}>
+                          <span style={{ fontSize: 13, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em" }}>{c.etiqueta}</span>
                         </div>
                       ) : (
                         <>
-                          <label style={{ display: "block", fontSize: 13, fontWeight: 600, marginBottom: 8, opacity: 0.9 }}>
-                            {c.etiqueta} {c.req && <span style={{ color: "#ef4444" }}>*</span>}
+                          <label style={{ display: "block", fontSize: 12, fontWeight: 600, marginBottom: 5 }}>
+                            {c.etiqueta} {c.req && <span style={{ color: "#DC2626" }}>*</span>}
                           </label>
                           {c.tipo === "textarea" ? (
                             <textarea rows={3} readOnly placeholder={`Escribe tu ${c.etiqueta.toLowerCase()}...`} style={getPreviewInputStyle(A)} />
                           ) : c.tipo === "select" ? (
-                            <div style={{ position: "relative" }}>
-                              <select disabled style={{ ...getPreviewInputStyle(A), appearance: "none" }}>
-                                <option>Seleccionar opción</option>
-                                {(c.opciones || "").split(",").filter(Boolean).map((o, i) => <option key={i}>{o.trim()}</option>)}
-                              </select>
-                              <div style={{ position: "absolute", right: 14, top: 14, pointerEvents: "none", opacity: 0.5 }}>▼</div>
-                            </div>
+                            <select disabled style={getPreviewInputStyle(A)}>
+                              <option>Seleccionar opción</option>
+                              {(c.opciones || "").split(",").filter(Boolean).map((o, i) => <option key={i}>{o.trim()}</option>)}
+                            </select>
                           ) : c.tipo === "checkbox" ? (
-                            <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 14, cursor: "pointer", opacity: 0.9 }}>
-                              <input type="checkbox" style={{ width: 18, height: 18, accentColor: A.accentColor || "#6366f1", borderRadius: 4 }} /> 
-                              Sí, acepto las condiciones
+                            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                              <input type="checkbox" readOnly style={{ width: 15, height: 15, accentColor: accent }} />
+                              Acepto los términos y condiciones
                             </label>
                           ) : (
                             <input type={c.tipo} readOnly placeholder={`Ingresa ${c.etiqueta.toLowerCase()}...`} style={getPreviewInputStyle(A)} />
@@ -445,18 +520,19 @@ export const Formularios = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                     </div>
                   ))}
 
-                  {/* Botón */}
-                  <button style={{ width: "100%", padding: "16px", marginTop: 12, background: A.accentColor || "#6366f1", color: "#ffffff", border: "none", borderRadius: Math.min(A.borderRadius ?? 16, 12), fontSize: 15, fontWeight: 700, cursor: "pointer", boxShadow: `0 8px 16px ${A.accentColor || "#6366f1"}40`, transition: "transform 0.2s, box-shadow 0.2s" }}>
-                    {A.buttonText || "Enviar Formulario"}
+                  <button style={{
+                    width: "100%", padding: "10px 16px", marginTop: 6,
+                    background: accent, color: "#ffffff", border: "none",
+                    borderRadius: Math.min(A.borderRadius ?? 8, 8),
+                    fontSize: 13, fontWeight: 600, cursor: "pointer"
+                  }}>
+                    {A.buttonText || "Enviar solicitud"}
                   </button>
                 </div>
 
-                {/* Footer */}
-                {(A.footerText) && (
-                  <div style={{ textAlign: "center", marginTop: 24, paddingTop: 20, borderTop: `1px solid ${A.textColor}15` }}>
-                    <p style={{ margin: 0, fontSize: 12, opacity: 0.6, display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
-                      {A.footerText}
-                    </p>
+                {A.footerText && (
+                  <div style={{ textAlign: "center", marginTop: 18, paddingTop: 14, borderTop: `1px solid ${A.theme === "dark" ? "#27272A" : "#E4E4E7"}` }}>
+                    <p style={{ margin: 0, fontSize: 11.5, opacity: 0.6 }}>{A.footerText}</p>
                   </div>
                 )}
               </div>
@@ -470,29 +546,25 @@ export const Formularios = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   );
 };
 
-// ── Helpers & Styles ─────────────────────────────────────────────────────────
-
 const Section = ({ title, children }) => (
   <div>
-    <div style={{ fontSize: 11, fontWeight: 800, color: T.white, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 12 }}>{title}</div>
+    <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>{title}</div>
     {children}
   </div>
 );
 
-const lblStyle = { fontSize: 12, fontWeight: 600, color: T.whiteDim, marginBottom: 6 };
-const inpStyle = { width: "100%", padding: "10px 12px", background: T.bg0, border: `1px solid ${T.borderHi}`, borderRadius: 8, color: T.white, fontSize: 13, outline: "none", boxSizing: "border-box", transition: "border 0.2s" };
-const addBtnStyle = { padding: "12px", background: "transparent", border: `1px dashed ${T.borderHi}`, borderRadius: 12, color: T.white, fontSize: 13, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, transition: "all 0.2s" };
+const lblStyle = { fontSize: 11.5, fontWeight: 600, color: T.whiteDim, marginBottom: 4 };
+const addBtnStyle = { padding: "7px 10px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, color: T.white, fontSize: 11.5, fontWeight: 500, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5 };
 
 const getPreviewInputStyle = (A) => ({
-  width: "100%", 
-  padding: "14px 16px", 
-  background: A.theme === "dark" ? "rgba(0,0,0,0.2)" : "rgba(255,255,255,0.9)", 
-  border: A.theme === "glass" ? "1px solid rgba(255,255,255,0.4)" : `1px solid ${A.theme === "dark" ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.1)"}`, 
-  borderRadius: Math.min(A.borderRadius ?? 16, 12), 
-  fontSize: 15, 
-  fontFamily: "inherit", 
-  color: "inherit", 
-  outline: "none", 
-  boxSizing: "border-box",
-  boxShadow: "inset 0 2px 4px rgba(0,0,0,0.02)"
+  width: "100%",
+  padding: "8px 10px",
+  background: A.theme === "dark" ? "#18181B" : "#FAFAFA",
+  border: A.theme === "dark" ? "1px solid #27272A" : "1px solid #D4D4D8",
+  borderRadius: Math.min(A.borderRadius ?? 8, 6),
+  fontSize: 13,
+  fontFamily: "inherit",
+  color: "inherit",
+  outline: "none",
+  boxSizing: "border-box"
 });

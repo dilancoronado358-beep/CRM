@@ -13,19 +13,19 @@ export const FormularioPublico = ({ formId, embed = false }) => {
 
   useEffect(() => {
     const loadForm = async () => {
-      const { data } = await supa
-        .from("formularios_publicos")
+      const { data: lpRow } = await supa
+        .from("landing_pages")
         .select("*")
         .eq("id", formId)
-        .single();
+        .maybeSingle();
 
-      if (data) {
-        // Parse fields and appearance if they are strings
-        const campos = Array.isArray(data.campos) ? data.campos : JSON.parse(data.campos || "[]");
-        const apariencia = typeof data.apariencia === "object" && data.apariencia !== null 
-          ? data.apariencia 
-          : JSON.parse(data.apariencia || "{}");
-        setForm({ ...data, campos, apariencia });
+      if (lpRow) {
+        const cfg = (lpRow.config && typeof lpRow.config === "object") ? lpRow.config : {};
+        const cnt = (lpRow.contenido && typeof lpRow.contenido === "object") ? lpRow.contenido : {};
+        const rawCampos = cfg.campos ?? cnt.campos ?? [];
+        const campos = Array.isArray(rawCampos) ? rawCampos : JSON.parse(rawCampos || "[]");
+        const apariencia = (cfg.apariencia && typeof cfg.apariencia === "object") ? cfg.apariencia : {};
+        setForm({ ...cfg, id: lpRow.id, nombre: lpRow.nombre || cfg.nombre || "Formulario", campos, apariencia });
       } else {
         setError("Formulario no encontrado.");
       }
@@ -79,12 +79,15 @@ export const FormularioPublico = ({ formId, embed = false }) => {
       const contactoId = "c_web_" + Date.now();
       await supa.from("contactos").insert({
         id: contactoId, nombre, email, telefono, estado: "lead",
-        fuente: `Formulario: ${form.nombre}`, org_id: form.org_id || '00000000-0000-0000-0000-000000000001',
+        fuente: `Formulario: ${form.nombre}`,
         creado: new Date().toISOString().slice(0, 10),
+        ultimo_contacto: new Date().toISOString().slice(0, 10),
+        avatar: nombre.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "LD",
+        color: "#111111"
       });
 
-      const { data: pipelines } = await supa.from("pipelines").select("id, etapas").eq("org_id", form.org_id || '00000000-0000-0000-0000-000000000001').limit(1);
-      const pl = pipelines?.[0];
+      const { data: pipelines } = await supa.from("pipelines").select("id, etapas");
+      const pl = (pipelines || []).find(p => p.id === form.pipeline_id) || pipelines?.[0];
       const etapas = pl?.etapas || [];
 
       const dealId = "d_web_" + Date.now();
@@ -92,7 +95,7 @@ export const FormularioPublico = ({ formId, embed = false }) => {
         id: dealId, titulo: `Lead Web: ${nombre}`, contacto_id: contactoId,
         pipeline_id: form.pipeline_id || pl?.id || "", etapa_id: etapas[0]?.id || "",
         valor: 0, prob: 10, fecha_cierre: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-        etiquetas: ["lead_web", "formulario"], org_id: form.org_id || '00000000-0000-0000-0000-000000000001',
+        etiquetas: ["lead_web", "formulario"],
         creado: new Date().toISOString().slice(0, 10),
         notas: `Recibido por formulario "${form.nombre}". Campos:\n` +
           form.campos.filter(c => c.tipo !== 'section').map((c) => `- ${c.etiqueta}: ${values[c.id] || "(vacío)"}`).join("\n"),

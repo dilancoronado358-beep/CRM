@@ -234,7 +234,7 @@ export const Documentos = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
         </Campo>
         <Campo label="Contenido"><textarea value={c.cuerpo} onChange={e => setC({...c, cuerpo: e.target.value})} style={{ width: "100%", height: 200, background: T.bg1, color: T.white, border: `1px solid ${T.borderHi}`, borderRadius: 12, padding: 16, outline: "none" }} placeholder="Escribe las cláusulas aquí..." /></Campo>
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
-           <Btn onClick={handleCrearContrato} loading={subiendo} style={{ background: T.teal, color: "#000" }}>Generar Link de Firma</Btn>
+           <Btn onClick={handleCrearContrato} loading={subiendo} style={{ background: T.teal, color: T.btnText }}>Generar Link de Firma</Btn>
         </div>
       </Modal>
     </div>

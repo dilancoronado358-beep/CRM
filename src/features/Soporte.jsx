@@ -155,19 +155,21 @@ export const Soporte = () => {
       </div>
 
       {/* HUMAN SUPPORT */}
-      <div style={{ marginTop: 40, padding: 32, background: "linear-gradient(135deg, rgba(16,185,129,0.1), rgba(5,150,105,0.1))", borderRadius: 24, border: `1px solid ${T.tealSoft}`, textAlign: "center" }}>
-        <div style={{ width: 56, height: 56, borderRadius: "50%", background: T.teal, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", color: T.white }}>
-          <Ico k="message-circle" size={28} />
+      <div style={{ marginTop: 28, padding: "24px 28px", background: T.bg1, borderRadius: 10, border: `1px solid ${T.border}`, textAlign: "center" }}>
+        <div style={{ width: 42, height: 42, borderRadius: 8, background: T.teal, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 12px", color: T.btnText }}>
+          <Ico k="phone" size={20} />
         </div>
-        <h3 style={{ fontSize: 22, fontWeight: 800, color: T.white, marginBottom: 8, letterSpacing: "-0.02em" }}>¿Necesitas ayuda personalizada?</h3>
-        <p style={{ color: T.whiteDim, fontSize: 15, marginBottom: 24, maxWidth: 400, marginInline: "auto" }}>Habla directamente con un experto de nuestro equipo de soporte a través de WhatsApp.</p>
+        <h3 style={{ fontSize: 17, fontWeight: 700, color: T.white, margin: "0 0 6px", letterSpacing: "-0.02em" }}>¿Necesitas ayuda personalizada?</h3>
+        <p style={{ color: T.whiteDim, fontSize: 13, margin: "0 auto 18px", maxWidth: 420 }}>
+          Habla directamente con un experto de nuestro equipo de soporte por WhatsApp al <strong style={{ color: T.white }}>+593 99 043 0890</strong>.
+        </p>
         <a 
-          href="https://wa.me/593969930639?text=Hola,%20necesito%20ayuda%20con%20el%20CRM%20ENSING"
+          href="https://wa.me/593990430890?text=Hola,%20necesito%20ayuda%20con%20el%20CRM%20ENSING"
           target="_blank"
           rel="noopener noreferrer"
-          style={{ display: "inline-block", padding: "14px 28px", background: "#25D366", color: "#fff", borderRadius: 12, fontSize: 15, fontWeight: 700, textDecoration: "none", boxShadow: "0 8px 24px rgba(37, 211, 102, 0.3)" }}
+          style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "9px 20px", background: T.teal, color: T.btnText, borderRadius: 6, fontSize: 13, fontWeight: 600, textDecoration: "none" }}
         >
-          Contactar por WhatsApp
+          <Ico k="phone" size={14} /> Contactar por WhatsApp
         </a>
       </div>
 

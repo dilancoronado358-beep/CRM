@@ -55,6 +55,38 @@ export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
     );
   };
 
+  if (showForm) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
+          <Btn variant="secundario" onClick={() => setShowForm(false)}>
+            <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} /> Volver a Actividades
+          </Btn>
+          <div>
+            <div style={{ fontSize: 11, color: T.whiteDim, fontWeight: 500 }}>Registro de Actividades / Nueva</div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>Agendar Nueva Actividad</h2>
+          </div>
+        </div>
+        <Tarjeta style={{ maxWidth: 720, padding: 24 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            <Campo label="Tipo de Actividad"><Sel value={f.tipo} onChange={s("tipo")}><option value="llamada">Llamada</option><option value="reunion">Reunión</option><option value="email">Email</option><option value="tarea">Tarea general</option></Sel></Campo>
+            <Campo label="Título de actividad *"><Inp value={f.titulo} onChange={s("titulo")} placeholder="Descripción breve..." /></Campo>
+            <Campo label="Contacto relacionado"><Sel value={f.contactoId} onChange={s("contactoId")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
+            <Campo label="Deal relacionado"><Sel value={f.dealId} onChange={s("dealId")}><option value="">— Ninguno —</option>{db.deals.map(d => <option key={d.id} value={d.id}>{d.titulo.slice(0, 28)}</option>)}</Sel></Campo>
+            <Campo label="Fecha y hora inicial"><Inp type="datetime-local" value={f.fecha} onChange={s("fecha")} /></Campo>
+            <Campo label="Duración estimada (min)"><Inp type="number" value={f.duracion} onChange={s("duracion")} /></Campo>
+            <Campo label="Asignado a" col={2}><Inp value={f.responsable} onChange={s("responsable")} placeholder="Nombre del responsable..." /></Campo>
+            <Campo label="Notas adicionales" col={2}><Inp value={f.notas} onChange={s("notas")} rows={3} placeholder="Detalles a recordar..." /></Campo>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20, paddingTop: 14, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowForm(false)}>Cancelar</Btn>
+            <Btn onClick={guardar} disabled={!f.titulo.trim()}>Guardar Actividad</Btn>
+          </div>
+        </Tarjeta>
+      </div>
+    );
+  }
+
   return (
     <div>
       <EncabezadoSeccion title="Registro de Actividades" sub={`${pendientes.length} por hacer · ${completadas.length} completadas`}
@@ -84,23 +116,6 @@ export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           </Tarjeta>
         </div>
       </div>
-      
-      <Modal open={showForm} onClose={() => setShowForm(false)} title="Agendar Nueva Actividad" width={600}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-          <Campo label="Tipo de Actividad"><Sel value={f.tipo} onChange={s("tipo")}><option value="llamada">📞 Llamada</option><option value="reunion">📅 Reunión</option><option value="email">✉️ Email</option><option value="tarea">✅ Tarea general</option></Sel></Campo>
-          <Campo label="Título de actividad *"><Inp value={f.titulo} onChange={s("titulo")} placeholder="Descripción breve..." /></Campo>
-          <Campo label="Contacto relacionado"><Sel value={f.contactoId} onChange={s("contactoId")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
-          <Campo label="Deal relacionado"><Sel value={f.dealId} onChange={s("dealId")}><option value="">— Ninguno —</option>{db.deals.map(d => <option key={d.id} value={d.id}>{d.titulo.slice(0, 28)}</option>)}</Sel></Campo>
-          <Campo label="Fecha y hora inicial"><Inp type="datetime-local" value={f.fecha} onChange={s("fecha")} /></Campo>
-          <Campo label="Duración estimada (min)"><Inp type="number" value={f.duracion} onChange={s("duracion")} /></Campo>
-          <Campo label="Asignado a" col={2}><Inp value={f.responsable} onChange={s("responsable")} placeholder="Nombre del responsable..." /></Campo>
-          <Campo label="Notas adicionales" col={2}><Inp value={f.notas} onChange={s("notas")} rows={3} placeholder="Detalles a recordar..." /></Campo>
-        </div>
-        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 20 }}>
-          <Btn variant="secundario" onClick={() => setShowForm(false)}>Cancelar</Btn>
-          <Btn onClick={guardar} disabled={!f.titulo.trim()}>Guardar Actividad</Btn>
-        </div>
-      </Modal>
     </div>
   );
 };

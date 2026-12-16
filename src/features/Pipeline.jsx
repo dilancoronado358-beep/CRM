@@ -7,7 +7,9 @@ import { sileo } from "../utils/sileo";
 import { exportToExcel } from "../utils/export";
 import { checkPlanLimit, getPlanLimitError } from "../utils/planes";
 import { LeadTimeline } from "./LeadTimeline";
+import { WhatsAppHistoryLead } from "./WhatsAppHistoryLead";
 import { Cotizaciones } from "./Cotizaciones";
+import { sb } from "../hooks/useSupaState";
 
 import { executeRules } from "../automationRunner";
 
@@ -43,11 +45,58 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
 
   const selContacto = db.contactos?.find(c => c.id === f.contacto_id);
 
-  const procesarArchivos = files => {
-    const nuevos = Array.from(files).map(file => ({
-      id: "f" + uid(), nombre: file.name, size: (file.size / 1024).toFixed(1) + " KB", tipo: file.type.includes("image") ? "img" : "doc", url: file.type.includes("image") ? URL.createObjectURL(file) : null
-    }));
-    setF(p => ({ ...p, archivos: [...(p.archivos || []), ...nuevos] }));
+  const [subiendoArchivos, setSubiendoArchivos] = useState(false);
+
+  const procesarArchivos = async files => {
+    if (!files || files.length === 0) return;
+    setSubiendoArchivos(true);
+    try {
+      const nuevos = [];
+      for (const file of Array.from(files)) {
+        let fileUrl = null;
+        try {
+          const ext = file.name.split(".").pop()?.toLowerCase() || "bin";
+          const path = `${db.usuario?.org_id || "general"}/deals/${uid()}.${ext}`;
+          const { error: upErr } = await sb.storage.from("crm-documentos").upload(path, file);
+          if (!upErr) {
+            const { data: pub } = sb.storage.from("crm-documentos").getPublicUrl(path);
+            fileUrl = pub?.publicUrl || null;
+          }
+        } catch (_) {}
+
+        if (!fileUrl && file.size <= 2 * 1024 * 1024) {
+          fileUrl = await new Promise(resolve => {
+            const r = new FileReader();
+            r.onload = () => resolve(r.result);
+            r.onerror = () => resolve(null);
+            r.readAsDataURL(file);
+          });
+        }
+
+        nuevos.push({
+          id: "f" + uid(),
+          nombre: file.name,
+          size: file.size > 1048576 ? (file.size / 1048576).toFixed(2) + " MB" : (file.size / 1024).toFixed(1) + " KB",
+          tipo: file.type.includes("image") ? "img" : "doc",
+          url: fileUrl
+        });
+      }
+
+      const listaActualizada = [...(f.archivos || []), ...nuevos];
+      const nextF = { ...f, archivos: listaActualizada };
+      setF(nextF);
+      if (editDeal) {
+        const actualizado = { ...editDeal, ...nextF };
+        setDb(d => ({ ...d, deals: (d.deals || []).map(dl => dl.id === editDeal.id ? actualizado : dl) }));
+        await guardarEnSupa("deals", actualizado);
+      }
+      sileo.success(nuevos.length === 1 ? "Archivo guardado" : `${nuevos.length} archivos guardados`);
+    } catch (err) {
+      console.error("Error subiendo archivo al deal:", err);
+      sileo.error("No se pudo guardar el archivo");
+    } finally {
+      setSubiendoArchivos(false);
+    }
   };
 
   const handleDrop = e => {
@@ -57,176 +106,198 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
     }
   };
 
-  const quitarArchivo = id => setF(p => ({ ...p, archivos: p.archivos.filter(a => a.id !== id) }));
+  const quitarArchivo = async id => {
+    const listaActualizada = (f.archivos || []).filter(a => a.id !== id);
+    const nextF = { ...f, archivos: listaActualizada };
+    setF(nextF);
+    if (editDeal) {
+      const actualizado = { ...editDeal, ...nextF };
+      setDb(d => ({ ...d, deals: (d.deals || []).map(dl => dl.id === editDeal.id ? actualizado : dl) }));
+      await guardarEnSupa("deals", actualizado);
+    }
+  };
+
+  const cardStyle = {
+    background: T.bg1,
+    border: `1px solid ${T.border}`,
+    borderRadius: 8,
+    padding: "14px 16px"
+  };
+
+  const sectionHeaderStyle = {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+    paddingBottom: 9,
+    borderBottom: `1px solid ${T.border}`
+  };
+
+  const sectionTitleStyle = {
+    fontSize: 11,
+    fontWeight: 700,
+    color: T.white,
+    letterSpacing: ".05em",
+    textTransform: "uppercase",
+    display: "flex",
+    alignItems: "center",
+    gap: 7
+  };
+
+  const inputStyle = {
+    background: T.bg0,
+    border: `1px solid ${T.border}`,
+    borderRadius: 6,
+    height: 32,
+    padding: "0 10px",
+    fontSize: 12.5,
+    fontWeight: 500,
+    color: T.white
+  };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24, padding: 24, background: T.bg2, color: T.white }}>
-      {/* ACTION BAR: PRIORITIZED TOP BUTTONS */}
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: 16, marginBottom: -12 }}>
-         <Btn variant="fantasma" onClick={onCancelar} style={{ height: 44, borderRadius: 14, fontWeight: 700, padding: "0 24px" }}>Descartar</Btn>
-         <Btn onClick={() => onGuardar(f)} style={{ height: 44, borderRadius: 14, background: T.teal, color: "#000", border: "none", fontWeight: 900, padding: "0 32px", boxShadow: `0 8px 20px ${T.teal}40` }}>GUARDAR CAMBIOS</Btn>
-      </div>
-
-      {/* ENSING "LIQUID-RIBBON" COMPACT */}
-      <div style={{ position: "relative", marginBottom: 12 }}>
-        <div style={{ display: "flex", background: "rgba(255,255,255,0.03)", padding: 4, borderRadius: 16, border: `1px solid ${T.white}08`, position: "relative", overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, color: T.white }}>
+      {/* BARRA DE ETAPAS */}
+      {stages.length > 0 && (
+        <div style={{ display: "flex", background: T.bg1, padding: 3, borderRadius: 7, border: `1px solid ${T.border}`, gap: 2 }}>
           {stages.map((st, idx) => {
             const isActive = st.id === f.etapa_id;
             const isPast = idx < currentEtIdx;
             return (
               <div key={st.id} onClick={async () => {
+                  const prevEtapaId = f.etapa_id;
                   const nextF = { ...f, etapa_id: st.id, prob: st.probabilidad };
                   setF(nextF);
                   if (editDeal) {
-                    await guardarEnSupa("deals", { ...editDeal, ...nextF });
-                    if (st.id !== f.etapa_id) await ejecutarAutomaciones(editDeal, st.id);
+                    const updatedDeal = { ...editDeal, ...nextF };
+                    setDb(d => ({ ...d, deals: (d.deals || []).map(dl => dl.id === editDeal.id ? updatedDeal : dl) }));
+                    await guardarEnSupa("deals", updatedDeal);
+                    if (st.id !== prevEtapaId) await ejecutarAutomaciones(updatedDeal, st.id, prevEtapaId);
                   }
                 }}
-                style={{ flex: 1, padding: "10px 8px", textAlign: "center", cursor: "pointer", position: "relative", zIndex: 1, transition: "all .4s ease" }}>
-
-                {isActive && (
-                   <div style={{ position: "absolute", inset: 0, background: T.teal, borderRadius: 12, boxShadow: `0 0 20px ${T.teal}40`, zIndex: -1, animation: "liquid-pop .4s ease-out" }} />
-                )}
-                <div style={{ fontSize: 9, fontWeight: 900, color: isActive ? "#000" : isPast ? T.teal : T.whiteFade, letterSpacing: ".05em", textTransform: "uppercase", display: "flex", alignItems: "center", justifyContent: "center", gap: 4 }}>
-                  {isPast && <Ico k="check" size={8} />}
+                style={{ flex: 1, padding: "6px 8px", textAlign: "center", cursor: "pointer", borderRadius: 5, background: isActive ? T.teal : "transparent", transition: "background .15s ease" }}>
+                <div style={{ fontSize: 10.5, fontWeight: isActive ? 600 : 500, color: isActive ? T.btnText : isPast ? T.white : T.whiteDim, letterSpacing: ".04em", textTransform: "uppercase", display: "flex", alignItems: "center", justifyContent: "center", gap: 4 }}>
+                  {isPast && <Ico k="check" size={10} />}
                   {st.nombre}
                 </div>
               </div>
             );
           })}
         </div>
-        <style>{` @keyframes liquid-pop { 0% { transform: scaleX(0.8); opacity: 0; } 100% { transform: scaleX(1); opacity: 1; } } `}</style>
-      </div>
+      )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 32, height: "100%" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1.15fr", gap: 14, alignItems: "start" }}>
         
-        {/* COLUMNA IZQUIERDA: FULL INFO (SCROLLABLE AREA) */}
-        <div className="custom-scrollbar" style={{ display: "flex", flexDirection: "column", gap: 24, minHeight: "78vh", maxHeight: "82vh", overflowY: "auto", paddingRight: 12 }}>
-          
-          <style>{`
-            .custom-scrollbar::-webkit-scrollbar { width: 4px; }
-            .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-            .custom-scrollbar::-webkit-scrollbar-thumb { background: ${T.white}10; borderRadius: 10px; }
-            .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: ${T.teal}40; }
-          `}</style>
+        {/* COLUMNA IZQUIERDA: INFORMACIÓN COMPACTA Y FORMAL */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
 
-          {/* SECTION 1: CABECERA PREMIUM */}
-          <div style={{ 
-            background: T.bg1, 
-            backdropFilter: "blur(20px) saturate(180%)",
-            border: `1px solid ${T.border}`, 
-            borderRadius: 32, 
-            padding: "32px 36px",
-            boxShadow: "0 10px 40px rgba(0,0,0,0.03)"
-          }}>
-             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 28 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <div style={{ width: 32, height: 32, borderRadius: 10, background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    <Ico k="board" size={16} style={{ color: T.teal }} />
-                  </div>
-                  <div style={{ fontSize: 13, fontWeight: 900, color: T.teal, letterSpacing: ".15em", textTransform: "uppercase" }}>Información Central</div>
+          {/* SECTION 1: INFORMACIÓN CENTRAL */}
+          <div style={cardStyle}>
+             <div style={sectionHeaderStyle}>
+                <div style={sectionTitleStyle}>
+                  <Ico k="board" size={13} style={{ color: T.whiteDim }} />
+                  Información Central
                 </div>
-                <div style={{ background: T.bg3, padding: "8px 16px", borderRadius: 12, fontSize: 11, fontWeight: 900, color: T.whiteDim, border: `1px solid ${T.borderHi}` }}>AI SCORE: {calculateLeadScore(db, f)}</div>
+                <div style={{ background: T.bg2, padding: "2px 8px", borderRadius: 5, fontSize: 10.5, fontWeight: 600, color: T.whiteDim, border: `1px solid ${T.border}` }}>
+                  Score: {calculateLeadScore(db, f)}
+                </div>
              </div>
 
-             <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
-               <Campo label="TÍTULO DEL NEGOCIO">
+             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+               <Campo label="Título del negocio">
                  <LocalInput value={f.titulo} onCommit={v => {
                    const nf = { ...f, titulo: v }; setF(nf);
                    if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
-                 }} style={{ fontSize: 26, fontWeight: 900, background: "transparent", border: "none", borderBottom: `2px solid ${T.borderHi}`, borderRadius: 0, height: 50, padding: "0 0 8px 0", color: T.white }} placeholder="Ej: Proyecto Expansión Q2" />
+                 }} style={{ ...inputStyle, fontSize: 13.5, fontWeight: 600, height: 34 }} placeholder="Ej: Proyecto Expansión Q2" />
                </Campo>
 
-               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 32 }}>
-                 <Campo label="VALOR PROYECTADO">
-                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                     <span style={{ fontSize: 20, fontWeight: 900, color: T.teal }}>$</span>
+               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                 <Campo label="Valor proyectado">
+                   <div style={{ display: "flex", alignItems: "center", gap: 6, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 32 }}>
+                     <span style={{ fontSize: 12, fontWeight: 600, color: T.whiteDim }}>$</span>
                      <LocalInput type="number" value={f.valor} onCommit={v => {
                        const nf = { ...f, valor: v }; setF(nf);
                        if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
-                     }} style={{ color: T.white, fontSize: 32, fontWeight: 900, background: "transparent", border: "none", padding: 0, width: "100%" }} />
+                     }} style={{ color: T.white, fontSize: 13, fontWeight: 600, background: "transparent", border: "none", padding: 0, width: "100%", fontVariantNumeric: "tabular-nums" }} />
                    </div>
                  </Campo>
-                 <Campo label="CONFIANZA DEL CIERRE">
-                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                 <Campo label="Probabilidad de cierre">
+                   <div style={{ display: "flex", alignItems: "center", gap: 6, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 32 }}>
                      <LocalInput type="number" value={f.prob} onCommit={v => {
                        const nf = { ...f, prob: v }; setF(nf);
                        if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
-                     }} style={{ fontWeight: 900, fontSize: 32, background: "transparent", border: "none", padding: 0, textAlign: "right", width: "100%", color: T.whiteDim }} />
-                     <span style={{ fontSize: 20, fontWeight: 900, color: T.whiteFade }}>%</span>
+                     }} style={{ fontWeight: 600, fontSize: 13, background: "transparent", border: "none", padding: 0, width: "100%", color: T.white, fontVariantNumeric: "tabular-nums" }} />
+                     <span style={{ fontSize: 11.5, fontWeight: 600, color: T.whiteDim }}>%</span>
                    </div>
                  </Campo>
                </div>
-               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 32, paddingTop: 16, borderTop: `1px solid ${T.border}` }}>
-                  <Campo label="FECHA CREACIÓN">
+
+               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+                  <Campo label="Fecha creación">
                     <LocalInput type="date" value={f.creado || ""} onCommit={v => {
                       const nf = { ...f, creado: v }; setF(nf);
                       if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
-                    }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 48, padding: "0 16px", fontSize: 13, fontWeight: 700, color: T.white }} />
+                    }} style={inputStyle} />
                   </Campo>
-                  <Campo label="FECHA ESTIMADA CIERRE"><LocalInput type="date" value={f.fecha_cierre || ""} onCommit={v => {
-                    const nf = { ...f, fecha_cierre: v }; setF(nf);
-                    if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
-                  }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 48, padding: "0 16px", fontSize: 13, fontWeight: 700, color: T.white }} /></Campo>
-                 <Campo label="ETIQUETAS"><LocalInput value={Array.isArray(f.etiquetas) ? f.etiquetas.join(", ") : (f.etiquetas || "")} onCommit={v => {
-                   const tags = typeof v === "string" ? v.split(",").map(t => t.trim()).filter(Boolean) : [];
-                   const nf = { ...f, etiquetas: tags }; setF(nf);
-                   if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
-                 }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 48, padding: "0 16px", fontSize: 13, fontWeight: 700, color: T.white }} placeholder="vip, prospecto, urgente" /></Campo>
-                 
-                 {customFieldsDef.filter(cf => cf.seccion === "detalles").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
-                  const val = f.custom_fields?.[cf.id] || "";
-                  const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
-                  const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
-                  return (
-                    <Campo key={cf.id} label={cf.nombre.toUpperCase()}>
-                      {cf.tipo === "lista" ? (
-                        <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} multiple={true} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 50, color: T.white, fontWeight: 600 }}>
-                          <option value="">— Seleccionar —</option>
-                          {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-                        </Sel>
-                      ) : (
-                        <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, color: T.white, height: 50, fontSize: 14, fontWeight: 700, padding: "0 18px" }} />
-                      )}
-                    </Campo>
-                  );
-                })}
+                  <Campo label="Cierre estimado">
+                    <LocalInput type="date" value={f.fecha_cierre || ""} onCommit={v => {
+                      const nf = { ...f, fecha_cierre: v }; setF(nf);
+                      if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
+                    }} style={inputStyle} />
+                  </Campo>
+                  <Campo label="Etiquetas" col={2}>
+                    <LocalInput value={Array.isArray(f.etiquetas) ? f.etiquetas.join(", ") : (f.etiquetas || "")} onCommit={v => {
+                      const tags = typeof v === "string" ? v.split(",").map(t => t.trim()).filter(Boolean) : [];
+                      const nf = { ...f, etiquetas: tags }; setF(nf);
+                      if (editDeal) guardarEnSupa("deals", { ...editDeal, ...nf });
+                    }} style={inputStyle} placeholder="vip, prospecto, urgente" />
+                  </Campo>
+                  
+                  {customFieldsDef.filter(cf => cf.seccion === "detalles").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
+                    const val = f.custom_fields?.[cf.id] || "";
+                    const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
+                    const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
+                    return (
+                      <Campo key={cf.id} label={cf.nombre}>
+                        {cf.tipo === "lista" ? (
+                          <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} style={inputStyle}>
+                            <option value="">— Seleccionar —</option>
+                            {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                          </Sel>
+                        ) : (
+                          <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={inputStyle} />
+                        )}
+                      </Campo>
+                    );
+                  })}
                </div>
-
              </div>
           </div>
-           {/* SECTION 2: RELACIONES & STAFF */}
-           <div style={{ 
-             background: T.bg1, 
-             backdropFilter: "blur(20px)",
-             border: `1px solid ${T.border}`, 
-             borderRadius: 32, 
-             padding: "32px 36px",
-             boxShadow: "0 10px 40px rgba(0,0,0,0.05)"
-           }}>
-             <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 28 }}>
-                <div style={{ width: 32, height: 32, borderRadius: 12, background: "#0EA5E915", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                  <Ico k="users" size={14} style={{ color: T.teal }} />
+           {/* SECTION 2: RELACIONES & RESPONSABLE */}
+           <div style={cardStyle}>
+             <div style={sectionHeaderStyle}>
+                <div style={sectionTitleStyle}>
+                  <Ico k="users" size={13} style={{ color: T.whiteDim }} />
+                  Relaciones & Responsable
                 </div>
-                <div style={{ fontSize: 13, fontWeight: 900, color: T.white, letterSpacing: ".05em", textTransform: "uppercase" }}>Relaciones & Staff</div>
              </div>
              
-             <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
-               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 28 }}>
-                  <Campo label="CONTACTO PRINCIPAL">
+             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <Campo label="Contacto principal">
                     <Sel value={f.contacto_id} onChange={async e => {
                       const val = e.target.value; const nextF = { ...f, contacto_id: val }; setF(nextF);
                       if (editDeal) await guardarEnSupa("deals", { ...editDeal, ...nextF });
-                    }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 52, color: T.white, fontWeight: 600 }}>
-                      <option value="">— Sin Asignar —</option>
+                    }} style={inputStyle}>
+                      <option value="">— Sin asignar —</option>
                       {db.contactos?.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
                     </Sel>
                   </Campo>
-                  <Campo label="EMPRESA ASOCIADA">
+                  <Campo label="Empresa asociada">
                     <Sel value={f.empresa_id} onChange={async e => {
                       const val = e.target.value; const nextF = { ...f, empresa_id: val }; setF(nextF);
                       if (editDeal) await guardarEnSupa("deals", { ...editDeal, ...nextF });
-                    }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 52, color: T.white, fontWeight: 600 }}>
+                    }} style={inputStyle}>
                       <option value="">— Independiente —</option>
                       {db.empresas?.map(e => <option key={e.id} value={e.id}>{e.nombre}</option>)}
                     </Sel>
@@ -234,186 +305,173 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                </div>
 
                {selContacto && (
-                 <div style={{ background: "rgba(14, 165, 233, 0.04)", padding: 24, borderRadius: 24, border: "1px solid rgba(14, 165, 233, 0.1)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 14, color: T.whiteDim, fontWeight: 700 }}>
-                        <Ico k="mail" size={14} style={{ color: T.teal }} /> {selContacto.email || "Sin email"}
+                 <div style={{ background: T.bg0, padding: "9px 12px", borderRadius: 6, border: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: T.whiteDim }}>
+                        <Ico k="mail" size={12} style={{ color: T.whiteFade }} />
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{selContacto.email || "Sin email"}</span>
                       </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 14, color: T.whiteDim, fontWeight: 700 }}>
-                        <Ico k="phone" size={14} style={{ color: "#10B981" }} /> {selContacto.telefono || "Sin teléfono"}
+                      <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: T.white, fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>
+                        <Ico k="phone" size={12} style={{ color: T.whiteFade }} />
+                        <span>{selContacto.telefono || "Sin teléfono"}</span>
                       </div>
                     </div>
-                    <Btn variant="turquesa" size="sm" onClick={() => {
+                    <Btn variant="secundario" size="sm" onClick={() => {
                         setFocusContactoId(selContacto.id);
                         setModulo("contactos");
                         onCancelar();
-                    }} style={{ borderRadius: 14, padding: "10px 20px", fontWeight: 800 }}>Ver Perfil</Btn>
+                    }} style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}>Ver Perfil</Btn>
                  </div>
                )}
                
-                <Campo label="RESPONSABLE ASIGNADO">
-                  <Sel value={f.responsable} onChange={async e => {
-                    const val = e.target.value; const nextF = { ...f, responsable: val }; setF(nextF);
-                    if (editDeal) await guardarEnSupa("deals", { ...editDeal, ...nextF });
-                  }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 52, color: T.white, fontWeight: 600 }}>
-                    {(db.usuariosApp || []).map(u => {
-                      const org = db.organizacion?.find(o => o.id === u.org_id);
-                      return <option key={u.id} value={u.name}>{u.name} {org ? `(${org.nombre})` : ""}</option>
-                    })}
-                  </Sel>
-                </Campo>
+               <Campo label="Responsable asignado">
+                 <Sel value={f.responsable} onChange={async e => {
+                   const val = e.target.value; const nextF = { ...f, responsable: val }; setF(nextF);
+                   if (editDeal) await guardarEnSupa("deals", { ...editDeal, ...nextF });
+                 }} style={inputStyle}>
+                   {(db.usuariosApp || []).map(u => {
+                     const org = db.organizacion?.find(o => o.id === u.org_id);
+                     return <option key={u.id} value={u.name}>{u.name} {org ? `(${org.nombre})` : ""}</option>
+                   })}
+                 </Sel>
+               </Campo>
 
                {customFieldsDef.filter(cf => cf.seccion === "relaciones").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
                   const val = f.custom_fields?.[cf.id] || "";
                   const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
                   const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
                   return (
-                    <Campo key={cf.id} label={cf.nombre.toUpperCase()}>
+                    <Campo key={cf.id} label={cf.nombre}>
                       {cf.tipo === "lista" ? (
-                        <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} multiple={true} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 52, color: T.white, fontWeight: 600 }}>
+                        <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} style={inputStyle}>
                           <option value="">— Seleccionar —</option>
                           {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                         </Sel>
                       ) : (
-                        <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, color: T.white, height: 52, fontSize: 14, fontWeight: 700, padding: "0 18px" }} />
+                        <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={inputStyle} />
                       )}
                     </Campo>
                   );
                 })}
              </div>
            </div>
-           {/* SECTION 3: ATRIBUTOS AVANZADOS */}
-           <div style={{ 
-             background: T.bg1, 
-             backdropFilter: "blur(20px)",
-             border: `1px solid ${T.border}`, 
-             borderRadius: 32, 
-             padding: "32px 36px",
-             boxShadow: "0 10px 40px rgba(0,0,0,0.05)"
-           }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 32 }}>
-                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                    <div style={{ width: 32, height: 32, borderRadius: 12, background: "#7C3AED15", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <Ico k="cog" size={14} style={{ color: "#7C3AED" }} />
-                    </div>
-                    <div style={{ fontSize: 13, fontWeight: 900, color: T.white, letterSpacing: ".05em", textTransform: "uppercase" }}>Atributos Avanzados</div>
+
+           {/* SECTION 3: NOTAS ESTRATÉGICAS */}
+           <div style={cardStyle}>
+              <div style={sectionHeaderStyle}>
+                 <div style={sectionTitleStyle}>
+                   <Ico k="file" size={13} style={{ color: T.whiteDim }} />
+                   Notas Estratégicas
                  </div>
-                 <Btn variant="fantasma" size="xs" onClick={() => setShowConfigCampos(true)} style={{ color: T.teal, gap: 8, padding: "8px 20px", background: "rgba(20, 184, 166, 0.08)", borderRadius: 14, fontWeight: 900, fontSize: 11 }}>
-                    <Ico k="cog" size={12} /> GESTIONAR
+              </div>
+              <textarea 
+                 value={f.notas || ""} 
+                 onChange={e => setF(prev => ({ ...prev, notas: e.target.value }))}
+                 onBlur={async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, notas: f.notas }); }}
+                 placeholder="Plan de acción, requerimientos clave o próximos pasos..."
+                 style={{ width: "100%", minHeight: 82, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "9px 11px", color: T.white, fontSize: 12.5, fontFamily: "inherit", resize: "vertical", outline: "none", lineHeight: 1.5 }}
+              />
+           </div>
+
+           {/* SECTION 4: ATRIBUTOS PERSONALIZADOS */}
+           <div style={cardStyle}>
+              <div style={sectionHeaderStyle}>
+                 <div style={sectionTitleStyle}>
+                   <Ico k="cog" size={13} style={{ color: T.whiteDim }} />
+                   Atributos Personalizados
+                 </div>
+                 <Btn variant="secundario" size="sm" onClick={() => setShowConfigCampos(true)} style={{ height: 24, padding: "0 8px", fontSize: 11 }}>
+                    Gestionar
                  </Btn>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 32 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                  {customFieldsDef.filter(cf => (cf.seccion || "avanzado") === "avanzado").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
                    const val = f.custom_fields?.[cf.id] || "";
                    const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
                    const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
-
                    return (
-                     <Campo key={cf.id} label={cf.nombre.toUpperCase()}>
+                     <Campo key={cf.id} label={cf.nombre}>
                        {cf.tipo === "lista" ? (
-                         <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} multiple={true} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, height: 50, color: T.white, fontWeight: 600 }}>
+                         <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} style={inputStyle}>
                            <option value="">— Seleccionar —</option>
                            {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                          </Sel>
                        ) : (
-                         <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 16, color: T.white, height: 50, fontSize: 14, fontWeight: 700, padding: "0 18px" }} />
+                         <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={inputStyle} />
                        )}
                      </Campo>
                    );
                  })}
                  {customFieldsDef.filter(cf => (cf.seccion || "avanzado") === "avanzado").length === 0 && (
-                   <div style={{ gridColumn: "1 / -1", textAlign: "center", padding: "40px", border: "2px dashed #E2E8F0", borderRadius: 24, background: T.bg2 }}>
-                     <div style={{ color: T.whiteDim, fontSize: 14, fontWeight: 700, marginBottom: 16 }}>Personaliza tu flujo con campos únicos.</div>
-                     <Btn variant="turquesa" size="sm" onClick={() => setShowConfigCampos(true)} style={{ borderRadius: 12, padding: "10px 24px" }}>Configurar ahora</Btn>
+                   <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px", background: T.bg0, borderRadius: 6, border: `1px dashed ${T.borderHi}` }}>
+                     <span style={{ color: T.whiteDim, fontSize: 12 }}>Sin campos adicionales configurados.</span>
+                     <Btn variant="secundario" size="sm" onClick={() => setShowConfigCampos(true)} style={{ height: 26, padding: "0 10px", fontSize: 11 }}>Configurar</Btn>
                    </div>
                  )}
               </div>
            </div>
-             {/* SECTION 4: NOTAS ESTRATÉGICAS */}
-           <div style={{ 
-             background: T.bg1, 
-             backdropFilter: "blur(20px)",
-             border: `1px solid ${T.border}`, 
-             borderRadius: 32, 
-             padding: "32px 36px",
-             boxShadow: "0 10px 40px rgba(0,0,0,0.05)"
-           }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 28 }}>
-                 <div style={{ width: 32, height: 32, borderRadius: 12, background: "#F59E0B15", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                   <Ico k="file" size={14} style={{ color: "#F59E0B" }} />
-                 </div>
-                 <div style={{ fontSize: 13, fontWeight: 900, color: T.white, letterSpacing: ".05em", textTransform: "uppercase" }}>Notas Estratégicas</div>
-              </div>
-              <textarea 
-                 value={f.notas || ""} 
-                 onChange={e => setF(prev => ({ ...prev, notas: e.target.value }))}
-                 onBlur={async e => { e.target.style.borderColor = ""; e.target.style.boxShadow = "none"; if (editDeal) await guardarEnSupa("deals", { ...editDeal, notas: f.notas }); }}
-                 placeholder="Describa aquí el plan de acción, puntos de dolor detectados o próximos pasos críticos del negocio..."
-                 style={{ width: "100%", minHeight: 180, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 24, padding: 24, color: T.white, fontSize: 15, fontFamily: "inherit", resize: "none", outline: "none", lineHeight: 1.8, transition: "all .4s", fontWeight: 500 }}
-                 onFocus={e => { e.target.style.borderColor = T.teal; e.target.style.boxShadow = "0 0 0 3px rgba(20, 184, 166, 0.15)"; }}
-              />
-           </div>
-           {/* SECTION 5: VAULT DE DOCUMENTOS */}
-           <div style={{ 
-             background: T.bg1, 
-             backdropFilter: "blur(20px)",
-             border: `1px solid rgba(0,0,0,0.05)`, 
-             borderRadius: 32, 
-             padding: "32px 36px",
-             boxShadow: "0 10px 40px rgba(0,0,0,0.05)"
-           }}>
-             <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 28 }}>
-                 <div style={{ width: 32, height: 32, borderRadius: 12, background: "#10B98115", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    <Ico k="upload" size={14} style={{ color: "#10B981" }} />
-                 </div>
-                 <div style={{ fontSize: 13, fontWeight: 900, color: T.white, letterSpacing: ".05em", textTransform: "uppercase" }}>Vault de Documentos</div>
+
+           {/* SECTION 5: DOCUMENTOS */}
+           <div style={cardStyle}>
+             <div style={sectionHeaderStyle}>
+                <div style={sectionTitleStyle}>
+                   <Ico k="upload" size={13} style={{ color: T.whiteDim }} />
+                   Documentos Adjuntos
+                </div>
+                <Btn variant="secundario" size="sm" onClick={() => fileInputRef.current?.click()} style={{ height: 24, padding: "0 8px", fontSize: 11 }}>
+                   + Subir
+                </Btn>
              </div>
              
              <div 
                 onClick={() => fileInputRef.current?.click()}
-                style={{ 
-                    flex: 1, 
-                    cursor: "pointer",
-                    border: `2px dashed ${T.borderHi}`, 
-                    borderRadius: 28, 
-                    display: "flex", 
-                    flexDirection: "column", 
-                    alignItems: "center", 
-                    justifyContent: "center", 
-                    gap: 16, 
-                    padding: "60px 20px", 
-                    background: dragActive ? "rgba(16, 185, 129, 0.04)" : "#F8FAFC", 
-                    transition: "all .4s cubic-bezier(0.4, 0, 0.2, 1)"
-                }} 
-                onMouseEnter={e => { e.currentTarget.style.borderColor = T.teal; e.currentTarget.style.background = "#FFF"; e.currentTarget.style.boxShadow = `0 15px 40px rgba(0,0,0,0.06)`; }}
-                onMouseLeave={e => { e.currentTarget.style.borderColor = dragActive ? T.teal : "#E2E8F0"; e.currentTarget.style.background = dragActive ? "rgba(16, 185, 129, 0.04)" : "#F8FAFC"; e.currentTarget.style.boxShadow = "none"; }}
                 onDragOver={e => { e.preventDefault(); setDragActive(true); }} 
                 onDragLeave={() => setDragActive(false)} 
-                onDrop={handleDrop}>
-               <input type="file" multiple ref={fileInputRef} hidden onChange={e => procesarArchivos(e.target.files)} />
-               <div style={{ width: 64, height: 64, background: "#10B98110", padding: 16, borderRadius: "50%", marginBottom: 12, boxShadow: "0 10px 30px rgba(16, 185, 129, 0.1)" }}>
-                 <Ico k="upload" size={32} style={{ color: "#10B981" }} />
-               </div>
-               <div style={{ textAlign: "center" }}>
-                 <div style={{ fontSize: 17, color: T.white, fontWeight: 900, marginBottom: 8 }}>Subir Documentación</div>
-                 <div style={{ fontSize: 13, color: T.whiteDim, fontWeight: 700 }}>Click para explorar o arrastra tus archivos aquí</div>
-               </div>
+                onDrop={handleDrop}
+                style={{ 
+                    cursor: "pointer",
+                    border: `1px dashed ${dragActive ? T.teal : T.borderHi}`, 
+                    borderRadius: 6, 
+                    display: "flex", 
+                    alignItems: "center", 
+                    justifyContent: "center", 
+                    gap: 8, 
+                    padding: "12px 14px", 
+                    background: dragActive ? T.bg2 : T.bg0,
+                    fontSize: 12,
+                    color: T.whiteDim
+                }}
+             >
+               <input type="file" multiple ref={fileInputRef} hidden onChange={e => { procesarArchivos(e.target.files); e.target.value = ""; }} />
+               <Ico k="upload" size={14} style={{ color: T.whiteDim }} />
+               <span>{subiendoArchivos ? "Subiendo archivos..." : "Haz clic o arrastra archivos para adjuntar"}</span>
              </div>
 
              {f.archivos?.length > 0 && (
-               <div style={{ marginTop: 32, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+               <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
                  {(f.archivos || []).map(a => (
-                   <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: T.bg0, padding: "16px 20px", borderRadius: 24, border: `1px solid ${T.borderHi}`, boxShadow: "0 4px 15px rgba(0,0,0,0.02)" }}>
-                     <div style={{ display: "flex", alignItems: "center", gap: 14, overflow: "hidden" }}>
-                       <div style={{ width: 36, height: 36, borderRadius: 12, background: T.teal + "10", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                         <Ico k={a.tipo === "img" ? "image" : "file"} size={16} style={{ color: T.teal }} />
-                       </div>
-                       <div style={{ display: "flex", flexDirection: "column", overflow: "hidden" }}>
-                         <span style={{ fontSize: 13, color: T.white, fontWeight: 800, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>{a.nombre}</span>
-                         <span style={{ fontSize: 10, color: T.whiteFade, fontWeight: 800 }}>{a.size}</span>
-                       </div>
+                   <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: T.bg0, padding: "7px 10px", borderRadius: 6, border: `1px solid ${T.border}` }}>
+                     <div style={{ display: "flex", alignItems: "center", gap: 8, overflow: "hidden" }}>
+                       <Ico k={a.tipo === "img" ? "image" : "file"} size={13} style={{ color: T.whiteDim, flexShrink: 0 }} />
+                       {a.url ? (
+                         <a href={a.url} target="_blank" rel="noreferrer" download={a.nombre} style={{ fontSize: 12, color: T.white, fontWeight: 500, textDecoration: "none", whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
+                           {a.nombre}
+                         </a>
+                       ) : (
+                         <span style={{ fontSize: 12, color: T.white, fontWeight: 500, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>{a.nombre}</span>
+                       )}
+                       <span style={{ fontSize: 10.5, color: T.whiteFade, flexShrink: 0 }}>{a.size}</span>
                      </div>
-                     <Btn variant="fantasma" size="xs" onClick={(e) => { e.stopPropagation(); quitarArchivo(a.id); }} style={{ color: T.red, opacity: 0.5 }}><Ico k="trash" size={14} /></Btn>
+                     <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                       {a.url && (
+                         <a href={a.url} target="_blank" rel="noreferrer" download={a.nombre} title="Descargar" style={{ color: T.whiteDim, padding: 3, display: "inline-flex" }}>
+                           <Ico k="download" size={12} />
+                         </a>
+                       )}
+                       <button onClick={(e) => { e.stopPropagation(); quitarArchivo(a.id); }} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 3 }}>
+                         <Ico k="trash" size={12} />
+                       </button>
+                     </div>
                    </div>
                  ))}
                </div>
@@ -423,55 +481,83 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
           {/* SECCIÃN DE BOTONES MOVIDA ARRIBA */}
         </div>
 
-        {/* COLUMNA DERECHA: ACTIVITY FEED & MATRIX */}
-        <div style={{ minHeight: "78vh", background: T.bg1, borderRadius: 32, border: `1px solid ${T.white}05`, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+        {/* COLUMNA DERECHA: PANEL STICKY (FEED / WHATSAPP EN VIVO / FINANZAS / HISTORIAL) */}
+        <div style={{ height: "calc(100vh - 180px)", minHeight: 520, position: "sticky", top: 10, background: T.bg1, borderRadius: 8, border: `1px solid ${T.border}`, overflow: "hidden", display: "flex", flexDirection: "column" }}>
           
-          <div style={{ display: "flex", background: T.bg2, padding: 4, gap: 4 }}>
-             {["timeline", "whatsapp", "finanzas", "historial"].map(tk => (
-               <div key={tk} onClick={() => setRightTab(tk)} style={{ flex: 1, padding: "10px 4px", textAlign: "center", fontSize: 10, fontWeight: 900, textTransform: "uppercase", cursor: "pointer", background: rightTab === tk ? T.bg2 : "transparent", color: rightTab === tk ? T.teal : T.whiteFade, borderRadius: 12, transition: "all .3s" }}>
-                 {tk === "timeline" ? "Feed" : tk}
-               </div>
-             ))}
+          <div style={{ display: "flex", background: T.bg2, padding: 3, gap: 2, borderBottom: `1px solid ${T.border}`, flexShrink: 0 }}>
+             {[
+               { id: "timeline", label: "Feed" },
+               { id: "whatsapp", label: "WhatsApp" },
+               { id: "finanzas", label: "Finanzas" },
+               { id: "historial", label: "Historial" }
+             ].map(tk => {
+               const act = rightTab === tk.id;
+               return (
+                 <div key={tk.id} onClick={() => setRightTab(tk.id)} style={{
+                   flex: 1, padding: "7px 6px", textAlign: "center", fontSize: 11, fontWeight: act ? 600 : 500,
+                   textTransform: "uppercase", letterSpacing: ".04em", cursor: "pointer",
+                   background: act ? T.bg1 : "transparent",
+                   color: act ? T.white : T.whiteDim,
+                   borderRadius: 5,
+                   boxShadow: act ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                   transition: "all .15s"
+                 }}>
+                   {tk.label}
+                 </div>
+               );
+             })}
           </div>
 
-          <div style={{ flex: 1, overflowY: "auto" }}>
+          <div style={{ flex: 1, minHeight: 0, overflowY: rightTab === "whatsapp" ? "hidden" : "auto", display: "flex", flexDirection: "column" }}>
             {rightTab === "timeline" && (
               <LeadTimeline
                 deal={editDeal}
-                contacto={db.contactos?.find(c => c.id === f.contacto_id) || {}}
+                contacto={selContacto || {}}
                 db={db} setDb={setDb} guardarEnSupa={guardarEnSupa} setModulo={setModulo}
                 focusEmailId={focusEmailId} setFocusEmailId={setFocusEmailId}
+                onOpenWhatsApp={() => setRightTab("whatsapp")}
               />
             )}
 
-            {rightTab === "whatsapp" && <div style={{ padding: 60, textAlign: "center", color: T.whiteFade, fontSize: 13 }}>Sincronización de WhatsApp pendiente.</div>}
+            {rightTab === "whatsapp" && (
+              <WhatsAppHistoryLead
+                telefono={selContacto?.telefono}
+                nombre={selContacto?.nombre || f.titulo}
+                dealId={editDeal?.id}
+                db={db}
+                setModulo={setModulo}
+              />
+            )}
             
             {rightTab === "finanzas" && (
-              <div style={{ padding: 40 }}>
-                 <div style={{ fontSize: 20, fontWeight: 900, color: T.white, marginBottom: 32 }}>Financial Matrix</div>
-                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
-                   <div style={{ padding: 32, background: T.bg2, borderRadius: 24, border: `1px solid ${T.white}08` }}>
-                     <div style={{ fontSize: 10, color: T.whiteFade, fontWeight: 900, letterSpacing: ".1em" }}>REVENUE</div>
-                     <div style={{ fontSize: 32, fontWeight: 900, color: T.teal }}>{money(editDeal?.valor || 0)}</div>
+              <div style={{ padding: 16 }}>
+                 <div style={{ fontSize: 12, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 12 }}>Resumen Financiero</div>
+                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                   <div style={{ padding: 14, background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
+                     <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Ingreso proyectado</div>
+                     <div style={{ fontSize: 20, fontWeight: 700, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(f.valor || editDeal?.valor || 0)}</div>
                    </div>
-                   <div style={{ padding: 32, background: T.bg2, borderRadius: 24, border: `1px solid ${T.white}08` }}>
-                     <div style={{ fontSize: 10, color: T.whiteFade, fontWeight: 900, letterSpacing: ".1em" }}>COSTS</div>
-                     <div style={{ fontSize: 32, fontWeight: 900, color: T.red, opacity: 0.8 }}>{money((db.finanzas_gastos || []).filter(g => g.deal_id === editDeal?.id).reduce((acc, g) => acc + g.monto, 0))}</div>
+                   <div style={{ padding: 14, background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
+                     <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Costos asociados</div>
+                     <div style={{ fontSize: 20, fontWeight: 700, color: T.red, fontVariantNumeric: "tabular-nums" }}>{money((db.finanzas_gastos || []).filter(g => g.deal_id === editDeal?.id).reduce((acc, g) => acc + g.monto, 0))}</div>
                    </div>
                  </div>
               </div>
             )}
 
             {rightTab === "historial" && (
-              <div style={{ padding: 32, display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 8 }}>
                 {(db.auditoria || []).filter(a => a.entidad_id === editDeal?.id).sort((a,b) => new Date(b.creado) - new Date(a.creado)).map(a => (
-                  <div key={a.id} style={{ display: "flex", gap: 16, padding: "16px 20px", background: T.bg2, borderRadius: 16, border: `1px solid ${T.white}05` }}>
-                     <div style={{ width: 4, background: T.teal, borderRadius: 2, height: 16, marginTop: 4 }} />
-                     <div style={{ fontSize: 13, color: T.whiteOff }}>
-                       <span style={{ fontWeight: 800, color: T.white }}>{a.usuario_nombre}</span> actualizó {a.campo} a <span style={{ color: T.teal }}>{a.valor_nuevo}</span>
+                  <div key={a.id} style={{ display: "flex", gap: 10, padding: "10px 12px", background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
+                     <div style={{ width: 3, background: T.teal, borderRadius: 2, flexShrink: 0 }} />
+                     <div style={{ fontSize: 12, color: T.whiteOff }}>
+                       <span style={{ fontWeight: 600, color: T.white }}>{a.usuario_nombre}</span> actualizó {a.campo} a <span style={{ fontWeight: 600, color: T.white }}>{a.valor_nuevo}</span>
                      </div>
                   </div>
                 ))}
+                {(db.auditoria || []).filter(a => a.entidad_id === editDeal?.id).length === 0 && (
+                  <div style={{ textAlign: "center", padding: 24, color: T.whiteDim, fontSize: 12 }}>Sin registros de auditoría aún.</div>
+                )}
               </div>
             )}
           </div>
@@ -571,9 +657,10 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     }
   };
 
-  const ejecutarAutomaciones = async (deal, nuevaEtapaId) => {
+  const ejecutarAutomaciones = async (deal, nuevaEtapaId, etapaAnteriorId) => {
     try {
-      await executeRules(db, deal, nuevaEtapaId, { guardarEnSupa });
+      const fromStageId = etapaAnteriorId !== undefined ? etapaAnteriorId : (deal.etapa_id !== nuevaEtapaId ? deal.etapa_id : "");
+      await executeRules(db, deal, nuevaEtapaId, { guardarEnSupa, eliminarDeSupa, fromStageId });
     } catch (err) {
       console.error("Error al ejecutar automatizaciones dinámicas:", err);
     }
@@ -757,8 +844,12 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
         }
       }
 
+      const prevDeal = (db.deals || []).find(d => d.id === editDeal.id) || editDeal;
       setDb(d => ({ ...d, deals: d.deals.map(deal => deal.id === editDeal.id ? act : deal) }));
       await guardarEnSupa("deals", act);
+      if (act.etapa_id && act.etapa_id !== prevDeal.etapa_id) {
+        await ejecutarAutomaciones(act, act.etapa_id, prevDeal.etapa_id);
+      }
     } else {
       const nv = { 
         ...form, 
@@ -788,7 +879,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
 
       setDb(d => ({ ...d, deals: [nv, ...d.deals] }));
       await guardarEnSupa("deals", nv);
-      await ejecutarAutomaciones(nv, nv.etapa_id);
+      await ejecutarAutomaciones(nv, nv.etapa_id, "");
     }
     setShowDealForm(false); setEditDeal(null); setPreEtapa(null);
   };
@@ -883,7 +974,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       const d = db.deals?.find(x => x.id === id);
       if (d) {
         await guardarEnSupa("deals", { ...d, etapa_id: newEtapaId });
-        await ejecutarAutomaciones(d, newEtapaId);
+        if (d.etapa_id !== newEtapaId) await ejecutarAutomaciones(d, newEtapaId, d.etapa_id);
       }
     }
     setSelectedIds([]);
@@ -974,6 +1065,111 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     exportToExcel(data, `pipeline_${pipeline?.nombre || "ventas"}`, "Negocios");
   };
 
+  if (showDealForm) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 10, borderBottom: `1px solid ${T.border}` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Btn variant="secundario" size="sm" onClick={() => { setShowDealForm(false); setEditDeal(null); }}>
+              <Ico k="arrow" size={13} style={{ transform: "rotate(180deg)" }} /> Volver
+            </Btn>
+            <div>
+              <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 500 }}>{pipeline?.nombre || "Pipeline"} / {editDeal ? "Detalle del Lead" : "Nuevo Lead"}</div>
+              <h2 style={{ margin: 0, fontSize: 15.5, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>{editDeal ? (f.titulo || "Sin título") : "Nuevo Lead"}</h2>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Btn variant="secundario" size="sm" onClick={() => { setShowDealForm(false); setEditDeal(null); }}>Descartar</Btn>
+            <Btn variant="primario" size="sm" onClick={() => guardarDeal(f)}>Guardar cambios</Btn>
+          </div>
+        </div>
+
+        <FormDeal
+          db={db}
+          setDb={setDb}
+          f={f}
+          setF={setF}
+          editDeal={editDeal}
+          onGuardar={guardarDeal}
+          onCancelar={() => { setShowDealForm(false); setEditDeal(null); }}
+          guardarEnSupa={guardarEnSupa}
+          ejecutarAutomaciones={ejecutarAutomaciones}
+          setModulo={setModulo}
+          setShowConfigCampos={setShowConfigCampos}
+          focusEmailId={focusEmailId}
+          setFocusEmailId={setFocusEmailId}
+          focusDealId={focusDealId}
+          setFocusDealId={setFocusDealId}
+          setFocusContactoId={setFocusContactoId}
+        />
+
+        <Modal open={showConfigCampos} onClose={() => setShowConfigCampos(false)} title="Configurar Campos Globales" width={500}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+            <div style={{ background: T.bg2, padding: 16, borderRadius: 10, border: `1px solid ${T.border}` }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
+                <h4 style={{ margin: 0, fontSize: 13, color: T.white }}>{editandoCampo ? "Editar Campo" : "Crear Nuevo Campo"}</h4>
+                {editandoCampo && <Btn variant="fantasma" size="sm" onClick={() => { setEditandoCampo(null); setNuevoCampo({ nombre: "", tipo: "cadena", opciones: "", seccion: "avanzado", orden: 0 }); }} style={{ color: T.red }}>Cancelar Edición</Btn>}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 12 }}>
+                  <Campo label="Nombre del Campo"><Inp value={nuevoCampo.nombre} onChange={e => setNuevoCampo(p => ({ ...p, nombre: e.target.value }))} placeholder="Ej: Canal de Origen" /></Campo>
+                  <Campo label="Sección">
+                    <Sel value={nuevoCampo.seccion || "avanzado"} onChange={e => setNuevoCampo(p => ({ ...p, seccion: e.target.value }))}>
+                      <option value="detalles">Detalles</option>
+                      <option value="relaciones">Relaciones</option>
+                      <option value="avanzado">Avanzado</option>
+                    </Sel>
+                  </Campo>
+                </div>
+                <Campo label="Tipo de Dato">
+                  <Sel value={nuevoCampo.tipo} onChange={e => setNuevoCampo(p => ({ ...p, tipo: e.target.value }))}>
+                    <option value="cadena">Cadena (Texto)</option>
+                    <option value="lista">Lista (Selección)</option>
+                    <option value="fecha">Fecha</option>
+                    <option value="dinero">Dinero</option>
+                    <option value="numero">Número</option>
+                    <option value="si_no">Sí/No</option>
+                  </Sel>
+                </Campo>
+                <Btn onClick={crearCampo} disabled={!nuevoCampo.nombre.trim()} style={{ marginTop: 8 }}>{editandoCampo ? "Guardar Cambios" : "Crear campo global"}</Btn>
+              </div>
+            </div>
+          </div>
+        </Modal>
+      </div>
+    );
+  }
+
+  if (showNuevoPL) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
+          <Btn variant="secundario" onClick={() => setShowNuevoPL(false)}>
+            <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} /> Volver al Pipeline
+          </Btn>
+          <div>
+            <div style={{ fontSize: 11, color: T.whiteDim, fontWeight: 500 }}>Pipeline CRM / Configuración</div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>Crear Nuevo Pipeline</h2>
+          </div>
+        </div>
+
+        <Tarjeta style={{ maxWidth: 560, padding: 24, display: "flex", flexDirection: "column", gap: 18 }}>
+          <Campo label="Nombre del Pipeline">
+            <Inp value={nuevoPL.nombre} onChange={e => setNuevoPL(p => ({ ...p, nombre: e.target.value }))} placeholder="ej. Ventas Enterprise, Partnerships..." />
+          </Campo>
+          <div>
+            <span style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", display: "block", marginBottom: 8 }}>Color identificador</span>
+            <SelColor value={nuevoPL.color} onChange={c => setNuevoPL(p => ({ ...p, color: c }))} />
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", paddingTop: 12, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowNuevoPL(false)}>Cancelar</Btn>
+            <Btn onClick={crearPipeline} disabled={!nuevoPL.nombre.trim()}>Crear Pipeline</Btn>
+          </div>
+        </Tarjeta>
+      </div>
+    );
+  }
+
   return (
     <div>
       <EncabezadoSeccion title="Pipeline CRM" sub="Gestiona tus oportunidades en etapas visuales"
@@ -1046,24 +1242,24 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
           />
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "4px 12px", gap: 10, flex: 1, minWidth: 250 }}>
-          <Ico k="search" size={16} style={{ color: T.whiteDim }} />
+        <div style={{ display: "flex", alignItems: "center", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 34, gap: 8, flex: 1, minWidth: 220 }}>
+          <Ico k="search" size={14} style={{ color: T.whiteDim }} />
           <input
             type="text"
-            placeholder="Buscar por Título o contacto..."
+            placeholder="Buscar por título o contacto..."
             value={busqueda}
             onChange={e => setBusqueda(e.target.value)}
-            style={{ border: "none", background: "transparent", color: T.white, fontSize: 13, outline: "none", width: "100%", fontFamily: "inherit" }}
+            style={{ border: "none", background: "transparent", color: T.white, fontSize: 12.5, outline: "none", width: "100%", fontFamily: "inherit" }}
           />
-          <Btn variant="fantasma" size="xs" onClick={() => setShowFiltros(!showFiltros)} style={{ borderLeft: `1px solid ${T.borderHi}`, borderRadius: 0, paddingLeft: 12 }}>
-            <Ico k="filter" size={14} style={{ color: showFiltros ? T.teal : T.whiteDim }} />
-          </Btn>
+          <button type="button" onClick={() => setShowFiltros(!showFiltros)} style={{ background: "none", border: "none", borderLeft: `1px solid ${T.border}`, paddingLeft: 10, cursor: "pointer", display: "flex", alignItems: "center", color: showFiltros ? T.white : T.whiteDim }}>
+            <Ico k="filter" size={13} />
+          </button>
         </div>
 
-          <Btn variant="fantasma" size="sm" onClick={() => {
-              if(!checkPlanLimit(db, "pipelines")) return sileo.error(getPlanLimitError("pipelines"));
-              setShowNuevoPL(true);
-            }}><Ico k="plus" size={14} />Nuevo Pipeline</Btn>
+        <Btn variant="secundario" size="sm" onClick={() => {
+            if(!checkPlanLimit(db, "pipelines")) return sileo.error(getPlanLimitError("pipelines"));
+            setShowNuevoPL(true);
+          }} style={{ height: 34, padding: "0 12px" }}><Ico k="plus" size={13} /> Nuevo Pipeline</Btn>
       </div>
 
       {showFiltros && (
@@ -1096,30 +1292,32 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
         </div>
       )}
 
-      {/* KANBAN — ESTILO BITRIX24 DARK */}
+      {/* KANBAN CORPORATIVO MONOCROMÁTICO */}
       {tab === "kanban" && pipeline && (
-        <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 20, minHeight: "70vh", alignItems: "flex-start" }}>
+        <div style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 16, minHeight: "calc(100vh - 230px)", alignItems: "stretch" }}>
           {pipeline.etapas?.map((etapa, etapaIdx) => {
-            // La primera columna también captura leads con etapa_id inválida (huérfanos)
             const etapaIdsValidas = new Set((pipeline.etapas || []).map(e => e.id));
             const etDeals = plDeals.filter(d => {
               if (d.etapa_id === etapa.id) return true;
-              // Solo en la primera columna: incluir leads sin etapa válida
               if (etapaIdx === 0 && !etapaIdsValidas.has(d.etapa_id)) return true;
               return false;
             });
             const isOver = dragSobre === etapa.id;
             const totalEtapa = etDeals.reduce((s, d) => s + (d.valor || 0), 0);
-            const etapaColor = etapa.color || T.whiteDim;
-            const colBg = isOver ? (etapaColor.startsWith("#") ? etapaColor + "08" : "rgba(255,255,255,0.03)") : T.bg2;
+            const nombreLower = String(etapa.nombre || "").toLowerCase();
+            const dotColor = nombreLower.includes("ganad") ? T.green : nombreLower.includes("perdid") ? T.red : T.teal;
             return (
               <div key={etapa.id}
                 style={{ 
-                  minWidth: 220, maxWidth: 220, display: "flex", flexDirection: "column", flexShrink: 0, 
-                  borderRadius: 14, 
-                  background: colBg, 
-                  border: `1px solid ${isOver ? etapaColor : T.borderHi}`, 
-                  transition: "all .2s ease", 
+                  flex: "1 0 236px",
+                  minWidth: 236,
+                  maxWidth: 310,
+                  display: "flex",
+                  flexDirection: "column",
+                  borderRadius: 8, 
+                  background: isOver ? T.bg3 : T.bg2, 
+                  border: `1px solid ${isOver ? T.teal : T.border}`, 
+                  transition: "border-color .15s ease, background .15s ease", 
                   overflow: "hidden"
                 }}
                 onDragOver={e => { e.preventDefault(); setDragSobre(etapa.id); }}
@@ -1130,7 +1328,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
                     setDb(d => ({ ...d, deals: d.deals.map(deal => deal.id === dragDeal.id ? updated : deal) }));
                     await guardarEnSupa("deals", updated);
                     if (dragDeal.etapa_id !== etapa.id) {
-                      await ejecutarAutomaciones(dragDeal, etapa.id);
+                      await ejecutarAutomaciones(dragDeal, etapa.id, dragDeal.etapa_id);
                       await chequearComision(dragDeal.id, etapa.id, dragDeal.valor);
                     }
                   }
@@ -1138,31 +1336,34 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
                 }}
                 onDragLeave={() => setDragSobre(null)}>
 
-                {/* CABECERA SÓLIDA DE COLOR — compacta como Bitrix24 */}
-                <div style={{ background: etapaColor, padding: "7px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 10, fontWeight: 800, color: "#fff", textTransform: "uppercase", letterSpacing: ".08em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{etapa.nombre}</div>
-                    <div style={{ fontSize: 13, fontWeight: 900, color: "#fff", opacity: 0.95 }}>{money(totalEtapa)}</div>
+                {/* CABECERA SOBRIA CORPORATIVA */}
+                <div style={{ background: T.bg1, padding: "12px 14px", borderBottom: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                      <span style={{ width: 7, height: 7, borderRadius: "50%", background: dotColor, flexShrink: 0 }} />
+                      <div style={{ fontSize: 11.5, fontWeight: 600, color: T.white, textTransform: "uppercase", letterSpacing: ".05em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{etapa.nombre}</div>
+                    </div>
+                    <span style={{ background: T.bg2, color: T.whiteOff, border: `1px solid ${T.border}`, borderRadius: 5, padding: "1px 7px", fontSize: 10.5, fontWeight: 600, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{etDeals.length}</span>
                   </div>
-                  <span style={{ background: "rgba(0,0,0,0.25)", color: "#fff", borderRadius: 20, padding: "1px 8px", fontSize: 10, fontWeight: 800, flexShrink: 0 }}>{etDeals.length}</span>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: T.whiteDim, fontVariantNumeric: "tabular-nums" }}>{money(totalEtapa)}</div>
                 </div>
 
                 {/* BOTÓN AGREGAR */}
                 <button onClick={() => { setEditDeal(null); setPreEtapa(etapa.id); setShowDealForm(true); }}
-                  style={{ background: "transparent", border: "none", borderBottom: `1px solid ${T.borderHi}`, padding: "9px 14px", color: etapaColor, cursor: "pointer", fontSize: 12, fontWeight: 700, display: "flex", alignItems: "center", gap: 5, fontFamily: "inherit", textAlign: "left", width: "100%", transition: "background .15s" }}
-                  onMouseEnter={e => e.currentTarget.style.background = etapaColor.startsWith("#") ? etapaColor + "12" : etapaColor}
-                  onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-                  <span style={{ fontSize: 18, lineHeight: 1, fontWeight: 900 }}>+</span> Agregar
+                  style={{ background: "transparent", border: "none", borderBottom: `1px solid ${T.border}`, padding: "8px 14px", color: T.whiteDim, cursor: "pointer", fontSize: 12, fontWeight: 500, display: "flex", alignItems: "center", gap: 6, fontFamily: "inherit", textAlign: "left", width: "100%", transition: "background .15s, color .15s" }}
+                  onMouseEnter={e => { e.currentTarget.style.background = T.bg1; e.currentTarget.style.color = T.white; }}
+                  onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteDim; }}>
+                  <Ico k="plus" size={13} /> Agregar oportunidad
                 </button>
 
                 {/* LISTA DE TARJETAS */}
-                <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "10px 8px", flex: 1 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "10px", flex: 1 }}>
                   {etDeals.map(deal => {
                     const contacto = db.contactos?.find(c => c.id === deal.contacto_id);
                     const fechaCreacion = deal.creado ? new Date(deal.creado).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "2-digit" }) : null;
                     const dealIdCorto = (deal.id || "").toString().slice(-5);
                     const avatarLetras = (deal.responsable || "?").trim().split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
-                    const colAvatar = etapaColor;
+                    const colAvatar = dotColor;
 
                     const isSelected = selectedIds.includes(deal.id);
                     const dStat = getDealStatus(deal);
@@ -1173,51 +1374,39 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
                            setDragDeal(deal);
                            const target = e.currentTarget;
                            setTimeout(() => {
-                             if (target) {
-                               target.style.opacity = '0.3';
-                               target.style.background = 'rgba(0,0,0,0.2)';
-                             }
+                             if (target) target.style.opacity = '0.45';
                            }, 0);
                         }}
                         onDragEnd={(e) => { 
                            setDragDeal(null); setDragSobre(null); 
                            const target = e.currentTarget;
-                           if (target) {
-                             target.style.opacity = '1';
-                             target.style.background = T.bg2;
-                           }
+                           if (target) target.style.opacity = '1';
                         }}
                         style={{
-                          background: T.bg2,
-                          backdropFilter: "blur(12px)",
-                          border: `1px solid ${isSelected ? T.teal : T.white + "08"}`,
-                          borderRadius: 20,
-                          padding: "16px 20px",
+                          background: T.bg1,
+                          border: `1px solid ${isSelected ? T.teal : T.border}`,
+                          borderRadius: 8,
+                          padding: "12px 14px",
                           cursor: "grab",
                           userSelect: "none",
-                          transition: "all .2s ease",
+                          transition: "border-color .15s ease, box-shadow .15s ease",
                           position: "relative",
-                          boxShadow: isSelected ? `0 10px 30px ${T.teal}20` : "0 4px 20px rgba(0,0,0,0.1)",
-                          filter: dStat.cold ? "grayscale(0.6) opacity(0.7)" : "none",
-                          marginBottom: 16
+                          boxShadow: isSelected ? "0 0 0 1px #111111" : "var(--shadow-sm)",
+                          filter: dStat.cold ? "grayscale(0.5) opacity(0.75)" : "none"
                         }}
                         onClick={(e) => {
                           if (e.target.type === "checkbox") return;
                           setEditDeal(deal); setShowDealForm(true);
                         }}
                         onMouseEnter={e => {
-                          e.currentTarget.style.background = "rgba(255,255,255,0.04)";
-                          e.currentTarget.style.borderColor = isSelected ? T.teal : T.white + "15";
-                          e.currentTarget.style.transform = "translateY(-4px)";
-                          e.currentTarget.style.boxShadow = "0 20px 40px rgba(0,0,0,0.3)";
+                          e.currentTarget.style.borderColor = T.teal;
+                          e.currentTarget.style.boxShadow = "var(--shadow-md)";
                           const actions = e.currentTarget.querySelector(".card-actions");
                           if (actions) actions.style.opacity = "1";
                         }}
                         onMouseLeave={e => {
-                          e.currentTarget.style.background = "rgba(255,255,255,0.02)";
-                          e.currentTarget.style.borderColor = isSelected ? T.teal : T.white + "08";
-                          e.currentTarget.style.transform = "translateY(0)";
-                          e.currentTarget.style.boxShadow = isSelected ? `0 10px 30px ${T.teal}20` : "0 4px 20px rgba(0,0,0,0.1)";
+                          e.currentTarget.style.borderColor = isSelected ? T.teal : T.border;
+                          e.currentTarget.style.boxShadow = isSelected ? "0 0 0 1px #111111" : "var(--shadow-sm)";
                           const actions = e.currentTarget.querySelector(".card-actions");
                           if (actions) actions.style.opacity = "0";
                         }}>
@@ -1227,19 +1416,19 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
                             e.stopPropagation();
                             setSelectedIds(prev => e.target.checked ? [...prev, deal.id] : prev.filter(id => id !== deal.id));
                           }}
-                          style={{ position: "absolute", top: 16, right: 16, cursor: "pointer", zIndex: 10, opacity: isSelected ? 1 : 0.3 }}
+                          style={{ position: "absolute", top: 12, right: 12, cursor: "pointer", zIndex: 10, opacity: isSelected ? 1 : 0.35 }}
                         />
 
-                        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 12 }}>
-                          <div style={{ flex: 1 }}>
-                             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                               <div style={{ width: 6, height: 6, borderRadius: "50%", background: dStat.color, boxShadow: `0 0 10px ${dStat.color}` }} />
-                               <span style={{ fontSize: 10, fontWeight: 900, color: T.whiteFade, letterSpacing: ".1em", textTransform: "uppercase" }}>{dStat.label}</span>
+                        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, marginBottom: 8, paddingRight: 18 }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
+                               <div style={{ width: 6, height: 6, borderRadius: "50%", background: dStat.color, flexShrink: 0 }} />
+                               <span style={{ fontSize: 10, fontWeight: 700, color: T.whiteFade, letterSpacing: ".05em", textTransform: "uppercase" }}>{dStat.label}</span>
                              </div>
-                             <div style={{ fontSize: 14, fontWeight: 700, color: T.white, lineHeight: 1.4 }}>{deal.titulo}</div>
+                             <div style={{ fontSize: 13, fontWeight: 600, color: T.white, lineHeight: 1.35 }}>{deal.titulo}</div>
                           </div>
                           
-                          <div className="card-actions" style={{ display: "flex", gap: 6, opacity: 0, transition: "opacity .3s" }}>
+                          <div className="card-actions" style={{ display: "flex", gap: 4, opacity: 0, transition: "opacity .18s", flexShrink: 0 }}>
                              <button onClick={async e => {
                                e.stopPropagation();
                                const ets = pipeline?.etapas || [];
@@ -1247,31 +1436,34 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
                                const act = { ...deal, etapa_id: etGanada?.id, prob: 100 };
                                setDb(d => ({ ...d, deals: d.deals?.map(dl => dl.id === deal.id ? act : dl) }));
                                await guardarEnSupa("deals", act);
+                               if (etGanada?.id && deal.etapa_id !== etGanada.id) {
+                                 await ejecutarAutomaciones(deal, etGanada.id, deal.etapa_id);
+                               }
                                setShowConfetti(true);
                                setTimeout(() => setShowConfetti(false), 4000);
-                             }} style={{ background: "rgba(16,185,129,0.1)", border: `1px solid ${T.green}40`, borderRadius: 8, padding: "4px 8px", cursor: "pointer", color: T.green, fontSize: 11 }}>Win</button>
-                             <button onClick={e => { e.stopPropagation(); setEditDeal(deal); setShowDealForm(true); }} style={{ background: "rgba(255,255,255,0.05)", border: `1px solid ${T.white}10`, borderRadius: 8, padding: "4px 8px", cursor: "pointer", color: T.whiteDim, fontSize: 11 }}>Edit</button>
+                             }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "2px 7px", cursor: "pointer", color: T.green, fontSize: 11, fontWeight: 600 }}>Ganar</button>
+                             <button onClick={e => { e.stopPropagation(); setEditDeal(deal); setShowDealForm(true); }} style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "2px 7px", cursor: "pointer", color: T.white, fontSize: 11, fontWeight: 600 }}>Editar</button>
                           </div>
                         </div>
 
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 14 }}>
-                           <div style={{ fontSize: 18, fontWeight: 900, color: T.teal }}>{money(deal.valor)}</div>
-                           <div style={{ fontSize: 10, color: T.whiteFade, fontWeight: 600 }}>{fdate(deal.creado)}</div>
+                        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginTop: 10 }}>
+                           <div style={{ fontSize: 15, fontWeight: 700, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(deal.valor)}</div>
+                           <div style={{ fontSize: 11, color: T.whiteFade, fontWeight: 500 }}>{fdate(deal.creado)}</div>
                         </div>
 
                         {/* INFO DENSITY: ALWAYS VISIBLE */}
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 12, paddingTop: 12, borderTop: `1px solid ${T.white}08` }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 10, paddingTop: 9, borderTop: `1px solid ${T.border}` }}>
                            {contacto && (
-                             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                               <Ico k="user" size={10} style={{ color: T.teal, opacity: 0.7 }} />
-                               <span style={{ fontSize: 11, color: T.whiteOff, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{contacto.nombre}</span>
+                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                               <Ico k="user" size={11} style={{ color: T.whiteFade }} />
+                               <span style={{ fontSize: 11.5, color: T.whiteOff, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{contacto.nombre}</span>
                              </div>
                            )}
-                           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                              <div style={{ width: 18, height: 18, borderRadius: "50%", background: T.bg3, border: `1px solid ${T.white}10`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 900, color: T.teal }}>
+                           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <div style={{ width: 18, height: 18, borderRadius: "50%", background: T.bg2, border: `1px solid ${T.borderHi}`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9.5, fontWeight: 700, color: T.white }}>
                                 {deal.responsable?.[0] || "?"}
                               </div>
-                              <span style={{ fontSize: 11, color: T.whiteDim }}>{deal.responsable}</span>
+                              <span style={{ fontSize: 11.5, color: T.whiteDim }}>{deal.responsable}</span>
                            </div>
                         </div>
                       </div>
@@ -1447,35 +1639,6 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
         </div>
       )}
 
-      <Modal open={showNuevoPL} onClose={() => setShowNuevoPL(false)} title="Nuevo Pipeline" width={460}>
-        <Campo label="Nombre del Pipeline"><Inp value={nuevoPL.nombre} onChange={e => setNuevoPL(p => ({ ...p, nombre: e.target.value }))} placeholder="ej. Partnerships" /></Campo>
-        <div style={{ marginTop: 16 }}><span style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", display: "block", marginBottom: 8 }}>Color</span><SelColor value={nuevoPL.color} onChange={c => setNuevoPL(p => ({ ...p, color: c }))} /></div>
-        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 24 }}>
-          <Btn variant="secundario" onClick={() => setShowNuevoPL(false)}>Cancelar</Btn>
-          <Btn onClick={crearPipeline} disabled={!nuevoPL.nombre.trim()}>Crear Pipeline</Btn>
-        </div>
-      </Modal>
-
-      <SidePanel open={showDealForm} onClose={() => { setShowDealForm(false); setEditDeal(null); }} title={editDeal ? "Editar Deal" : "Nuevo Deal"} width="80%">
-        <FormDeal
-          db={db}
-          setDb={setDb}
-          f={f}
-          setF={setF}
-          editDeal={editDeal}
-          onGuardar={guardarDeal}
-          onCancelar={() => { setShowDealForm(false); setEditDeal(null); }}
-          guardarEnSupa={guardarEnSupa}
-          ejecutarAutomaciones={ejecutarAutomaciones}
-          setModulo={setModulo}
-          setShowConfigCampos={setShowConfigCampos}
-          focusEmailId={focusEmailId}
-          setFocusEmailId={setFocusEmailId}
-          focusDealId={focusDealId}
-          setFocusDealId={setFocusDealId}
-          setFocusContactoId={setFocusContactoId}
-        />
-      </SidePanel>
       {/* CONFIGURACIÓN DE CAMPOS PERSONALIZADOS */}
       <Modal open={showConfigCampos} onClose={() => setShowConfigCampos(false)} title="Configurar Campos Globales" width={500}>
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>

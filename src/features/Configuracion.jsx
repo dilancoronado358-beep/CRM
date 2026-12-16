@@ -18,14 +18,14 @@ const StyledQRCode = ({ raw_qr }) => {
     if (ref.current && raw_qr && window.QRCodeStyling) {
       ref.current.innerHTML = "";
       const qrCode = new window.QRCodeStyling({
-          width: 280,
-          height: 280,
-          data: raw_qr,
-          image: "https://res.cloudinary.com/dtmqftcsr/image/upload/v1786329945/ChatGPT_Image_9_ago_2026_08_49_19_p.m._1_pjqhul.png",
-          dotsOptions: { color: "#000000", type: "rounded" },
-          cornersSquareOptions: { color: "#00c8b6", type: "extra-rounded" },
-          cornersDotOptions: { color: "#00c8b6", type: "dot" },
-          imageOptions: { crossOrigin: "anonymous", margin: 10, imageSize: 0.4 }
+        width: 280,
+        height: 280,
+        data: raw_qr,
+        image: "/brand/symbol.png",
+        dotsOptions: { color: "#000000", type: "rounded" },
+        cornersSquareOptions: { color: "#00c8b6", type: "extra-rounded" },
+        cornersDotOptions: { color: "#00c8b6", type: "dot" },
+        imageOptions: { crossOrigin: "anonymous", margin: 10, imageSize: 0.4 }
       });
       qrCode.append(ref.current);
     }
@@ -34,7 +34,7 @@ const StyledQRCode = ({ raw_qr }) => {
   return <div ref={ref} />;
 };
 
-export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estadoSupa, esAdminGlobal }) => {
+export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estadoSupa, esAdminGlobal, recargar }) => {
   const API_URL = getApiUrl(db);
 
   const [tab, setTab] = useState(localStorage.getItem("config_active_tab") || "perfil");
@@ -55,7 +55,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     const reader = new FileReader();
     reader.onload = (ev) => {
       const b64 = ev.target.result;
-      
+
       const payload = {
         id: db.usuario.id,
         name: db.usuario.name,
@@ -92,7 +92,8 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   const orgInicial = db.organizacion?.find(o => o.id === orgIdInicial);
 
   const [fEmpresa, setFEmpresa] = useState(orgInicial?.nombre || db.empresaConfigs?.nombre || "Mi Empresa CRM");
-  const [fWaUrl, setFWaUrl] = useState(orgInicial?.wa_server_url || db.api_settings?.[0]?.wa_server_url || "");
+  const initialRawUrl = orgInicial?.config?.wa_server_url || orgInicial?.wa_server_url || db.api_settings?.[0]?.wa_server_url || "";
+  const [fWaUrl, setFWaUrl] = useState(initialRawUrl && !initialRawUrl.includes("ngrok") ? initialRawUrl : getApiUrl(db));
 
   useEffect(() => {
     const orgId = db.usuario?.org_id || '00000000-0000-0000-0000-000000000001';
@@ -101,7 +102,8 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     if (orgData?.nombre) setFEmpresa(orgData.nombre);
     else if (empresaCfg?.nombre && empresaCfg.nombre !== "Mi Empresa CRM") setFEmpresa(empresaCfg.nombre);
     const url = orgData?.config?.wa_server_url || orgData?.wa_server_url || db.api_settings?.[0]?.wa_server_url || "";
-    if (url) setFWaUrl(url);
+    if (url && !url.includes("ngrok")) setFWaUrl(url);
+    else setFWaUrl(getApiUrl(db));
   }, [db.organizacion, db.empresaConfigs, db.api_settings, db.usuario?.org_id]);
 
   const [showUserModal, setShowUserModal] = useState(false);
@@ -144,28 +146,35 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   const [showQRModal, setShowQRModal] = useState(false);
   const [currentAccountQR, setCurrentAccountQR] = useState(null);
 
-  const [fWAAccount, setFWAAccount] = useState({ 
-    nombre: "", 
-    acceso: "todos", 
-    provider: "wwebjs", 
-    meta_token: "", 
-    meta_phone_id: "", 
-    meta_verify_token: "" 
+  const [fWAAccount, setFWAAccount] = useState({
+    nombre: "",
+    acceso: "todos",
+    provider: "wwebjs",
+    meta_token: "",
+    meta_phone_id: "",
+    meta_verify_token: ""
   });
   const [metaStep, setMetaStep] = useState(1);
 
   useEffect(() => {
-    const finalUrl = fWaUrl || getApiUrl(db);
+    const finalUrl = (fWaUrl && !fWaUrl.includes("ngrok")) ? fWaUrl : getApiUrl(db);
     socketRef.current = io(finalUrl, {
-      transports: ['websocket'],
+      transports: ['websocket', 'polling'],
       autoConnect: true
     });
     const socket = socketRef.current;
 
-    // Unirse a la sala de la organización para recibir eventos de todos los canales
-    if (db.usuario?.org_id) {
+    const registerChannels = () => {
+      if (db.usuario?.org_id) {
         socket.emit('join_org', db.usuario.org_id);
-    }
+      }
+      db.whatsapp_accounts?.forEach(acc => {
+        socket.emit('get_whatsapp_status', { accountId: acc.id });
+      });
+    };
+
+    socket.on('connect', registerChannels);
+    registerChannels();
 
     socket.on('whatsapp_qr', ({ accountId, qr, raw_qr }) => {
       setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, raw_qr, ready: false } }));
@@ -175,8 +184,8 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", raw_qr: "", ready: true } }));
       sileo.success("✅ WhatsApp vinculado: " + (numero || accountId));
       setDb(prev => ({
-          ...prev,
-          whatsapp_accounts: (prev.whatsapp_accounts || []).map(a => a.id === accountId ? { ...a, estado: 'conectado', numero: numero || a.numero } : a)
+        ...prev,
+        whatsapp_accounts: (prev.whatsapp_accounts || []).map(a => a.id === accountId ? { ...a, estado: 'conectado', numero: numero || a.numero } : a)
       }));
     });
 
@@ -184,10 +193,8 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], ready: false, qr: "" } }));
     });
 
-    // Pedir estado de todas las cuentas conocidas
-    db.whatsapp_accounts?.forEach(acc => {
-        socket.emit('get_whatsapp_status', { accountId: acc.id });
-    });
+    // Pedir estado de todas las cuentas conocidas al montar
+    if (socket.connected) registerChannels();
 
     return () => {
       if (socketRef.current) {
@@ -207,12 +214,12 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
 
   const vincularWA = (accountId) => {
     if (socketRef.current) {
-        const acc = (db.whatsapp_accounts || []).find(a => a.id === accountId);
-        setCurrentAccountQR(acc);
-        setShowQRModal(true);
-        socketRef.current.emit('init_whatsapp_account', { accountId, orgId: db.usuario?.org_id });
-        socketRef.current.emit('get_whatsapp_status', { accountId });
-        sileo.info("⏳ Inicializando canal... El QR aparecerá en breve.");
+      const acc = (db.whatsapp_accounts || []).find(a => a.id === accountId);
+      setCurrentAccountQR(acc);
+      setShowQRModal(true);
+      socketRef.current.emit('init_whatsapp_account', { accountId, orgId: db.usuario?.org_id });
+      socketRef.current.emit('get_whatsapp_status', { accountId });
+      sileo.info("⏳ Inicializando canal... El QR aparecerá en breve.");
     }
   };
 
@@ -225,7 +232,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
 
   const agregarCuentaWA = async () => {
     if (!fWAAccount.nombre) return sileo.error("Nombre del canal requerido");
-    
+
     // Evitar duplicados: verificar si ya existe un canal con el mismo nombre
     const nombreLower = fWAAccount.nombre.trim().toLowerCase();
     const yaExiste = (db.whatsapp_accounts || []).some(
@@ -234,35 +241,35 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     if (yaExiste) return sileo.error(`Ya existe un canal llamado "${fWAAccount.nombre}". Usa un nombre diferente.`);
 
     const nueva = {
-        id: uuid(),
-        org_id: db.usuario?.org_id,
-        user_id: db.usuario?.id,
-        nombre: fWAAccount.nombre.trim(),
-        acceso: fWAAccount.acceso,
-        provider: fWAAccount.provider,
-        meta_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_token : null,
-        meta_phone_id: fWAAccount.provider === 'meta' ? fWAAccount.meta_phone_id : null,
-        meta_verify_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_verify_token : null,
-        activo: true,
-        estado: fWAAccount.provider === 'meta' ? 'conectado' : 'desconectado'
+      id: uuid(),
+      org_id: db.usuario?.org_id,
+      user_id: db.usuario?.id,
+      nombre: fWAAccount.nombre.trim(),
+      acceso: fWAAccount.acceso,
+      provider: fWAAccount.provider,
+      meta_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_token : null,
+      meta_phone_id: fWAAccount.provider === 'meta' ? fWAAccount.meta_phone_id : null,
+      meta_verify_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_verify_token : null,
+      activo: true,
+      estado: fWAAccount.provider === 'meta' ? 'conectado' : 'desconectado'
     };
-    
+
     const { data: confirmado, error } = await guardarEnSupa("whatsapp_accounts", nueva);
-    
+
     if (!error) {
-        setShowWAModal(false);
-        if (fWAAccount.provider === 'meta') {
-            sileo.success("✅ Canal Meta Creado. ¡Ya está conectado!");
-        } else {
-            sileo.success("✅ Canal creado. Ahora puedes vincularlo.");
-        }
-        setFWAAccount({ nombre: "", acceso: "todos", provider: "wwebjs", meta_token: "", meta_phone_id: "", meta_verify_token: "" });
-        setMetaStep(1);
+      setShowWAModal(false);
+      if (fWAAccount.provider === 'meta') {
+        sileo.success("✅ Canal Meta Creado. ¡Ya está conectado!");
+      } else {
+        sileo.success("✅ Canal creado. Ahora puedes vincularlo.");
+      }
+      setFWAAccount({ nombre: "", acceso: "todos", provider: "wwebjs", meta_token: "", meta_phone_id: "", meta_verify_token: "" });
+      setMetaStep(1);
     } else {
-        console.error("Error guardando cuenta WA:", error);
-        fetch('http://localhost:3001/log-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error, payload: nueva }) }).catch(() => {});
-        alert(`Error Supabase: ${error?.message || JSON.stringify(error)}`);
-        sileo.error(`❌ Error: ${error?.message || "No se pudo guardar el canal"}`);
+      console.error("Error guardando cuenta WA:", error);
+      fetch('http://localhost:3001/log-error', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ error, payload: nueva }) }).catch(() => { });
+      alert(`Error Supabase: ${error?.message || JSON.stringify(error)}`);
+      sileo.error(`❌ Error: ${error?.message || "No se pudo guardar el canal"}`);
     }
   };
 
@@ -286,45 +293,53 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   useEffect(() => {
     const handleMessage = (e) => {
       if (e.data === "oauth_success") {
-        sileo.success("✅ Cuenta vinculada correctamente.");
-        sb.from("email_accounts").select("*").eq("user_id", db.usuario?.id)
-          .then(({ data }) => {
-            if (data) setDb(prev => ({ ...prev, email_accounts: data }));
-          });
+        sileo.success("Cuenta de correo vinculada correctamente.");
+        if (recargar) {
+          recargar();
+        } else {
+          sb.from("email_accounts").select("*").eq("user_id", db.usuario?.id)
+            .then(({ data }) => {
+              if (data) setDb(prev => ({ ...prev, email_accounts: data }));
+            });
+        }
       }
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [db.usuario?.id]);
+  }, [db.usuario?.id, recargar]);
 
-  const handleConnectEmail = async (provider) => {
+  const handleConnectEmail = (provider) => {
     try {
-      const API_URL = getApiUrl(db);
+      const apiBase = getApiUrl(db);
       const userId = db.usuario?.id;
       const orgId = db.usuario?.org_id;
-      if (!userId) return sileo.error("Error: No se detectó sesión de usuario.");
-      
-      const url = `${API_URL}/api/auth/${provider}?userId=${userId}&orgId=${orgId || ""}`;
-      alert(`Intentando abrir:\n\n${url}`); // DEBUG ALERT
-      
+      if (!userId) return sileo.error("No se detectó sesión de usuario.");
+
+      const url = `${apiBase}/api/auth/${provider}?userId=${encodeURIComponent(userId)}&orgId=${encodeURIComponent(orgId || "")}`;
       const win = window.open(url, "Conectar Email", "width=600,height=700");
       if (!win) {
-        alert("⚠️ Tu navegador bloqueó la ventana emergente (Pop-up). Por favor, permite las ventanas emergentes para este sitio.");
+        sileo.error("Ventana bloqueada", { description: "Permite las ventanas emergentes (pop-ups) en tu navegador para iniciar sesión con tu cuenta de correo." });
       }
     } catch (e) {
-      alert("Error crítico al generar URL: " + e.message);
+      sileo.error("Error al abrir vinculación: " + e.message);
     }
   };
 
   const syncEmails = async (accountId) => {
     setProbandoEmail(true);
     try {
-      const acc = db.email_accounts?.find(a => a.id === accountId);
-      if (!acc) return;
-      await guardarEnSupa("email_accounts", { ...acc, last_sync: new Date().toISOString() });
-      sileo.success("✅ Señal de sincronización enviada. Los correos deberían aparecer en 1 minuto.");
+      const apiBase = getApiUrl(db);
+      const resp = await fetch(`${apiBase}/api/email/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.error) throw new Error(data.error || `Error HTTP ${resp.status}`);
+      if (recargar) await recargar();
+      sileo.success("Correos sincronizados correctamente.");
     } catch (e) {
-      sileo.error("Error al solicitar sync: " + e.message);
+      sileo.error("Error al sincronizar correo", { description: e.message });
     } finally {
       setProbandoEmail(false);
     }
@@ -337,15 +352,15 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       // Eliminar también los emails asociados a esta cuenta en Supabase para no dejar huérfanos
       await sb.from("emails").delete().eq("account_id", selectedEmailAcc.id);
 
-      setDb(d => ({ 
-        ...d, 
+      setDb(d => ({
+        ...d,
         email_accounts: (d.email_accounts || []).filter(a => a.id !== selectedEmailAcc.id),
         emails: (d.emails || []).filter(e => e.account_id !== selectedEmailAcc.id)
       }));
       sileo.success("Cuenta de correo y sus correos desenlazados correctamente.");
       setShowDelEmailModal(false);
       setSelectedEmailAcc(null);
-    } catch(e) {
+    } catch (e) {
       sileo.error("Error al eliminar la cuenta: " + e.message);
     }
   };
@@ -393,7 +408,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       alert("❌ Error: No se detectó un ID de usuario válido en tu sesión. Por favor, cierra sesión y vuelve a entrar para sincronizar tu cuenta con la base de datos.");
       return;
     }
-    
+
     try {
       const newAvatar = (fPerfil.name || "U").split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
       const payload = {
@@ -410,12 +425,12 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       };
 
       const { error } = await guardarEnSupa("usuariosApp", payload);
-      
+
       if (!error) {
-         setDb(d => ({ ...d, usuario: { ...d.usuario, ...payload } }));
-         alert("✅ ¡Éxito! Tu perfil ha sido actualizado. Los cambios ya están en la base de datos.");
+        setDb(d => ({ ...d, usuario: { ...d.usuario, ...payload } }));
+        alert("✅ ¡Éxito! Tu perfil ha sido actualizado. Los cambios ya están en la base de datos.");
       } else {
-         alert("❌ Error de Base de Datos al guardar: " + error.message);
+        alert("❌ Error de Base de Datos al guardar: " + error.message);
       }
     } catch (e) {
       alert("⚠️ Error crítico en JavaScript: " + e.message);
@@ -454,18 +469,18 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   const cambiarTema = (themeId) => {
     applyTheme(themeId);
     localStorage.setItem("crm_theme", themeId);
-    
+
     const payload = {
-        id: db.usuario.id,
-        name: db.usuario.name,
-        email: db.usuario.email,
-        avatar: db.usuario.avatar,
-        role: db.usuario.role,
-        activo: db.usuario.activo,
-        org_id: db.usuario.org_id,
-        whatsappaccess: db.usuario.whatsappaccess,
-        tema: themeId,
-        profilePic: db.usuario.profilePic
+      id: db.usuario.id,
+      name: db.usuario.name,
+      email: db.usuario.email,
+      avatar: db.usuario.avatar,
+      role: db.usuario.role,
+      activo: db.usuario.activo,
+      org_id: db.usuario.org_id,
+      whatsappaccess: db.usuario.whatsappaccess,
+      tema: themeId,
+      profilePic: db.usuario.profilePic
     };
 
     guardarEnSupa("usuariosApp", payload);
@@ -479,37 +494,37 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
 
   const guardarEmpresa = async () => {
     try {
-        const orgId = db.usuario?.org_id || '00000000-0000-0000-0000-000000000001';
-        const orgActual = db.organizacion?.find(o => o.id === orgId) || { id: orgId, config: {} };
-        
-        const payloadOrg = { 
-            ...orgActual, 
-            id: orgId,
-            nombre: fEmpresa || "Organización Principal", 
-            config: { ...(orgActual.config || {}), wa_server_url: fWaUrl }
-        };
-        
-        const { error } = await guardarEnSupa("organizacion", payloadOrg);
-        
-        if (!error) {
-            setDb(d => {
-                const orgs = d.organizacion || [];
-                const existe = orgs.some(o => o.id === orgId);
-                const nuevasOrgs = existe ? orgs.map(o => o.id === orgId ? payloadOrg : o) : [...orgs, payloadOrg];
-                return {
-                    ...d,
-                    organizacion: nuevasOrgs,
-                    empresaConfigs: { ...d.empresaConfigs, nombre: fEmpresa }
-                };
-            });
-            alert("✅ ¡Estructura sincronizada correctamente!");
-            sileo.success({ title: "¡Estructura sincronizada!", description: "Cambios aplicados correctamente." });
-        } else {
-            alert("❌ Error guardando organización: " + error.message);
-            sileo.error("❌ Error guardando organización: " + error.message);
-        }
+      const orgId = db.usuario?.org_id || '00000000-0000-0000-0000-000000000001';
+      const orgActual = db.organizacion?.find(o => o.id === orgId) || { id: orgId, config: {} };
+
+      const payloadOrg = {
+        ...orgActual,
+        id: orgId,
+        nombre: fEmpresa || "Organización Principal",
+        config: { ...(orgActual.config || {}), wa_server_url: fWaUrl }
+      };
+
+      const { error } = await guardarEnSupa("organizacion", payloadOrg);
+
+      if (!error) {
+        setDb(d => {
+          const orgs = d.organizacion || [];
+          const existe = orgs.some(o => o.id === orgId);
+          const nuevasOrgs = existe ? orgs.map(o => o.id === orgId ? payloadOrg : o) : [...orgs, payloadOrg];
+          return {
+            ...d,
+            organizacion: nuevasOrgs,
+            empresaConfigs: { ...d.empresaConfigs, nombre: fEmpresa }
+          };
+        });
+        alert("✅ ¡Estructura sincronizada correctamente!");
+        sileo.success({ title: "¡Estructura sincronizada!", description: "Cambios aplicados correctamente." });
+      } else {
+        alert("❌ Error guardando organización: " + error.message);
+        sileo.error("❌ Error guardando organización: " + error.message);
+      }
     } catch (e) {
-        alert("⚠️ Error crítico en JS al sincronizar tenant: " + e.message);
+      alert("⚠️ Error crítico en JS al sincronizar tenant: " + e.message);
     }
   };
 
@@ -541,7 +556,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
         const API_URL = getApiUrl(db);
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 10000);
-        
+
         const res = await fetch(`${API_URL}/api/admin/create-user`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -555,7 +570,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
           signal: controller.signal
         });
         clearTimeout(timeoutId);
-        
+
         const result = await res.json();
         if (!res.ok) throw new Error(result.error || "Error del servidor");
         newUser = result.user;
@@ -736,7 +751,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       const { error } = await eliminarDeSupa("organizacion", id);
       if (error) {
         if (error.message.includes("foreign key constraint")) {
-           throw new Error("No puedes borrar esta empresa porque aún tiene usuarios, contactos o datos vinculados. Debes vaciarla primero.");
+          throw new Error("No puedes borrar esta empresa porque aún tiene usuarios, contactos o datos vinculados. Debes vaciarla primero.");
         }
         throw error;
       }
@@ -864,8 +879,8 @@ END $$;`;
                   <div key={th.id} onClick={() => cambiarTema(th.id)}
                     style={{ border: `2px solid ${isSel ? T.teal : T.borderHi}`, borderRadius: 14, overflow: "hidden", cursor: "pointer", transition: "all .2s", transform: isSel ? "scale(1.03)" : "scale(1)", background: T.bg2 }}>
                     <div style={{ height: 60, background: th.bg0, display: "flex", padding: 10, gap: 4 }}>
-                       <div style={{ width: 20, background: th.bg1, borderRadius: 4 }} />
-                       <div style={{ flex: 1, background: th.bg2, borderRadius: 4 }} />
+                      <div style={{ width: 20, background: th.bg1, borderRadius: 4 }} />
+                      <div style={{ flex: 1, background: th.bg2, borderRadius: 4 }} />
                     </div>
                     <div style={{ padding: "10px 14px", background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                       <div style={{ fontSize: 13, fontWeight: 700, color: T.white }}>{th.icon} {th.label}</div>
@@ -976,78 +991,78 @@ END $$;`;
               <div style={{ fontSize: 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}>
                 <Ico k="phone" size={24} style={{ color: "#25D366" }} /> Canales de WhatsApp Multi-User
               </div>
-              <Btn onClick={() => { 
-                  if(!checkPlanLimit(db, "whatsapp")) return sileo.error(getPlanLimitError("canales de WhatsApp"));
-                  setFWAAccount({ nombre: "", acceso: "todos" }); setShowWAModal(true); 
-                }} style={{ background: "#25D366", color: "#000" }}>
+              <Btn onClick={() => {
+                if (!checkPlanLimit(db, "whatsapp")) return sileo.error(getPlanLimitError("canales de WhatsApp"));
+                setFWAAccount({ nombre: "", acceso: "todos" }); setShowWAModal(true);
+              }} style={{ background: "#25D366", color: "#000" }}>
                 <Ico k="plus" size={16} /> Agregar Canal
               </Btn>
             </div>
 
             <p style={{ color: T.whiteDim, fontSize: 13, marginBottom: 24 }}>
-                Vincula diferentes números de WhatsApp para tu equipo. Puedes definir si cada canal es de acceso general o personal.
+              Vincula diferentes números de WhatsApp para tu equipo. Puedes definir si cada canal es de acceso general o personal.
             </p>
 
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
-               <thead>
-                  <tr style={{ borderBottom: `1px solid ${T.border}` }}>
-                    <th style={{ textAlign: "left", padding: 12, color: T.whiteDim, fontSize: 12 }}>Nombre del Canal</th>
-                    <th style={{ textAlign: "left", padding: 12, color: T.whiteDim, fontSize: 12 }}>Visibilidad</th>
-                    <th style={{ textAlign: "left", padding: 12, color: T.whiteDim, fontSize: 12 }}>Estado</th>
-                    <th style={{ textAlign: "right", padding: 12, color: T.whiteDim, fontSize: 12 }}>Acciones</th>
-                  </tr>
-               </thead>
-               <tbody>
-                  {db.whatsapp_accounts?.map(acc => {
-                    const status = waInstancesStatus[acc.id] || {};
-                    return (
-                      <tr key={acc.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
-                        <Celda>
-                            <div style={{ fontWeight: 700, color: T.white }}>{acc.nombre}</div>
-                            <div style={{ fontSize: 11, color: T.whiteDim }}>{acc.numero || "Número no vinculado"}</div>
-                        </Celda>
-                        <Celda>
-                            <Chip 
-                              label={acc.acceso === 'todos' ? 'Público (Todos)' : 'Personal (Privado)'} 
-                              color={acc.acceso === 'todos' ? T.teal : T.amber} 
-                              bg={acc.acceso === 'todos' ? T.tealSoft : T.amberS} 
-                            />
-                        </Celda>
-                        <Celda>
-                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                <div style={{ width: 8, height: 8, borderRadius: "50%", background: status.ready || acc.estado === 'conectado' ? T.green : T.red, boxShadow: status.ready || acc.estado === 'conectado' ? `0 0 10px ${T.green}` : "none" }} />
-                                <span style={{ fontSize: 12, color: T.white }}>{status.ready || acc.estado === 'conectado' ? 'Conectado' : 'Desconectado'}</span>
+              <thead>
+                <tr style={{ borderBottom: `1px solid ${T.border}` }}>
+                  <th style={{ textAlign: "left", padding: 12, color: T.whiteDim, fontSize: 12 }}>Nombre del Canal</th>
+                  <th style={{ textAlign: "left", padding: 12, color: T.whiteDim, fontSize: 12 }}>Visibilidad</th>
+                  <th style={{ textAlign: "left", padding: 12, color: T.whiteDim, fontSize: 12 }}>Estado</th>
+                  <th style={{ textAlign: "right", padding: 12, color: T.whiteDim, fontSize: 12 }}>Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {db.whatsapp_accounts?.map(acc => {
+                  const status = waInstancesStatus[acc.id] || {};
+                  return (
+                    <tr key={acc.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
+                      <Celda>
+                        <div style={{ fontWeight: 700, color: T.white }}>{acc.nombre}</div>
+                        <div style={{ fontSize: 11, color: T.whiteDim }}>{acc.numero || "Número no vinculado"}</div>
+                      </Celda>
+                      <Celda>
+                        <Chip
+                          label={acc.acceso === 'todos' ? 'Público (Todos)' : 'Personal (Privado)'}
+                          color={acc.acceso === 'todos' ? T.teal : T.amber}
+                          bg={acc.acceso === 'todos' ? T.tealSoft : T.amberS}
+                        />
+                      </Celda>
+                      <Celda>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={{ width: 8, height: 8, borderRadius: "50%", background: status.ready || acc.estado === 'conectado' ? T.green : T.red, boxShadow: status.ready || acc.estado === 'conectado' ? `0 0 10px ${T.green}` : "none" }} />
+                          <span style={{ fontSize: 12, color: T.white }}>{status.ready || acc.estado === 'conectado' ? 'Conectado' : 'Desconectado'}</span>
+                        </div>
+                      </Celda>
+                      <Celda align="right">
+                        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", alignItems: "center" }}>
+                          {status.qr && !status.ready && acc.estado !== 'conectado' && (
+                            <div
+                              style={{ background: "#FFF", padding: 6, borderRadius: 10, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.2)", transition: "all .2s" }}
+                              onMouseEnter={e => e.currentTarget.style.transform = "scale(1.1)"}
+                              onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}
+                              onClick={() => { setCurrentAccountQR(acc); setShowQRModal(true); }}
+                            >
+                              <img src={status.qr} style={{ width: 44, height: 44, display: "block" }} title="Ampliar QR" />
                             </div>
-                        </Celda>
-                        <Celda align="right">
-                            <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", alignItems: "center" }}>
-                                {status.qr && !status.ready && acc.estado !== 'conectado' && (
-                                    <div 
-                                        style={{ background: "#FFF", padding: 6, borderRadius: 10, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.2)", transition: "all .2s" }} 
-                                        onMouseEnter={e => e.currentTarget.style.transform = "scale(1.1)"}
-                                        onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}
-                                        onClick={() => { setCurrentAccountQR(acc); setShowQRModal(true); }}
-                                    >
-                                        <img src={status.qr} style={{ width: 44, height: 44, display: "block" }} title="Ampliar QR" />
-                                    </div>
-                                )}
-                                {!status.ready ? (
-                                    <Btn size="sm" variant="fantasma" onClick={() => vincularWA(acc.id)} style={{ color: T.teal, fontWeight: 800 }}>
-                                        {status.qr ? 'Ver QR' : 'Vincular'}
-                                    </Btn>
-                                ) : (
-                                    <Btn size="sm" variant="fantasma" onClick={() => desvincularWA(acc.id)} style={{ color: T.red }}>Desconectar</Btn>
-                                )}
-                                <Btn size="sm" variant="fantasma" onClick={() => eliminarWhatsAppAcc(acc.id)} style={{ color: T.whiteDim }}><Ico k="trash" size={14} /></Btn>
-                            </div>
-                        </Celda>
-                      </tr>
-                    );
-                  })}
-                  {(!db.whatsapp_accounts || db.whatsapp_accounts.length === 0) && (
-                    <tr><td colSpan={4} style={{ padding: 40, textAlign: "center", color: T.whiteDim }}>Aún no has agregado canales de WhatsApp.</td></tr>
-                  )}
-               </tbody>
+                          )}
+                          {!status.ready ? (
+                            <Btn size="sm" variant="fantasma" onClick={() => vincularWA(acc.id)} style={{ color: T.teal, fontWeight: 800 }}>
+                              {status.qr ? 'Ver QR' : 'Vincular'}
+                            </Btn>
+                          ) : (
+                            <Btn size="sm" variant="fantasma" onClick={() => desvincularWA(acc.id)} style={{ color: T.red }}>Desconectar</Btn>
+                          )}
+                          <Btn size="sm" variant="fantasma" onClick={() => eliminarWhatsAppAcc(acc.id)} style={{ color: T.whiteDim }}><Ico k="trash" size={14} /></Btn>
+                        </div>
+                      </Celda>
+                    </tr>
+                  );
+                })}
+                {(!db.whatsapp_accounts || db.whatsapp_accounts.length === 0) && (
+                  <tr><td colSpan={4} style={{ padding: 40, textAlign: "center", color: T.whiteDim }}>Aún no has agregado canales de WhatsApp.</td></tr>
+                )}
+              </tbody>
             </table>
           </Tarjeta>
         )}
@@ -1056,14 +1071,14 @@ END $$;`;
           <Tarjeta style={{ padding: 32 }}>
             <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><Ico k="message" size={24} style={{ color: "#25D366" }} /> Reglas de Chatbot Multi-Canal</div>
             <div style={{ fontSize: 14, color: T.whiteDim, marginBottom: 28 }}>Configura respuestas automáticas o IA para tus canales de WhatsApp.</div>
-            
+
             <div style={{ padding: 20, background: T.bg2, borderRadius: 12, border: `1px solid ${T.borderHi}`, marginBottom: 32 }}>
-                <div style={{ fontSize: 13, color: T.white, fontWeight: 700, marginBottom: 12 }}>⚠️ Instrucciones Multi-Canal</div>
-                <ul style={{ fontSize: 12, color: T.whiteDim, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 8 }}>
-                    <li>Las reglas pueden ser <b>Globales</b> (aplican a todos los números) o <b>Específicas</b> a un canal.</li>
-                    <li>Si usas IA, asegúrate de tener configurada la API Key en Infraestructura.</li>
-                    <li>Los cambios se aplican de forma inmediata en el servidor.</li>
-                </ul>
+              <div style={{ fontSize: 13, color: T.white, fontWeight: 700, marginBottom: 12 }}>⚠️ Instrucciones Multi-Canal</div>
+              <ul style={{ fontSize: 12, color: T.whiteDim, paddingLeft: 16, display: "flex", flexDirection: "column", gap: 8 }}>
+                <li>Las reglas pueden ser <b>Globales</b> (aplican a todos los números) o <b>Específicas</b> a un canal.</li>
+                <li>Si usas IA, asegúrate de tener configurada la API Key en Infraestructura.</li>
+                <li>Los cambios se aplican de forma inmediata en el servidor.</li>
+              </ul>
             </div>
 
             <p style={{ color: T.whiteDim, textAlign: "center", padding: 40 }}>Vaya a la sección de <b>WhatsApp</b> en el menú principal para configurar las reglas específicas por chat y disparar el robot.</p>
@@ -1104,8 +1119,8 @@ END $$;`;
               <div style={{ display: "flex", gap: 24, padding: 24, background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, alignItems: "center" }}>
                 <input type="file" ref={profilePicRef} accept="image/*" style={{ display: "none" }} onChange={handleProfilePicChange} />
                 <div style={{ position: "relative", cursor: "pointer" }} onClick={() => profilePicRef.current?.click()}>
-                   {db.usuario?.profilePic ? <img src={db.usuario.profilePic} style={{ width: 100, height: 100, borderRadius: "50%", objectFit: "cover", border: `3px solid ${T.teal}` }} /> : <div style={{ width: 100, height: 100, borderRadius: "50%", background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 32, fontWeight: 800, color: T.teal }}>{fPerfil.name?.[0]}</div>}
-                   <div style={{ position: "absolute", bottom: 4, right: 4, width: 28, height: 28, background: T.teal, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${T.bg2}` }}><Ico k="edit" size={14} style={{ color: "#000" }} /></div>
+                  {db.usuario?.profilePic ? <img src={db.usuario.profilePic} style={{ width: 100, height: 100, borderRadius: "50%", objectFit: "cover", border: `3px solid ${T.teal}` }} /> : <div style={{ width: 100, height: 100, borderRadius: "50%", background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 32, fontWeight: 800, color: T.teal }}>{fPerfil.name?.[0]}</div>}
+                  <div style={{ position: "absolute", bottom: 4, right: 4, width: 28, height: 28, background: T.teal, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${T.bg2}` }}><Ico k="edit" size={14} style={{ color: T.btnText }} /></div>
                 </div>
                 <div>
                   <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>Avatar Personal</div>
@@ -1119,12 +1134,12 @@ END $$;`;
               <Btn onClick={guardarPerfil}>Guardar Perfil</Btn>
 
               <div style={{ marginTop: 10, paddingTop: 32, borderTop: `1px solid ${T.borderHi}` }}>
-                 <div style={{ fontWeight: 800, color: T.white, marginBottom: 20, fontSize: 18 }}>Seguridad de Acceso</div>
-                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
-                    <Campo label="Nueva Contraseña"><Inp type="password" value={fPassword.nueva} onChange={e => setFPassword({ ...fPassword, nueva: e.target.value })} style={{ fontSize: 15 }} /></Campo>
-                    <Campo label="Confirmar"><Inp type="password" value={fPassword.confirmar} onChange={e => setFPassword({ ...fPassword, confirmar: e.target.value })} style={{ fontSize: 15 }} /></Campo>
-                 </div>
-                 <Btn onClick={cambiarPassword} style={{ marginTop: 12, background: T.amber, color: "#000", border: 'none', fontWeight: 800 }}>Actualizar Credenciales</Btn>
+                <div style={{ fontWeight: 800, color: T.white, marginBottom: 20, fontSize: 18 }}>Seguridad de Acceso</div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
+                  <Campo label="Nueva Contraseña"><Inp type="password" value={fPassword.nueva} onChange={e => setFPassword({ ...fPassword, nueva: e.target.value })} style={{ fontSize: 15 }} /></Campo>
+                  <Campo label="Confirmar"><Inp type="password" value={fPassword.confirmar} onChange={e => setFPassword({ ...fPassword, confirmar: e.target.value })} style={{ fontSize: 15 }} /></Campo>
+                </div>
+                <Btn onClick={cambiarPassword} style={{ marginTop: 12, background: T.amber, color: "#000", border: 'none', fontWeight: 800 }}>Actualizar Credenciales</Btn>
               </div>
             </div>
           </Tarjeta>
@@ -1138,8 +1153,8 @@ END $$;`;
               <Campo label="Tenant Name"><Inp value={fEmpresa} onChange={e => setFEmpresa(e.target.value)} style={{ fontSize: 15 }} /></Campo>
               <Campo label="WhatsApp Core URL (Cloudflare Tunnel)"><Inp value={fWaUrl} onChange={e => setFWaUrl(e.target.value)} placeholder="https://..." style={{ fontSize: 15 }} /></Campo>
               <div style={{ padding: 20, background: T.tealSoft, borderRadius: 14, border: `1px solid ${T.tealSoft}` }}>
-                 <div style={{ fontWeight: 800, color: T.teal, fontSize: 13, display: "flex", alignItems: "center", gap: 8 }}><Ico k="check" size={14} /> 99.99% Enterprise SLA Active</div>
-                 <div style={{ fontSize: 12, color: T.whiteOff, marginTop: 4 }}>Clúster dedicado de base de datos y memoria caché para esta instancia regionalizada.</div>
+                <div style={{ fontWeight: 800, color: T.teal, fontSize: 13, display: "flex", alignItems: "center", gap: 8 }}><Ico k="check" size={14} /> 99.99% Enterprise SLA Active</div>
+                <div style={{ fontSize: 12, color: T.whiteOff, marginTop: 4 }}>Clúster dedicado de base de datos y memoria caché para esta instancia regionalizada.</div>
               </div>
               <Btn onClick={guardarEmpresa} full>Synchronize Tenant</Btn>
             </div>
@@ -1150,11 +1165,11 @@ END $$;`;
           <Tarjeta style={{ padding: 32 }}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 24, alignItems: "center" }}>
               <div style={{ fontSize: 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}><Ico k="grid" size={24} style={{ color: T.teal }} /> Organizaciones & Aislamiento</div>
-              <Btn onClick={() => setShowOrgModal(true)} style={{ background: T.teal, color: "#000" }}><Ico k="plus" size={16} /> Nueva</Btn>
+              <Btn onClick={() => setShowOrgModal(true)} style={{ background: T.teal, color: T.btnText }}><Ico k="plus" size={16} /> Nueva</Btn>
             </div>
             <div style={{ marginBottom: 24, padding: 16, background: T.amberS, borderRadius: 10, display: "flex", justifyContent: "space-between", alignItems: "center", border: `1px solid rgba(245, 158, 11, 0.2)` }}>
-               <div style={{ fontSize: 13, color: T.whiteOff }}>¿Activando nuevas tablas? Ejecuta el script de migración multi-tenant.</div>
-               <Btn variant="secundario" size="sm" onClick={() => { navigator.clipboard.writeText(SQL_MIGRATION); sileo.success("¡Script SQL copiado!"); }}>Copiar SQL</Btn>
+              <div style={{ fontSize: 13, color: T.whiteOff }}>¿Activando nuevas tablas? Ejecuta el script de migración multi-tenant.</div>
+              <Btn variant="secundario" size="sm" onClick={() => { navigator.clipboard.writeText(SQL_MIGRATION); sileo.success("¡Script SQL copiado!"); }}>Copiar SQL</Btn>
             </div>
             <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -1168,8 +1183,8 @@ END $$;`;
                       </Celda>
                       <Celda><Chip label={org.slug} /></Celda>
                       <Celda>
-                        <select 
-                          value={org.id === '00000000-0000-0000-0000-000000000001' ? "business" : (org.plan || "estandar")} 
+                        <select
+                          value={org.id === '00000000-0000-0000-0000-000000000001' ? "business" : (org.plan || "estandar")}
                           onChange={e => handleCambiarPlan(org.id, e.target.value)}
                           disabled={org.id === '00000000-0000-0000-0000-000000000001'}
                           style={{ background: T.bg2, color: T.white, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: "4px 8px", fontSize: 11, cursor: org.id === '00000000-0000-0000-0000-000000000001' ? "not-allowed" : "pointer", outline: "none", fontWeight: 800 }}
@@ -1203,9 +1218,9 @@ END $$;`;
                 <div style={{ fontSize: 13, color: T.whiteDim, marginTop: 4 }}>Control de roles segmentado por organización (RBAC).</div>
               </div>
               <Btn onClick={() => {
-                  if(!checkPlanLimit(db, "usuarios")) return sileo.error(getPlanLimitError("usuarios"));
-                  setShowUserModal(true);
-                }} style={{ background: T.teal, color: "#000" }}><Ico k="plus" size={16} /> Provisionar</Btn>
+                if (!checkPlanLimit(db, "usuarios")) return sileo.error(getPlanLimitError("usuarios"));
+                setShowUserModal(true);
+              }} style={{ background: T.teal, color: T.btnText }}><Ico k="plus" size={16} /> Provisionar</Btn>
             </div>
             <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -1214,31 +1229,32 @@ END $$;`;
                   {(db.usuariosApp || []).filter(u => esAdminGlobal ? true : u.org_id === db.usuario?.org_id).map(u => {
                     const org = db.organizacion?.find(o => o.id === u.org_id);
                     return (
-                    <FilaTabla key={u.id}>
-                      <Celda>
-                        <div style={{ fontWeight: 800, color: T.white }}>{u.name}</div>
-                        <div style={{ fontSize: 11, color: T.whiteDim }}>{u.email}</div>
-                        {esAdminGlobal && <div style={{ fontSize: 10, color: T.teal, fontWeight: 800, marginTop: 4, textTransform: "uppercase" }}>🏢 {org?.nombre || "N/A"}</div>}
-                      </Celda>
-                      <Celda>
-                         <select value={u.role} onChange={e => handleChangeRole(u.id, u.email, e.target.value)} style={{ background: T.bg2, color: T.white, border: `1px solid ${T.borderHi}`, padding: "6px 12px", borderRadius: 8, fontSize: 12, fontWeight: 700 }}>
-                             <option value="ventas">VENTAS</option><option value="manager">MANAGER</option><option value="admin">ADMIN</option>
-                         </select>
-                      </Celda>
-                      <Celda>
-                        <button onClick={() => handleToggleWhatsApp(u.id)} style={{ background: "transparent", border: "none", color: u.whatsappAccess ? "#25D366" : T.whiteDim, cursor: 'pointer', transition: 'all .2s', transform: u.whatsappAccess ? 'scale(1.2)' : 'scale(1)' }}>
-                          <Ico k="message" size={22} />
-                        </button>
-                      </Celda>
-                      <Celda>{u.activo ? <div style={{ display: "flex", gap: 6, alignItems: "center", color: T.green, fontSize: 12, fontWeight: 800 }}><div style={{ width: 8, height: 8, background: T.green, borderRadius: "50%", boxShadow: `0 0 8px ${T.green}` }} /> Online</div> : <div style={{ color: T.red, fontWeight: 800, fontSize: 12 }}>Revoked</div>}</Celda>
-                      <Celda>
-                         <div style={{ display: "flex", gap: 8 }}>
+                      <FilaTabla key={u.id}>
+                        <Celda>
+                          <div style={{ fontWeight: 800, color: T.white }}>{u.name}</div>
+                          <div style={{ fontSize: 11, color: T.whiteDim }}>{u.email}</div>
+                          {esAdminGlobal && <div style={{ fontSize: 10, color: T.teal, fontWeight: 800, marginTop: 4, textTransform: "uppercase" }}>🏢 {org?.nombre || "N/A"}</div>}
+                        </Celda>
+                        <Celda>
+                          <select value={u.role} onChange={e => handleChangeRole(u.id, u.email, e.target.value)} style={{ background: T.bg2, color: T.white, border: `1px solid ${T.borderHi}`, padding: "6px 12px", borderRadius: 8, fontSize: 12, fontWeight: 700 }}>
+                            <option value="ventas">VENTAS</option><option value="manager">MANAGER</option><option value="admin">ADMIN</option>
+                          </select>
+                        </Celda>
+                        <Celda>
+                          <button onClick={() => handleToggleWhatsApp(u.id)} style={{ background: "transparent", border: "none", color: u.whatsappAccess ? "#25D366" : T.whiteDim, cursor: 'pointer', transition: 'all .2s', transform: u.whatsappAccess ? 'scale(1.2)' : 'scale(1)' }}>
+                            <Ico k="message" size={22} />
+                          </button>
+                        </Celda>
+                        <Celda>{u.activo ? <div style={{ display: "flex", gap: 6, alignItems: "center", color: T.green, fontSize: 12, fontWeight: 800 }}><div style={{ width: 8, height: 8, background: T.green, borderRadius: "50%", boxShadow: `0 0 8px ${T.green}` }} /> Online</div> : <div style={{ color: T.red, fontWeight: 800, fontSize: 12 }}>Revoked</div>}</Celda>
+                        <Celda>
+                          <div style={{ display: "flex", gap: 8 }}>
                             <Btn variant="fantasma" size="sm" onClick={() => handleResetPasswordUser(u.email)} title="Reset Password"><Ico k="key" size={16} /></Btn>
                             <Btn variant="fantasma" size="sm" onClick={() => handleEliminarUsuario(u.id, u.email)} style={{ color: T.red }} title="Delete"><Ico k="trash" size={16} /></Btn>
-                         </div>
-                      </Celda>
-                    </FilaTabla>
-                  );})}
+                          </div>
+                        </Celda>
+                      </FilaTabla>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1246,141 +1262,184 @@ END $$;`;
         )}
 
         {tab === "email" && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 28 }}>
-              <div style={{ fontSize: 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}>
-                <Ico k="mail" size={24} style={{ color: T.teal }} /> Email Intelligence Engine
+          <Tarjeta style={{ padding: 24 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div style={{ width: 32, height: 32, borderRadius: 6, background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <Ico k="mail" size={16} />
+                </div>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: T.white, letterSpacing: "-0.01em" }}>Cuentas de Correo</div>
+                  <div style={{ fontSize: 11.5, color: T.whiteDim }}>Envío, recepción y sincronización de calendario en tiempo real</div>
+                </div>
               </div>
               {(db.email_accounts?.length > 0) && (
                 <Btn variant="secundario" size="sm" onClick={() => {
-                  if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                  if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
                   setShowManualEmail(true);
                 }}>
-                  <Ico k="plus" size={14} /> Agregar cuenta
+                  <Ico k="plus" size={13} /> SMTP / IMAP
                 </Btn>
               )}
             </div>
 
-            {/* ─── CUENTAS YA CONECTADAS ─────────────────────────────────── */}
-            {db.email_accounts && db.email_accounts.length > 0 ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                {db.email_accounts.map(acc => {
-                  const isGoogle = acc.provider === 'google' || acc.smtp_host?.includes('gmail');
-                  const isMS = acc.provider === 'azure' || acc.smtp_host?.includes('outlook') || acc.smtp_host?.includes('office365');
-                  const providerLabel = isGoogle ? 'Google Workspace' : isMS ? 'Microsoft 365' : 'SMTP/IMAP';
-                  const GoogleLogo = () => (
-                    <svg viewBox="0 0 48 48" width="28" height="28"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
-                  );
-                  const MicrosoftLogo = () => (
-                    <svg viewBox="0 0 23 23" width="26" height="26"><rect fill="#f25022" x="1" y="1" width="10" height="10"/><rect fill="#00a4ef" x="1" y="12" width="10" height="10"/><rect fill="#7fba00" x="12" y="1" width="10" height="10"/><rect fill="#ffb900" x="12" y="12" width="10" height="10"/></svg>
-                  );
-                  return (
-                    <div key={acc.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "16px 20px", background: T.bg2, border: `1px solid ${T.teal}30`, borderRadius: 16 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                        <div style={{ width: 44, height: 44, borderRadius: 12, background: isGoogle ? "rgba(66,133,244,0.08)" : isMS ? "rgba(0,164,239,0.08)" : T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                          {isGoogle ? <GoogleLogo /> : isMS ? <MicrosoftLogo /> : <span style={{ fontSize: 22 }}>📧</span>}
-                        </div>
-                        <div>
-                          <div style={{ fontWeight: 800, color: T.white, fontSize: 14 }}>{acc.email}</div>
-                          <div style={{ fontSize: 11, color: T.teal, fontWeight: 700, marginTop: 2 }}>{providerLabel}</div>
-                          {acc.last_sync && (
-                            <div style={{ fontSize: 10, color: T.whiteDim, marginTop: 2 }}>
-                              Última sync: {new Date(acc.last_sync).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <Btn variant="secundario" size="sm" onClick={() => syncEmails(acc.id)} disabled={probandoEmail}>
-                          <Ico k="refresh" size={14} /> Sincronizar
-                        </Btn>
-                        <Btn variant="fantasma" size="sm" onClick={() => { setSelectedEmailAcc(acc); setShowDelEmailModal(true); }} style={{ color: T.red }}>
-                          <Ico k="trash" size={14} />
-                        </Btn>
-                      </div>
-                    </div>
-                  );
-                })}
+            {(() => {
+              const GoogleSvg = ({ size = 22 }) => (
+                <svg viewBox="0 0 48 48" width={size} height={size}>
+                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                </svg>
+              );
+              const MicrosoftSvg = ({ size = 21 }) => (
+                <svg viewBox="0 0 23 23" width={size} height={size}>
+                  <rect fill="#F25022" x="1" y="1" width="10" height="10" />
+                  <rect fill="#7FBA00" x="12" y="1" width="10" height="10" />
+                  <rect fill="#00A4EF" x="1" y="12" width="10" height="10" />
+                  <rect fill="#FFB900" x="12" y="12" width="10" height="10" />
+                </svg>
+              );
 
-                {/* Botón para agregar otra cuenta */}
-                <div style={{ marginTop: 8, paddingTop: 20, borderTop: `1px solid ${T.borderHi}` }}>
-                  <div style={{ fontSize: 13, color: T.whiteDim, marginBottom: 12 }}>¿Quieres agregar otra cuenta?</div>
-                  <div style={{ display: "flex", gap: 12 }}>
-                    <div onClick={() => {
-                        if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
-                        handleConnectEmail('google');
-                      }} style={{ flex: 1, cursor: "pointer", padding: "14px 20px", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 14, display: "flex", alignItems: "center", gap: 12, transition: "all .2s" }}
-                      onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
-                      onMouseLeave={e => e.currentTarget.style.borderColor = T.borderHi}>
-                      <svg viewBox="0 0 48 48" width="24" height="24"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>
-                      <div>
-                        <div style={{ fontWeight: 700, color: T.white, fontSize: 13 }}>Google Workspace</div>
-                        <div style={{ fontSize: 11, color: T.whiteDim }}>Gmail / Google</div>
-                      </div>
-                    </div>
-                    <div onClick={() => {
-                        if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
-                        handleConnectEmail('azure');
-                      }} style={{ flex: 1, cursor: "pointer", padding: "14px 20px", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 14, display: "flex", alignItems: "center", gap: 12, transition: "all .2s" }}
-                      onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
-                      onMouseLeave={e => e.currentTarget.style.borderColor = T.borderHi}>
-                      <svg viewBox="0 0 23 23" width="22" height="22"><rect fill="#f25022" x="1" y="1" width="10" height="10"/><rect fill="#00a4ef" x="1" y="12" width="10" height="10"/><rect fill="#7fba00" x="12" y="1" width="10" height="10"/><rect fill="#ffb900" x="12" y="12" width="10" height="10"/></svg>
-                      <div>
-                        <div style={{ fontWeight: 700, color: T.white, fontSize: 13 }}>Microsoft 365</div>
-                        <div style={{ fontSize: 11, color: T.whiteDim }}>Outlook / Office</div>
-                      </div>
-                    </div>
-                    <div onClick={() => {
-                        if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
-                        setShowManualEmail(true);
-                      }} style={{ flex: 1, cursor: "pointer", padding: "14px 20px", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 14, display: "flex", alignItems: "center", gap: 12, transition: "all .2s" }}
-                      onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
-                      onMouseLeave={e => e.currentTarget.style.borderColor = T.borderHi}>
-                      <span style={{ fontSize: 20 }}>📧</span>
-                      <div>
-                        <div style={{ fontWeight: 700, color: T.white, fontSize: 13 }}>SMTP / IMAP</div>
-                        <div style={{ fontSize: 11, color: T.whiteDim }}>Servidor propio</div>
+              if (db.email_accounts && db.email_accounts.length > 0) {
+                return (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {db.email_accounts.map(acc => {
+                      const isGoogle = acc.provider === 'google' || acc.smtp_host?.includes('gmail');
+                      const isMS = acc.provider === 'azure' || acc.smtp_host?.includes('outlook') || acc.smtp_host?.includes('office365');
+                      const providerLabel = isGoogle ? 'Google Workspace' : isMS ? 'Microsoft 365 / Outlook' : 'SMTP / IMAP';
+                      return (
+                        <div key={acc.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                            <div style={{ width: 38, height: 38, borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                              {isGoogle ? <GoogleSvg size={20} /> : isMS ? <MicrosoftSvg size={19} /> : <Ico k="mail" size={17} style={{ color: T.white }} />}
+                            </div>
+                            <div>
+                              <div style={{ fontWeight: 600, color: T.white, fontSize: 13.5 }}>{acc.email}</div>
+                              <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 2, display: "flex", alignItems: "center", gap: 6 }}>
+                                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981" }} />
+                                <span>{providerLabel}</span>
+                                {acc.last_sync && <span>· Sync: {new Date(acc.last_sync).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' })}</span>}
+                              </div>
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <Btn variant="secundario" size="sm" onClick={() => syncEmails(acc.id)} disabled={probandoEmail}>
+                              <Ico k="refresh" size={13} /> {probandoEmail ? "Sincronizando..." : "Sincronizar"}
+                            </Btn>
+                            <Btn variant="fantasma" size="sm" onClick={() => { setSelectedEmailAcc(acc); setShowDelEmailModal(true); }} style={{ color: T.red }}>
+                              <Ico k="trash" size={13} />
+                            </Btn>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div style={{ marginTop: 8, paddingTop: 16, borderTop: `1px solid ${T.border}` }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 600, color: T.whiteDim, marginBottom: 10 }}>Agregar otra cuenta</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+                        <div onClick={() => {
+                          if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                          handleConnectEmail('google');
+                        }} style={{ cursor: "pointer", padding: "12px 14px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, display: "flex", alignItems: "center", gap: 10, transition: "border-color .15s" }}
+                          onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
+                          onMouseLeave={e => e.currentTarget.style.borderColor = T.border}>
+                          <div style={{ width: 34, height: 34, borderRadius: 6, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                            <GoogleSvg size={18} />
+                          </div>
+                          <div>
+                            <div style={{ fontWeight: 600, color: T.white, fontSize: 12.5 }}>Google Workspace</div>
+                            <div style={{ fontSize: 11, color: T.whiteDim }}>Gmail / Google</div>
+                          </div>
+                        </div>
+                        <div onClick={() => {
+                          if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                          handleConnectEmail('azure');
+                        }} style={{ cursor: "pointer", padding: "12px 14px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, display: "flex", alignItems: "center", gap: 10, transition: "border-color .15s" }}
+                          onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
+                          onMouseLeave={e => e.currentTarget.style.borderColor = T.border}>
+                          <div style={{ width: 34, height: 34, borderRadius: 6, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                            <MicrosoftSvg size={17} />
+                          </div>
+                          <div>
+                            <div style={{ fontWeight: 600, color: T.white, fontSize: 12.5 }}>Microsoft 365</div>
+                            <div style={{ fontSize: 11, color: T.whiteDim }}>Outlook / Office</div>
+                          </div>
+                        </div>
+                        <div onClick={() => {
+                          if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                          setShowManualEmail(true);
+                        }} style={{ cursor: "pointer", padding: "12px 14px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, display: "flex", alignItems: "center", gap: 10, transition: "border-color .15s" }}
+                          onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
+                          onMouseLeave={e => e.currentTarget.style.borderColor = T.border}>
+                          <div style={{ width: 34, height: 34, borderRadius: 6, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, color: T.white }}>
+                            <Ico k="mail" size={16} />
+                          </div>
+                          <div>
+                            <div style={{ fontWeight: 600, color: T.white, fontSize: 12.5 }}>SMTP / IMAP</div>
+                            <div style={{ fontSize: 11, color: T.whiteDim }}>Servidor propio</div>
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              </div>
-            ) : (
-              /* ─── PANTALLA VACÍA: sin cuentas aún ──────────────────────── */
-              <div>
-                <div style={{ fontSize: 13, color: T.whiteDim, marginBottom: 24 }}>
-                  Conecta tu cuenta de correo para enviar y recibir emails directamente desde el CRM.
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
-                  <div onClick={() => {
-                      if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                );
+              }
+
+              return (
+                <div>
+                  <div style={{ fontSize: 12.5, color: T.whiteDim, marginBottom: 16 }}>
+                    Selecciona tu proveedor para enviar y recibir correos directamente desde el CRM.
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+                    <div onClick={() => {
+                      if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
                       handleConnectEmail('google');
-                    }} style={{ cursor: "pointer", padding: 32, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 20, textAlign: "center", transition: "all .2s" }}
-                    onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
-                    onMouseLeave={e => e.currentTarget.style.borderColor = T.borderHi}>
-                    <img src="/brand/google_logo.png" alt="Google" style={{ height: 48, marginBottom: 16 }} />
-                    <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>Google Workspace</div>
-                    <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 8 }}>Sincronización de Correo y Calendario</div>
-                  </div>
-                  <div onClick={() => {
-                      if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                    }} style={{ cursor: "pointer", padding: "22px 18px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 10, transition: "border-color .15s" }}
+                      onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
+                      onMouseLeave={e => e.currentTarget.style.borderColor = T.border}>
+                      <div style={{ width: 46, height: 46, borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <GoogleSvg size={24} />
+                      </div>
+                      <div>
+                        <div style={{ fontWeight: 700, color: T.white, fontSize: 14 }}>Google Workspace</div>
+                        <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 3 }}>Gmail y Google Calendar</div>
+                      </div>
+                    </div>
+
+                    <div onClick={() => {
+                      if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
                       handleConnectEmail('azure');
-                    }} style={{ cursor: "pointer", padding: 32, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 20, textAlign: "center", transition: "all .2s" }}
-                    onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
-                    onMouseLeave={e => e.currentTarget.style.borderColor = T.borderHi}>
-                    <img src="/brand/microsoft_logo.png" alt="Microsoft" style={{ height: 48, marginBottom: 16 }} />
-                    <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>Microsoft 365 / Outlook</div>
-                    <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 8 }}>Empresa y cuentas personales</div>
+                    }} style={{ cursor: "pointer", padding: "22px 18px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 10, transition: "border-color .15s" }}
+                      onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
+                      onMouseLeave={e => e.currentTarget.style.borderColor = T.border}>
+                      <div style={{ width: 46, height: 46, borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <MicrosoftSvg size={22} />
+                      </div>
+                      <div>
+                        <div style={{ fontWeight: 700, color: T.white, fontSize: 14 }}>Microsoft 365 / Outlook</div>
+                        <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 3 }}>Cuentas empresa y personales</div>
+                      </div>
+                    </div>
+
+                    <div onClick={() => {
+                      if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
+                      setShowManualEmail(true);
+                    }} style={{ cursor: "pointer", padding: "22px 18px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 10, transition: "border-color .15s" }}
+                      onMouseEnter={e => e.currentTarget.style.borderColor = T.teal}
+                      onMouseLeave={e => e.currentTarget.style.borderColor = T.border}>
+                      <div style={{ width: 46, height: 46, borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center", color: T.white }}>
+                        <Ico k="mail" size={22} />
+                      </div>
+                      <div>
+                        <div style={{ fontWeight: 700, color: T.white, fontSize: 14 }}>SMTP / IMAP</div>
+                        <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 3 }}>Servidor corporativo propio</div>
+                      </div>
+                    </div>
                   </div>
                 </div>
-                <div style={{ marginTop: 24, textAlign: "center", fontSize: 13, color: T.whiteDim }}>
-                  ¿Usas un servidor IMAP/SMTP propio? <span style={{ color: T.teal, cursor: "pointer", fontWeight: 700 }} onClick={() => {
-                      if(!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
-                      setShowManualEmail(true);
-                    }}>Click aquí para configuración manual</span>
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </Tarjeta>
         )}
 
@@ -1389,12 +1448,12 @@ END $$;`;
             <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><Ico k="code" size={24} style={{ color: T.teal }} /> API Control & Webhooks</div>
             <div style={{ fontSize: 14, color: T.whiteDim, marginBottom: 28 }}>Puerta de enlace segura para integraciones programáticas con Zapier, Make, etc.</div>
             <div style={{ padding: 24, background: T.bg2, border: `1px solid ${T.tealSoft}`, borderRadius: 16 }}>
-               <div style={{ fontSize: 12, color: T.teal, fontWeight: 800, marginBottom: 12, textTransform: "uppercase", letterSpacing: 1 }}>Private Bearer Auth Token (v2.0)</div>
-               <div style={{ display: "flex", gap: 12 }}>
-                  <Inp value={db.api_settings?.[0]?.api_token || "Token no configurado..."} readOnly style={{ flex: 1, fontFamily: "monospace", color: T.teal, background: T.bg1, fontSize: 14 }} />
-                  <Btn variant="secundario" onClick={copiarToken} style={{ minWidth: 80 }}>Copy</Btn>
-                  <Btn variant="peligro" onClick={rotateApiToken} disabled={cargandoApi} style={{ minWidth: 100 }}>Rotate Access</Btn>
-               </div>
+              <div style={{ fontSize: 12, color: T.teal, fontWeight: 800, marginBottom: 12, textTransform: "uppercase", letterSpacing: 1 }}>Private Bearer Auth Token (v2.0)</div>
+              <div style={{ display: "flex", gap: 12 }}>
+                <Inp value={db.api_settings?.[0]?.api_token || "Token no configurado..."} readOnly style={{ flex: 1, fontFamily: "monospace", color: T.teal, background: T.bg1, fontSize: 14 }} />
+                <Btn variant="secundario" onClick={copiarToken} style={{ minWidth: 80 }}>Copy</Btn>
+                <Btn variant="peligro" onClick={rotateApiToken} disabled={cargandoApi} style={{ minWidth: 100 }}>Rotate Access</Btn>
+              </div>
             </div>
           </Tarjeta>
         )}
@@ -1403,54 +1462,54 @@ END $$;`;
           <Tarjeta style={{ padding: 32 }}>
             <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Ico k="message" size={24} style={{ color: T.teal }} /> Omnicanalidad & Chatbots</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-               <div style={{ background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, display: "flex", overflow: "hidden" }}>
-                  <div style={{ width: 140, background: "#25D36615", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
-                    <img src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" style={{ width: 56, marginBottom: 12 }} />
-                    <div style={{ fontSize: 14, fontWeight: 800, color: "#25D366" }}>WhatsApp</div>
+              <div style={{ background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, display: "flex", overflow: "hidden" }}>
+                <div style={{ width: 140, background: "#25D36615", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
+                  <img src="https://upload.wikimedia.org/wikipedia/commons/6/6b/WhatsApp.svg" style={{ width: 56, marginBottom: 12 }} />
+                  <div style={{ fontSize: 14, fontWeight: 800, color: "#25D366" }}>WhatsApp</div>
+                </div>
+                <div style={{ flex: 1, padding: 24 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    <div>
+                      <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>WhatsApp API Bridge</div>
+                      <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 4 }}>Gateway local conectado a este Tenant.</div>
+                    </div>
+                    <Chip label={waConnected ? "Online" : "Offline"} color={waConnected ? T.green : T.whiteOff} />
                   </div>
-                  <div style={{ flex: 1, padding: 24 }}>
-                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                        <div>
-                          <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>WhatsApp API Bridge</div>
-                          <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 4 }}>Gateway local conectado a este Tenant.</div>
-                        </div>
-                        <Chip label={waConnected ? "Online" : "Offline"} color={waConnected ? T.green : T.whiteOff} />
-                     </div>
-                     
-                     <details style={{ marginTop: 20, background: T.bg1, borderRadius: 10, padding: "12px 16px", border: `1px solid ${T.borderHi}` }}>
-                        <summary style={{ fontSize: 13, color: T.teal, fontWeight: 700, cursor: "pointer" }}>Ver diagnóstico de conexión</summary>
-                        <div style={{ marginTop: 12, fontSize: 11, color: T.whiteDim, fontFamily: "monospace" }}>
-                           Host: {fWaUrl || getApiUrl(db)}
-                           <br />Protocol: WebSocket (Socket.io)
-                           <div style={{ marginTop: 8, color: T.amber }}>🔗 Asegúrate de que tu túnel Cloudflare esté corriendo correctamente.</div>
-                        </div>
-                     </details>
 
-                     {waQR && !waConnected && (
-                       <div style={{ textAlign: "center", marginTop: 24, padding: 20, background: "#FFF", borderRadius: 16 }}>
-                         <div style={{ fontSize: 14, color: "#000", fontWeight: 800, marginBottom: 16 }}>Escanea este código:</div>
-                         <img src={waQR} style={{ width: 180 }} />
-                       </div>
-                     )}
+                  <details style={{ marginTop: 20, background: T.bg1, borderRadius: 10, padding: "12px 16px", border: `1px solid ${T.borderHi}` }}>
+                    <summary style={{ fontSize: 13, color: T.teal, fontWeight: 700, cursor: "pointer" }}>Ver diagnóstico de conexión</summary>
+                    <div style={{ marginTop: 12, fontSize: 11, color: T.whiteDim, fontFamily: "monospace" }}>
+                      Host: {fWaUrl || getApiUrl(db)}
+                      <br />Protocol: WebSocket (Socket.io)
+                      <div style={{ marginTop: 8, color: T.amber }}>🔗 Asegúrate de que tu túnel Cloudflare esté corriendo correctamente.</div>
+                    </div>
+                  </details>
 
-                     <div style={{ display: "flex", gap: 12, marginTop: 24 }}>
-                        <Btn onClick={probarConexionHttp} disabled={conectando} style={{ background: "#25D366", color: "#000", border: 'none' }}>{conectando ? "Diagnosticando..." : (waQR ? "Regenerar QR" : "Vincular con QR")}</Btn>
-                        <Btn variant="secundario" onClick={guardarEmpresa}>Sync Infrastructure</Btn>
-                     </div>
+                  {waQR && !waConnected && (
+                    <div style={{ textAlign: "center", marginTop: 24, padding: 20, background: "#FFF", borderRadius: 16 }}>
+                      <div style={{ fontSize: 14, color: "#000", fontWeight: 800, marginBottom: 16 }}>Escanea este código:</div>
+                      <img src={waQR} style={{ width: 180 }} />
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", gap: 12, marginTop: 24 }}>
+                    <Btn onClick={probarConexionHttp} disabled={conectando} style={{ background: "#25D366", color: "#000", border: 'none' }}>{conectando ? "Diagnosticando..." : (waQR ? "Regenerar QR" : "Vincular con QR")}</Btn>
+                    <Btn variant="secundario" onClick={guardarEmpresa}>Sync Infrastructure</Btn>
                   </div>
-               </div>
-               
-               <div style={{ background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, display: "flex", overflow: "hidden" }}>
-                  <div style={{ width: 140, background: "#0088cc15", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
-                    <img src="https://upload.wikimedia.org/wikipedia/commons/8/82/Telegram_logo.svg" style={{ width: 56, marginBottom: 12 }} />
-                    <div style={{ fontSize: 14, fontWeight: 800, color: "#0088cc" }}>Telegram</div>
-                  </div>
-                  <div style={{ flex: 1, padding: 32 }}>
-                     <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>Telegram Bot Framework</div>
-                     <div style={{ fontSize: 13, color: T.whiteDim, marginTop: 8 }}>Vincula tu token de BotFather para interactuar desde el CRM.</div>
-                     <Btn variant="fantasma" style={{ marginTop: 16, color: "#0088cc", borderColor: "#0088cc" }}>Configurar Bot</Btn>
-                  </div>
-               </div>
+                </div>
+              </div>
+
+              <div style={{ background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, display: "flex", overflow: "hidden" }}>
+                <div style={{ width: 140, background: "#0088cc15", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}>
+                  <img src="https://upload.wikimedia.org/wikipedia/commons/8/82/Telegram_logo.svg" style={{ width: 56, marginBottom: 12 }} />
+                  <div style={{ fontSize: 14, fontWeight: 800, color: "#0088cc" }}>Telegram</div>
+                </div>
+                <div style={{ flex: 1, padding: 32 }}>
+                  <div style={{ fontWeight: 800, color: T.white, fontSize: 18 }}>Telegram Bot Framework</div>
+                  <div style={{ fontSize: 13, color: T.whiteDim, marginTop: 8 }}>Vincula tu token de BotFather para interactuar desde el CRM.</div>
+                  <Btn variant="fantasma" style={{ marginTop: 16, color: "#0088cc", borderColor: "#0088cc" }}>Configurar Bot</Btn>
+                </div>
+              </div>
             </div>
           </Tarjeta>
         )}
@@ -1479,19 +1538,19 @@ END $$;`;
 
         {tab === "supabase" && esAdminGlobal && (
           <Tarjeta style={{ padding: 32 }}>
-             <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Ico k="database" size={24} style={{ color: T.teal }} /> Conexión con Supabase Cloud</div>
-             <IndSupa estado={estadoSupa} />
+            <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Ico k="database" size={24} style={{ color: T.teal }} /> Conexión con Supabase Cloud</div>
+            <IndSupa estado={estadoSupa} />
           </Tarjeta>
         )}
 
         {tab === "avanzado" && esAdminGlobal && (
           <Tarjeta style={{ padding: 32, border: `1px solid rgba(239, 68, 68, 0.3)` }}>
-             <div style={{ fontSize: 20, fontWeight: 800, color: T.red, display: "flex", alignItems: "center", gap: 10 }}><Ico k="cog" size={24} /> Opciones de Root / Recuperación</div>
-             <div style={{ marginTop: 24, padding: 24, background: "rgba(239, 68, 68, 0.05)", borderRadius: 16, border: "1px solid rgba(239, 68, 68, 0.15)" }}>
-                <div style={{ fontWeight: 800, color: T.red, fontSize: 18 }}>Wipe Cluster Cache</div>
-                <div style={{ fontSize: 13, color: T.whiteOff, margin: "12px 0 24px" }}>Esta acción purga todos los datos locales (IndexedDB) forzando una sincronización inmediata desde la nube en el próximo reinicio. Útil si detectas corrupción de datos persistente.</div>
-                <Btn variant="peligro" onClick={() => { if (confirm("⚠️ ¿Estás 100% seguro de vaciar la cache local del clúster?")) { localStorage.clear(); window.location.reload(); } }} style={{ fontWeight: 800 }}>WIPE LOCAL STORAGE & RELOAD</Btn>
-             </div>
+            <div style={{ fontSize: 20, fontWeight: 800, color: T.red, display: "flex", alignItems: "center", gap: 10 }}><Ico k="cog" size={24} /> Opciones de Root / Recuperación</div>
+            <div style={{ marginTop: 24, padding: 24, background: "rgba(239, 68, 68, 0.05)", borderRadius: 16, border: "1px solid rgba(239, 68, 68, 0.15)" }}>
+              <div style={{ fontWeight: 800, color: T.red, fontSize: 18 }}>Wipe Cluster Cache</div>
+              <div style={{ fontSize: 13, color: T.whiteOff, margin: "12px 0 24px" }}>Esta acción purga todos los datos locales (IndexedDB) forzando una sincronización inmediata desde la nube en el próximo reinicio. Útil si detectas corrupción de datos persistente.</div>
+              <Btn variant="peligro" onClick={() => { if (confirm("⚠️ ¿Estás 100% seguro de vaciar la cache local del clúster?")) { localStorage.clear(); window.location.reload(); } }} style={{ fontWeight: 800 }}>WIPE LOCAL STORAGE & RELOAD</Btn>
+            </div>
           </Tarjeta>
         )}
       </div>
@@ -1559,13 +1618,13 @@ END $$;`;
 
       <Modal open={showOrgModal} onClose={() => setShowOrgModal(false)} title="Registrar Nueva Organización (Tenant)">
         <Campo label="Nombre de la Organización">
-          <Inp 
-            value={fOrg.nombre} 
+          <Inp
+            value={fOrg.nombre}
             onChange={e => {
               const val = e.target.value;
               setFOrg({ ...fOrg, nombre: val, slug: val.toLowerCase().trim().replace(/[\s\W-]+/g, '-') });
-            }} 
-            style={{ fontSize: 15 }} 
+            }}
+            style={{ fontSize: 15 }}
           />
         </Campo>
         <Campo label="Identificador Único (Slug)"><Inp value={fOrg.slug} onChange={e => setFOrg({ ...fOrg, slug: e.target.value })} style={{ fontSize: 15 }} disabled /></Campo>
@@ -1635,6 +1694,7 @@ END $$;`;
                   user_id: db.usuario?.id,
                   org_id: db.usuario?.org_id,
                   provider: fEmail.provider || "custom",
+                  active: true,
                   creado: existente?.creado || new Date().toISOString(),
                 };
                 const { data: saved, error } = await guardarEnSupa("email_accounts", payload);
@@ -1670,32 +1730,32 @@ END $$;`;
 
       {showUserListModal && orgAuditada && (
         <Modal open title={`Panel de Auditoría: ${orgAuditada.nombre}`} onClose={() => setShowUserListModal(false)} width={640}>
-           <div style={{ marginBottom: 20, fontSize: 13, color: T.whiteDim }}>Lista oficial de colaboradores vinculados a este tenant.</div>
-           <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                 <CabeceraTabla cols={["Colaborador", "Nivel", "Estado Global"]} />
-                 <tbody>
-                    {(db.usuariosApp || []).filter(u => u.org_id === orgAuditada.id).map(u => (
-                       <FilaTabla key={u.id}>
-                          <Celda>
-                             <div style={{ fontWeight: 800, color: T.white }}>{u.name}</div>
-                             <div style={{ fontSize: 11, color: T.whiteDim }}>{u.email}</div>
-                          </Celda>
-                          <Celda><Chip label={u.role.toUpperCase()} /></Celda>
-                          <Celda>
-                             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                                <div style={{ width: 8, height: 8, background: u.activo ? T.green : T.red, borderRadius: "50%" }} />
-                                <span style={{ fontSize: 12, fontWeight: 700 }}>{u.activo ? "AUTORIZADO" : "BLOQUEADO"}</span>
-                             </div>
-                          </Celda>
-                       </FilaTabla>
-                    ))}
-                 </tbody>
-              </table>
-           </div>
-           <div style={{ marginTop: 32, display: "flex", justifyContent: "flex-end" }}>
-              <Btn onClick={() => setShowUserListModal(false)}>Cerrar Auditoría</Btn>
-           </div>
+          <div style={{ marginBottom: 20, fontSize: 13, color: T.whiteDim }}>Lista oficial de colaboradores vinculados a este tenant.</div>
+          <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <CabeceraTabla cols={["Colaborador", "Nivel", "Estado Global"]} />
+              <tbody>
+                {(db.usuariosApp || []).filter(u => u.org_id === orgAuditada.id).map(u => (
+                  <FilaTabla key={u.id}>
+                    <Celda>
+                      <div style={{ fontWeight: 800, color: T.white }}>{u.name}</div>
+                      <div style={{ fontSize: 11, color: T.whiteDim }}>{u.email}</div>
+                    </Celda>
+                    <Celda><Chip label={u.role.toUpperCase()} /></Celda>
+                    <Celda>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <div style={{ width: 8, height: 8, background: u.activo ? T.green : T.red, borderRadius: "50%" }} />
+                        <span style={{ fontSize: 12, fontWeight: 700 }}>{u.activo ? "AUTORIZADO" : "BLOQUEADO"}</span>
+                      </div>
+                    </Celda>
+                  </FilaTabla>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ marginTop: 32, display: "flex", justifyContent: "flex-end" }}>
+            <Btn onClick={() => setShowUserListModal(false)}>Cerrar Auditoría</Btn>
+          </div>
         </Modal>
       )}
 
@@ -1709,11 +1769,11 @@ END $$;`;
                   <div value="meta">🏢 API Oficial de Meta (Cloud API)</div>
                 </Sel>
               </Campo>
-              
+
               <Campo label="Nombre del Canal (Ej: Ventas, Soporte)">
                 <Inp placeholder="Canal..." value={fWAAccount.nombre} onChange={e => setFWAAccount({ ...fWAAccount, nombre: e.target.value })} />
               </Campo>
-              
+
               <Campo label="Nivel de Acceso">
                 <Sel value={fWAAccount.acceso} onChange={e => setFWAAccount({ ...fWAAccount, acceso: e.target.value })}>
                   <div value="todos">Público (Todos pueden ver los chats)</div>
@@ -1748,10 +1808,10 @@ END $$;`;
             <>
               <div style={{ background: T.bg2, borderRadius: 12, padding: 16, border: `1px solid ${T.whiteDim}20` }}>
                 <p style={{ margin: "0 0 16px 0", fontSize: 13, color: T.whiteDim, lineHeight: 1.5 }}>
-                  1. Ve a <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer" style={{ color: T.teal, textDecoration: "none", fontWeight: "bold" }}>Meta for Developers</a>.<br/>
+                  1. Ve a <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer" style={{ color: T.teal, textDecoration: "none", fontWeight: "bold" }}>Meta for Developers</a>.<br />
                   2. Crea una App tipo <b>Negocios</b>, añade WhatsApp, y copia aquí tus credenciales:
                 </p>
-                
+
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                   <Campo label="Access Token (Permanente)">
                     <Inp placeholder="EAAI..." value={fWAAccount.meta_token} onChange={e => setFWAAccount({ ...fWAAccount, meta_token: e.target.value })} />
@@ -1767,7 +1827,7 @@ END $$;`;
               <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
                 <Btn variant="secundario" onClick={() => setMetaStep(1)} full>Atrás</Btn>
                 <Btn variant="primario" onClick={() => {
-                  if(!fWAAccount.meta_token || !fWAAccount.meta_phone_id || !fWAAccount.meta_verify_token) {
+                  if (!fWAAccount.meta_token || !fWAAccount.meta_phone_id || !fWAAccount.meta_verify_token) {
                     return sileo.error("Completa todos los campos para continuar.");
                   }
                   setMetaStep(3);
@@ -1782,20 +1842,20 @@ END $$;`;
                 <p style={{ margin: "0 0 16px 0", fontSize: 13, color: T.whiteDim, lineHeight: 1.5 }}>
                   En el panel de Meta, ve a la sección <b>Configuración &gt; Webhooks</b>. Dale a editar e ingresa la siguiente URL y el Token que inventaste:
                 </p>
-                
+
                 <div style={{ background: "#000", padding: "12px 16px", borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
                   <span style={{ fontFamily: "monospace", color: T.teal, fontSize: 14 }}>{getApiUrl(db)}/webhook/meta</span>
-                  <button onClick={() => { navigator.clipboard.writeText(`${getApiUrl(db)}/webhook/meta`); sileo.info("URL copiada"); }} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer" }} title="Copiar"><Ico k="copy" size={16}/></button>
+                  <button onClick={() => { navigator.clipboard.writeText(`${getApiUrl(db)}/webhook/meta`); sileo.info("URL copiada"); }} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer" }} title="Copiar"><Ico k="copy" size={16} /></button>
                 </div>
-                
+
                 <p style={{ margin: 0, fontSize: 12, color: T.whiteDim }}>
                   Asegúrate de suscribirte al evento <b>"messages"</b>. Luego haz clic abajo para finalizar en el CRM.
                 </p>
               </div>
-              
+
               <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
                 <Btn variant="secundario" onClick={() => setMetaStep(2)} full>Atrás</Btn>
-                <Btn variant="primario" onClick={agregarCuentaWA} full style={{ background: T.teal, color: "#000" }}>Finalizar y Conectar ✅</Btn>
+                <Btn variant="primario" onClick={agregarCuentaWA} full style={{ background: T.teal, color: T.btnText }}>Finalizar y Conectar ✅</Btn>
               </div>
             </>
           )}
@@ -1804,34 +1864,34 @@ END $$;`;
 
       <Modal open={showQRModal} onClose={() => setShowQRModal(false)} title={`Vincular: ${currentAccountQR?.nombre || 'Canal'}`}>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 24, padding: "10px 0" }}>
-           <p style={{ color: T.whiteDim, textAlign: "center", fontSize: 14 }}>
-              Abre WhatsApp en tu teléfono, ve a Dispositivos Vinculados y escanea este código.
-           </p>
+          <p style={{ color: T.whiteDim, textAlign: "center", fontSize: 14 }}>
+            Abre WhatsApp en tu teléfono, ve a Dispositivos Vinculados y escanea este código.
+          </p>
 
-           <div style={{ background: "#FFF", padding: 20, borderRadius: 24, boxShadow: "0 20px 50px rgba(0,0,0,0.5)", position: "relative" }}>
-              {currentAccountQR && waInstancesStatus[currentAccountQR.id]?.qr ? (
-                 <StyledQRCode raw_qr={waInstancesStatus[currentAccountQR.id].raw_qr} />
-              ) : (
-                <div style={{ width: 280, height: 280, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 16 }}>
-                    <div style={{ width: 40, height: 40, border: `4px solid ${T.bg3}`, borderTopColor: T.teal, borderRadius: "50%", animation: "spin 1s linear infinite" }} />
-                    <span style={{ color: "#000", fontWeight: 800, fontSize: 13 }}>Generando código QR...</span>
-                </div>
-              )}
-           </div>
+          <div style={{ background: "#FFF", padding: 20, borderRadius: 24, boxShadow: "0 20px 50px rgba(0,0,0,0.5)", position: "relative" }}>
+            {currentAccountQR && waInstancesStatus[currentAccountQR.id]?.qr ? (
+              <StyledQRCode raw_qr={waInstancesStatus[currentAccountQR.id].raw_qr} />
+            ) : (
+              <div style={{ width: 280, height: 280, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 16 }}>
+                <div style={{ width: 40, height: 40, border: `4px solid ${T.bg3}`, borderTopColor: T.teal, borderRadius: "50%", animation: "spin 1s linear infinite" }} />
+                <span style={{ color: "#000", fontWeight: 800, fontSize: 13 }}>Generando código QR...</span>
+              </div>
+            )}
+          </div>
 
-           <div style={{ display: "flex", gap: 12, width: "100%", marginTop: 12 }}>
-              <Btn variant="secundario" full onClick={() => setShowQRModal(false)}>Cerrar</Btn>
-              <Btn variant="primario" full onClick={() => vincularWA(currentAccountQR?.id)}>Regenerar QR</Btn>
-           </div>
+          <div style={{ display: "flex", gap: 12, width: "100%", marginTop: 12 }}>
+            <Btn variant="secundario" full onClick={() => setShowQRModal(false)}>Cerrar</Btn>
+            <Btn variant="primario" full onClick={() => vincularWA(currentAccountQR?.id)}>Regenerar QR</Btn>
+          </div>
         </div>
       </Modal>
 
       {showDelEmailModal && (
-        <ConfirmModal 
-          open 
-          onConfirm={handleEliminarEmailAcc} 
-          onClose={() => { setShowDelEmailModal(false); setSelectedEmailAcc(null); }} 
-          title={`¿Eliminar configuración de correo para ${selectedEmailAcc?.email}?`} 
+        <ConfirmModal
+          open
+          onConfirm={handleEliminarEmailAcc}
+          onClose={() => { setShowDelEmailModal(false); setSelectedEmailAcc(null); }}
+          title={`¿Eliminar configuración de correo para ${selectedEmailAcc?.email}?`}
         />
       )}
 
@@ -1860,7 +1920,7 @@ END $$;`;
                   </div>
                   <div>
                     <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 5, fontWeight: 600 }}>NÚMERO DE TARJETA</div>
-                    <input value={cardData.numero} onChange={e => setCardData(p => ({ ...p, numero: e.target.value.replace(/\D/g,"").slice(0,16).replace(/(.{4})/g,"$1 ").trim() }))} placeholder="1234 5678 9012 3456" style={{ width: "100%", background: "#161b22", border: "1px solid #30363d", borderRadius: 10, padding: "11px 14px", fontSize: 15, color: "#f0f6fc", outline: "none", fontFamily: "monospace", boxSizing: "border-box" }} />
+                    <input value={cardData.numero} onChange={e => setCardData(p => ({ ...p, numero: e.target.value.replace(/\D/g, "").slice(0, 16).replace(/(.{4})/g, "$1 ").trim() }))} placeholder="1234 5678 9012 3456" style={{ width: "100%", background: "#161b22", border: "1px solid #30363d", borderRadius: 10, padding: "11px 14px", fontSize: 15, color: "#f0f6fc", outline: "none", fontFamily: "monospace", boxSizing: "border-box" }} />
                   </div>
                   <div>
                     <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 5, fontWeight: 600 }}>NOMBRE EN LA TARJETA</div>
@@ -1869,11 +1929,11 @@ END $$;`;
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                     <div>
                       <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 5, fontWeight: 600 }}>EXPIRACIÓN</div>
-                      <input value={cardData.expiry} onChange={e => { let v = e.target.value.replace(/\D/g,"").slice(0,4); if(v.length>2) v=v.slice(0,2)+"/"+v.slice(2); setCardData(p=>({...p,expiry:v})); }} placeholder="MM/AA" style={{ width: "100%", background: "#161b22", border: "1px solid #30363d", borderRadius: 10, padding: "11px 14px", fontSize: 14, color: "#f0f6fc", outline: "none", fontFamily: "monospace", boxSizing: "border-box" }} />
+                      <input value={cardData.expiry} onChange={e => { let v = e.target.value.replace(/\D/g, "").slice(0, 4); if (v.length > 2) v = v.slice(0, 2) + "/" + v.slice(2); setCardData(p => ({ ...p, expiry: v })); }} placeholder="MM/AA" style={{ width: "100%", background: "#161b22", border: "1px solid #30363d", borderRadius: 10, padding: "11px 14px", fontSize: 14, color: "#f0f6fc", outline: "none", fontFamily: "monospace", boxSizing: "border-box" }} />
                     </div>
                     <div>
                       <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 5, fontWeight: 600 }}>CVV</div>
-                      <input value={cardData.cvv} onChange={e => setCardData(p=>({...p,cvv:e.target.value.replace(/\D/g,"").slice(0,4)}))} placeholder="•••" type="password" style={{ width: "100%", background: "#161b22", border: "1px solid #30363d", borderRadius: 10, padding: "11px 14px", fontSize: 14, color: "#f0f6fc", outline: "none", fontFamily: "monospace", boxSizing: "border-box" }} />
+                      <input value={cardData.cvv} onChange={e => setCardData(p => ({ ...p, cvv: e.target.value.replace(/\D/g, "").slice(0, 4) }))} placeholder="•••" type="password" style={{ width: "100%", background: "#161b22", border: "1px solid #30363d", borderRadius: 10, padding: "11px 14px", fontSize: 14, color: "#f0f6fc", outline: "none", fontFamily: "monospace", boxSizing: "border-box" }} />
                     </div>
                   </div>
                 </div>

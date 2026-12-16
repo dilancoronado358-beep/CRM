@@ -154,7 +154,7 @@ export const Cotizaciones = ({ db, deal, onCerrar, guardarEnSupa }) => {
 
             <div style={{ display: "flex", gap: 12 }}>
               <Btn variant="secundario" onClick={() => setShowForm(false)} full>Cancelar</Btn>
-              <Btn onClick={guardar} full style={{ background: T.teal, color: "#000" }}>Guardar y Generar</Btn>
+              <Btn onClick={guardar} full style={{ background: T.teal, color: T.btnText }}>Guardar y Generar</Btn>
             </div>
           </div>
         </Modal>

@@ -24,7 +24,11 @@ dist-ssr
 *.sw?
 
 .env
+.env.*
 
+server/tg-sessions/
+server/whatsapp-media/
+server/server_log.txt
 server/.wwebjs_auth/
 server/.wwebjs_cache/
 server/session/

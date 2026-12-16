@@ -75,7 +75,7 @@ const HtmlEmail = memo(({ html, cuerpo }) => {
   );
 });
 
-export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, cargandoFondo, setModulo, focusEmailId, setFocusEmailId }) => {
+export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, cargandoFondo, setModulo, focusEmailId, setFocusEmailId, recargar }) => {
   const [carpeta, setCarpeta] = useState("entrada");
 
   const getAvClr = (s) => {
@@ -321,13 +321,29 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
 
   const handleSync = async () => {
     const acc = db.email_accounts?.find(a => a.id === selectedAccountId) || db.email_accounts?.[0];
-    if (!acc) return;
-    await guardarEnSupa("email_accounts", { ...acc, last_sync: new Date().toISOString() });
-    toast.info("Sincronización en curso...");
+    if (!acc) {
+      toast.info("Conecta primero una cuenta de correo en Configuración.");
+      return;
+    }
+    toast.info(`Sincronizando ${acc.email}...`);
+    try {
+      const API_URL = getApiUrl(db);
+      const res = await fetch(`${API_URL}/api/email/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId: acc.id })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      if (recargar) await recargar();
+      toast.success("Bandeja sincronizada correctamente.");
+    } catch (e) {
+      toast.error("Error al sincronizar: " + e.message);
+    }
   };
 
   const msgs = selectedAccountId
-    ? db.emails
+    ? (db.emails || [])
         .filter(e => e.carpeta === carpeta && e.account_id === selectedAccountId)
         .sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
     : [];
@@ -423,25 +439,21 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
   };
 
   return (
-    <div style={{ display: "flex", height: "calc(100vh - 110px)", background: T.bg0, borderRadius: 32, overflow: "hidden", border: `1.5px solid ${T.whiteFade}10`, boxShadow: "0 30px 80px rgba(0,0,0,0.15)", position: "relative" }}>
-      {/* Background glass effect enhancement */}
-      <div style={{ position: "absolute", top: -150, right: -150, width: 400, height: 400, background: T.teal, filter: "blur(180px)", opacity: 0.1, pointerEvents: "none" }} />
-      <div style={{ position: "absolute", bottom: -150, left: -150, width: 400, height: 400, background: T.purple || "#A78BFA", filter: "blur(180px)", opacity: 0.1, pointerEvents: "none" }} />
-      
-      {/* 1. SIDEBAR (GLASS PANEL) */}
-      <div style={{ width: 260, background: "rgba(255,255,255,0.03)", backdropFilter: "blur(30px)", borderRight: `1.5px solid ${T.whiteFade}08`, display: "flex", flexDirection: "column", padding: "32px 20px" }}>
+    <div style={{ display: "flex", height: "calc(100vh - 96px)", background: T.bg1, borderRadius: 10, overflow: "hidden", border: `1px solid ${T.border}`, boxShadow: "var(--shadow-sm)", position: "relative" }}>
+      {/* 1. SIDEBAR CORREOS */}
+      <div style={{ width: 224, background: T.bg0, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", padding: "16px 12px", flexShrink: 0 }}>
         <button onClick={() => setShowRedactar(true)}
-          style={{ width: "100%", height: 48, background: "linear-gradient(135deg, #14B8A6, #0D9488)", border: "none", borderRadius: 12, color: "#fff", fontWeight: 800, fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, cursor: "pointer", transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)", boxShadow: `0 8px 20px ${T.teal}40`, marginBottom: 12 }}
-          onMouseEnter={e => { e.currentTarget.style.transform = "scale(1.02) translateY(-2px)"; e.currentTarget.style.boxShadow = `0 12px 25px ${T.teal}60`; }}
-          onMouseLeave={e => { e.currentTarget.style.transform = "scale(1) translateY(0)"; e.currentTarget.style.boxShadow = `0 8px 20px ${T.teal}40`; }}
+          style={{ width: "100%", height: 36, background: T.teal, border: "none", borderRadius: 6, color: T.btnText, fontWeight: 600, fontSize: 12.5, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, cursor: "pointer", transition: "opacity 0.15s ease", marginBottom: 16 }}
+          onMouseEnter={e => { e.currentTarget.style.opacity = "0.9"; }}
+          onMouseLeave={e => { e.currentTarget.style.opacity = "1"; }}
         >
-          <Ico k="edit" size={16} /> REDACTAR
+          <Ico k="edit" size={14} /> Redactar correo
         </button>
 
         {db.email_accounts && db.email_accounts.length > 0 && (
-          <div style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 10, fontWeight: 800, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8, paddingLeft: 4 }}>Cuenta Activa</div>
-            <Sel value={selectedAccountId} onChange={e => { setSelectedAccountId(e.target.value); setEmailFocus(null); }} style={{ width: "100%", height: 40, borderRadius: 10, fontSize: 12, background: "rgba(255,255,255,0.05)" }}>
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ fontSize: 10, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 6, paddingLeft: 2 }}>Cuenta Activa</div>
+            <Sel value={selectedAccountId} onChange={e => { setSelectedAccountId(e.target.value); setEmailFocus(null); }} style={{ width: "100%", height: 34, borderRadius: 6, fontSize: 12, background: T.bg1 }}>
               {db.email_accounts.map(acc => (
                 <option key={acc.id} value={acc.id}>{acc.email}</option>
               ))}
@@ -449,72 +461,68 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           </div>
         )}
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           {sidebarItems.map(item => {
             const act = carpeta === item.id;
             const count = item.id === "entrada" ? db.emails.filter(e => e.carpeta === "entrada" && !e.leido).length : 0;
             return (
               <div key={item.id} onClick={() => { setCarpeta(item.id); setEmailFocus(null); }}
-                style={{ height: 44, padding: "0 16px", borderRadius: 10, display: "flex", alignItems: "center", gap: 12, cursor: "pointer", background: act ? "rgba(255,255,255,0.06)" : "transparent", color: act ? T.white : T.whiteDim, transition: "all 0.2s" }}
-                onMouseEnter={e => { if (!act) e.currentTarget.style.background = "rgba(255,255,255,0.03)"; }}
+                style={{ height: 34, padding: "0 10px", borderRadius: 6, display: "flex", alignItems: "center", gap: 9, cursor: "pointer", background: act ? T.bg1 : "transparent", border: act ? `1px solid ${T.border}` : "1px solid transparent", color: act ? T.white : T.whiteOff, transition: "all 0.15s" }}
+                onMouseEnter={e => { if (!act) e.currentTarget.style.background = T.bg2; }}
                 onMouseLeave={e => { if (!act) e.currentTarget.style.background = "transparent"; }}
               >
-                <Ico k={item.icon} size={18} style={{ color: act ? T.teal : T.whiteFade }} />
-                <span style={{ fontSize: 13, fontWeight: act ? 700 : 500, flex: 1 }}>{t(item.label)}</span>
-                {count > 0 && <span style={{ background: T.teal, color: "#fff", borderRadius: 99, padding: "2px 8px", fontSize: 10, fontWeight: 800 }}>{count}</span>}
+                <Ico k={item.icon} size={14} style={{ color: act ? T.white : T.whiteDim }} />
+                <span style={{ fontSize: 12.5, fontWeight: act ? 600 : 500, flex: 1 }}>{t(item.label)}</span>
+                {count > 0 && <span style={{ background: T.teal, color: T.btnText, borderRadius: 99, padding: "1px 7px", fontSize: 10, fontWeight: 600 }}>{count}</span>}
               </div>
             );
           })}
         </div>
 
-        <div style={{ marginTop: "auto", background: "rgba(255,255,255,0.03)", borderRadius: 16, padding: 16, border: `1px solid ${T.whiteFade}05` }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-            <div style={{ width: 8, height: 8, borderRadius: "50%", background: T.green, boxShadow: `0 0 10px ${T.green}` }} />
-            <span style={{ fontSize: 11, fontWeight: 700, color: T.white }}>Servicio Activo</span>
+        <div style={{ marginTop: "auto", background: T.bg1, borderRadius: 8, padding: "10px 12px", border: `1px solid ${T.border}` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
+            <div style={{ width: 6, height: 6, borderRadius: "50%", background: T.green }} />
+            <span style={{ fontSize: 11, fontWeight: 600, color: T.white }}>Servicio Activo</span>
           </div>
-          <div style={{ fontSize: 10, color: T.whiteDim, lineHeight: 1.4 }}>IMAP/SMTP sincronizado vía OAuth 2.0</div>
+          <div style={{ fontSize: 10.5, color: T.whiteDim, lineHeight: 1.35 }}>IMAP/SMTP sincronizado</div>
         </div>
       </div>
 
       {/* 2. LISTA DE MENSAJES */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", borderRight: "none", transition: "all 0.4s cubic-bezier(0.16, 1, 0.3, 1)" }}>
-        <div style={{ height: 64, borderBottom: `1px solid ${T.whiteFade}08`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 24px", background: "rgba(255,255,255,0.01)" }}>
-          <div style={{ fontSize: 15, fontWeight: 900, color: T.white, letterSpacing: "-0.01em" }}>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: T.bg1 }}>
+        <div style={{ height: 48, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 18px" }}>
+          <div style={{ fontSize: 14, fontWeight: 600, color: T.white, letterSpacing: "-0.01em" }}>
             {carpeta === "entrada" ? "Bandeja de Entrada" : carpeta === "enviados" ? "Enviados" : "Borradores"}
           </div>
-          <button onClick={handleSync} style={{ background: "transparent", border: "none", color: T.whiteDim, cursor: "pointer", transition: "transform 0.5s ease" }}
-            onMouseEnter={e => e.currentTarget.style.transform = "rotate(180deg)"}
-            onMouseLeave={e => e.currentTarget.style.transform = "rotate(0)"}>
-            <Ico k="refresh" size={16} />
+          <button onClick={handleSync} style={{ background: "transparent", border: `1px solid ${T.border}`, borderRadius: 6, padding: "5px 9px", color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 500 }}>
+            <Ico k="refresh" size={13} /> Sincronizar
           </button>
         </div>
 
         {/* 2.1 TOOLBAR DE ACCIONES MASIVAS */}
-        <div style={{ height: 48, borderBottom: `1px solid ${T.whiteFade}10`, display: "flex", alignItems: "center", padding: "0 16px", background: selectedIds.length > 0 ? "rgba(20,184,166,0.1)" : "transparent", transition: "all 0.3s" }}>
-          <div onClick={seleccionarTodo} style={{ width: 18, height: 18, border: `1.5px solid ${selectedIds.length === msgs.length && msgs.length > 0 ? T.teal : T.whiteFade}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", marginRight: 20, background: selectedIds.length === msgs.length && msgs.length > 0 ? T.teal : "transparent" }}>
-            {selectedIds.length === msgs.length && msgs.length > 0 && <Ico k="check" size={12} color="#fff" />}
+        <div style={{ height: 38, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", padding: "0 18px", background: selectedIds.length > 0 ? T.bg2 : T.bg0, transition: "background 0.15s" }}>
+          <div onClick={seleccionarTodo} style={{ width: 15, height: 15, border: `1.5px solid ${selectedIds.length === msgs.length && msgs.length > 0 ? T.teal : T.borderHi}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", marginRight: 14, background: selectedIds.length === msgs.length && msgs.length > 0 ? T.teal : T.bg1 }}>
+            {selectedIds.length === msgs.length && msgs.length > 0 && <Ico k="check_plain" size={10} style={{ color: T.btnText }} />}
           </div>
           
           {selectedIds.length > 0 ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: T.white, marginRight: 8 }}>{selectedIds.length} seleccionados</span>
-              <button onClick={eliminarSeleccionados} style={{ background: "none", border: "none", color: T.red, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700 }}><Ico k="trash" size={14} /> Eliminar</button>
-              <button onClick={() => marcarSeleccionadosLeidos(true)} style={{ background: "none", border: "none", color: T.teal, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700 }}><Ico k="eye" size={14} /> Marcar leído</button>
-              <button onClick={() => setSelectedIds([])} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", fontSize: 12, fontWeight: 700 }}>Cancelar</button>
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: T.white }}>{selectedIds.length} seleccionados</span>
+              <button onClick={eliminarSeleccionados} style={{ background: "none", border: "none", color: T.red, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 500 }}><Ico k="trash" size={13} /> Eliminar</button>
+              <button onClick={() => marcarSeleccionadosLeidos(true)} style={{ background: "none", border: "none", color: T.white, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 500 }}><Ico k="eye" size={13} /> Marcar leído</button>
+              <button onClick={() => setSelectedIds([])} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", fontSize: 12, fontWeight: 500 }}>Cancelar</button>
             </div>
           ) : (
-            <div style={{ display: "flex", alignItems: "center", gap: 16, color: T.whiteDim }}>
-              <button onClick={handleSync} style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600 }}><Ico k="refresh" size={14} /> Sincronizar</button>
-            </div>
+            <div style={{ fontSize: 11.5, color: T.whiteDim }}>{msgs.length} mensajes</div>
           )}
         </div>
 
-        <div style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}>
+        <div style={{ flex: 1, overflowY: "auto" }}>
           {cargandoFondo && msgs.length === 0 ? (
             <div style={{ display: "flex", flexDirection: "column" }}>
-              {[1, 2, 3, 4, 5, 6, 7, 8].map(i => <div key={i} style={{ height: 42, borderBottom: `1px solid ${T.whiteFade}10`, animation: "pulse 1.5s infinite" }} />)}
+              {[1, 2, 3, 4, 5, 6, 7, 8].map(i => <div key={i} style={{ height: 40, borderBottom: `1px solid ${T.border}`, animation: "pulse 1.5s infinite" }} />)}
             </div>
-          ) : msgs.length === 0 ? <Vacio text="No hay mensajes" /> : msgs.map(e => {
+          ) : msgs.length === 0 ? <div style={{ padding: 20 }}><Vacio text="No hay mensajes en esta carpeta." /></div> : msgs.map(e => {
             const isSel = emailFocus?.id === e.id;
             const isChecked = selectedIds.includes(e.id);
             const deStr = (carpeta === "entrada" ? e.de : e.para) || "Sin remitente";
@@ -524,45 +532,41 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
                 style={{ 
                   display: "flex",
                   alignItems: "center",
-                  padding: "0 16px",
-                  height: 42,
+                  padding: "0 18px",
+                  height: 40,
                   cursor: "pointer",
-                  background: isChecked ? "rgba(20,184,166,0.08)" : isSel ? "rgba(255,255,255,0.05)" : "transparent",
-                  borderBottom: `1px solid ${T.whiteFade}05`,
+                  background: isChecked ? T.bg2 : isSel ? T.bg2 : !e.leido ? T.bg1 : T.bg0,
+                  borderBottom: `1px solid ${T.border}`,
                   transition: "background 0.1s",
-                  fontSize: 13,
+                  fontSize: 12.5,
                   position: "relative",
                   color: !e.leido ? T.white : T.whiteOff
                 }}
-                onMouseEnter={e => { if (!isSel && !isChecked) e.currentTarget.style.background = "rgba(255,255,255,0.02)"; }}
-                onMouseLeave={e => { if (!isSel && !isChecked) e.currentTarget.style.background = "transparent"; }}
+                onMouseEnter={ev => { if (!isSel && !isChecked) ev.currentTarget.style.background = T.bg2; }}
+                onMouseLeave={ev => { if (!isSel && !isChecked) ev.currentTarget.style.background = !e.leido ? T.bg1 : T.bg0; }}
               >
-                {!e.leido && (
-                  <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 3, background: T.teal }} />
-                )}
-
-                {/* GMAIL-STYLE ICONS */}
-                <div style={{ display: "flex", gap: 12, marginRight: 16, color: T.whiteFade, alignItems: "center" }}>
+                {/* CHECKBOX & UNREAD DOT */}
+                <div style={{ display: "flex", gap: 10, marginRight: 14, color: T.whiteFade, alignItems: "center", flexShrink: 0 }}>
                   <div onClick={(ev) => { ev.stopPropagation(); toggleSeleccion(e.id); }} 
-                    style={{ width: 14, height: 14, border: `1.5px solid ${isChecked ? T.teal : T.whiteFade}`, borderRadius: 3, display: "flex", alignItems: "center", justifyContent: "center", background: isChecked ? T.teal : "transparent", transition: "all 0.2s" }}>
-                    {isChecked && <Ico k="check" size={10} color="#fff" />}
+                    style={{ width: 15, height: 15, border: `1.5px solid ${isChecked ? T.teal : T.borderHi}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", background: isChecked ? T.teal : T.bg1, transition: "all 0.15s" }}>
+                    {isChecked && <Ico k="check_plain" size={10} style={{ color: T.btnText }} />}
                   </div>
-                  <Ico k="star" size={14} style={{ opacity: 0.4 }} />
+                  <div style={{ width: 6, height: 6, borderRadius: "50%", background: !e.leido ? T.teal : "transparent" }} />
                 </div>
 
                 {/* SENDER */}
-                <div style={{ width: 160, fontWeight: !e.leido ? 800 : 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginRight: 16 }}>
+                <div style={{ width: 156, fontWeight: !e.leido ? 600 : 400, color: !e.leido ? T.white : T.whiteOff, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginRight: 14 }}>
                   {deStr.split("@")[0]}
                 </div>
 
                 {/* CONTENT (Subject - Snippet) */}
-                <div style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  <span style={{ fontWeight: !e.leido ? 800 : 600, color: T.white }}>{e.asunto}</span>
-                  <span style={{ color: T.whiteDim, marginLeft: 8, opacity: 0.6 }}>— {e.cuerpo}</span>
+                <div style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingRight: 16 }}>
+                  <span style={{ fontWeight: !e.leido ? 600 : 500, color: !e.leido ? T.white : T.whiteOff }}>{e.asunto}</span>
+                  <span style={{ color: T.whiteDim, marginLeft: 8, fontWeight: 400 }}>— {e.cuerpo}</span>
                 </div>
 
                 {/* DATE */}
-                <div style={{ width: 80, textAlign: "right", fontSize: 11, fontWeight: 700, color: T.whiteDim, opacity: 0.6, flexShrink: 0 }}>
+                <div style={{ width: 76, textAlign: "right", fontSize: 11, fontWeight: !e.leido ? 600 : 400, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
                   {fdate(e.fecha)}
                 </div>
               </div>
@@ -701,8 +705,8 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
              {/* TOOLBAR MODERNA */}
              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px", background: "rgba(255,255,255,0.03)", borderBottom: `1.5px solid ${T.whiteFade}08`, backdropFilter: "blur(10px)", flexWrap: "wrap" }}>
                <div style={{ display: "flex", background: "rgba(0,0,0,0.2)", borderRadius: 8, padding: 2, gap: 1 }}>
-                 <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "texto" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "texto" ? T.teal : "transparent", color: f.tipo === "texto" ? "#000" : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>VISUAL</button>
-                 <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "html" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "html" ? T.teal : "transparent", color: f.tipo === "html" ? "#000" : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>CODE</button>
+                 <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "texto" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "texto" ? T.teal : "transparent", color: f.tipo === "texto" ? T.btnText : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>VISUAL</button>
+                 <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "html" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "html" ? T.teal : "transparent", color: f.tipo === "html" ? T.btnText : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>CODE</button>
                </div>
 
                <div style={{ width: 1, height: 16, background: T.whiteFade }} />
@@ -713,7 +717,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
                    { k: "italic", cmd: "italic" },
                    { k: "underline", cmd: "underline" },
                  ].map(b => (
-                   <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? "#000" : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
+                   <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? T.btnText : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
                  ))}
                </div>
 
@@ -725,7 +729,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
                    { k: "align-center", cmd: "justifyCenter" },
                    { k: "align-right", cmd: "justifyRight" },
                  ].map(b => (
-                   <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? "#000" : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
+                   <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? T.btnText : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
                  ))}
                </div>
                
@@ -816,7 +820,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
 
           <div style={{ display: "flex", gap: 12, marginTop: 12 }}>
             <Btn variant="secundario" onClick={() => setShowConv(false)} full>Cancelar</Btn>
-            <Btn onClick={handleConvert} full style={{ background: T.teal, color: "#000" }}>Crear Lead ahora</Btn>
+            <Btn onClick={handleConvert} full style={{ background: T.teal, color: T.btnText }}>Crear Lead ahora</Btn>
           </div>
         </div>
       </Modal>

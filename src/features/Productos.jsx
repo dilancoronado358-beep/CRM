@@ -42,6 +42,39 @@ export const Productos = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
     await eliminarDeSupa("productos", id);
   };
 
+  if (showForm) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
+          <Btn variant="secundario" onClick={() => { setShowForm(false); setEditando(null); }}>
+            <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} /> Volver al Catálogo
+          </Btn>
+          <div>
+            <div style={{ fontSize: 11, color: T.whiteDim, fontWeight: 500 }}>Catálogo de Productos / {editando ? "Editar" : "Nuevo"}</div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>{editando ? "Editar Producto" : "Nuevo Producto"}</h2>
+          </div>
+        </div>
+        <Tarjeta style={{ maxWidth: 720, padding: 24 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            <Campo label="Código SKU *"><Inp value={f.sku} onChange={s("sku")} placeholder="Ej. LCF-PRO-1Y" style={{ fontFamily: "monospace" }} /></Campo>
+            <Campo label="Nombre del Producto *"><Inp value={f.nombre} onChange={s("nombre")} /></Campo>
+            <Campo label="Descripción Corta" col={2}><Inp value={f.descripcion} onChange={s("descripcion")} rows={2} /></Campo>
+            <Campo label="Precio Unitario ($) *"><Inp type="number" value={f.precio} onChange={s("precio")} /></Campo>
+            <Campo label="Categoría"><Inp value={f.categoria} onChange={s("categoria")} placeholder="Suscripción, Servicio, Hardware..." /></Campo>
+          </div>
+          <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 8 }}>
+            <input type="checkbox" id="activo" checked={f.activo} onChange={s("activo")} style={{ accentColor: T.teal }} />
+            <label htmlFor="activo" style={{ fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>Producto Activo (Visible para cotizar)</label>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20, paddingTop: 14, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => { setShowForm(false); setEditando(null); }}>Cancelar</Btn>
+            <Btn onClick={guardar} disabled={!f.nombre.trim() || !f.sku.trim() || f.precio < 0}>Guardar Producto</Btn>
+          </div>
+        </Tarjeta>
+      </div>
+    );
+  }
+
   return (
     <div>
       <EncabezadoSeccion title="Catálogo de Productos" sub={`${totalActivos} productos/servicios activos para cotizar`}
@@ -81,24 +114,6 @@ export const Productos = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           </tbody>
         </table>
       </Tarjeta>
-
-      <Modal open={showForm} onClose={() => { setShowForm(false); setEditando(null); }} title={editando ? "Editar Producto" : "Nuevo Producto"} width={600}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-          <Campo label="Código SKU *"><Inp value={f.sku} onChange={s("sku")} placeholder="Ej. LCF-PRO-1Y" style={{ fontFamily: "monospace" }} /></Campo>
-          <Campo label="Nombre del Producto *"><Inp value={f.nombre} onChange={s("nombre")} /></Campo>
-          <Campo label="Descripción Corta" col={2}><Inp value={f.descripcion} onChange={s("descripcion")} rows={2} /></Campo>
-          <Campo label="Precio Unitario ($) *"><Inp type="number" value={f.precio} onChange={s("precio")} /></Campo>
-          <Campo label="Categoría"><Inp value={f.categoria} onChange={s("categoria")} placeholder="Suscripción, Servicio, Hardware..." /></Campo>
-        </div>
-        <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 8 }}>
-          <input type="checkbox" id="activo" checked={f.activo} onChange={s("activo")} style={{ accentColor: T.teal }} />
-          <label htmlFor="activo" style={{ fontSize: 13, color: T.whiteOff, cursor: "pointer" }}>Producto Activo (Visible para cotizar)</label>
-        </div>
-        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 24 }}>
-          <Btn variant="secundario" onClick={() => { setShowForm(false); setEditando(null); }}>Cancelar</Btn>
-          <Btn onClick={guardar} disabled={!f.nombre.trim() || !f.sku.trim() || f.precio < 0}>Guardar Producto</Btn>
-        </div>
-      </Modal>
     </div>
   );
 };

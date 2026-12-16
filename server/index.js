@@ -34,6 +34,17 @@ const syncingAccounts = {};
 let latestQRUrl = "";
 let clientReady = false;
 
+// Caché en memoria (LRU simple, máx. 150 items) para que audios/imágenes/videos carguen al instante al cambiar de pestaña
+const mediaCache = new Map();
+function cacheMedia(id, payload) {
+  if (!id || !payload?.mediaData) return;
+  if (mediaCache.size >= 150) {
+    const firstKey = mediaCache.keys().next().value;
+    if (firstKey) mediaCache.delete(firstKey);
+  }
+  mediaCache.set(id, payload);
+}
+
 
 // Configuración AI
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || "";
@@ -238,6 +249,7 @@ app.post('/api/admin/create-user', async (req, res) => {
 });
 const server = http.createServer(app);
 const io = new Server(server, {
+  maxHttpBufferSize: 50 * 1024 * 1024, // 50 MB para fotos, videos, audios y documentos
   cors: {
     origin: '*',
   }
@@ -287,9 +299,6 @@ async function initWhatsAppAccount(acc) {
   // Cada cuenta usa su propia carpeta de sesión aislada
   const client = new Client({
     authStrategy: new LocalAuth({ clientId: accountId }),
-    webVersionCache: {
-      type: 'local'
-    },
     puppeteer: {
       headless: true,
       args: [
@@ -306,6 +315,10 @@ async function initWhatsAppAccount(acc) {
 
   const instance = { client, ready: false, qr: "", orgId, accountId };
   whatsappInstances[accountId] = instance;
+
+  client.on('loading_screen', (percent, message) => {
+    logFile(`⏳ [WA Loading] ${accountId}: ${percent}% - ${message}`);
+  });
 
   client.on('qr', async (qr) => {
     try {
@@ -359,10 +372,21 @@ async function initWhatsAppAccount(acc) {
     try {
       logFile(`📋 [WA] Sincronizando chats desde WhatsApp para ${accountId}...`);
       const rawChats = await client.getChats();
+      const myWid = client.info?.wid?._serialized || '';
+      const myUser = client.info?.wid?.user || '';
+      const isValidChatId = (cid) => {
+        if (!cid) return false;
+        if (cid === 'status@broadcast') return false;
+        if (cid.endsWith('@newsletter') || cid.endsWith('@broadcast')) return false;
+        if (myWid && cid === myWid) return false;
+        if (myUser && cid.split('@')[0] === myUser) return false;
+        return true;
+      };
+
       let inserted = 0;
       for (const chat of rawChats.slice(0, 50)) {
-        if (chat.id._serialized === 'status@broadcast') continue;
-        const chatId = chat.id._serialized;
+        const chatId = chat.id?._serialized;
+        if (!isValidChatId(chatId)) continue;
         const { data: existing } = await supabase
           .from('whatsapp_messages').select('id').eq('chat_id', chatId).eq('account_id', accountId).limit(1);
         if (!existing || existing.length === 0) {
@@ -390,25 +414,51 @@ async function initWhatsAppAccount(acc) {
   client.on('auth_failure', (msg) => logFile(`❌ [WA] Fallo de autenticación en ${accountId}: ${msg}`));
 
   client.on('message_create', async (msg) => {
-    if (msg.isStatus || msg.from === 'status@broadcast') return;
+    if (msg.isStatus || msg.from === 'status@broadcast' || msg.to === 'status@broadcast') return;
 
     const finalChatId = msg.fromMe ? msg.to : msg.from;
+    const myWid = client.info?.wid?._serialized || '';
+    const myUser = client.info?.wid?.user || '';
+    if (!finalChatId || finalChatId.endsWith('@newsletter') || finalChatId.endsWith('@broadcast')) return;
+    if ((myWid && finalChatId === myWid) || (myUser && finalChatId.split('@')[0] === myUser)) return;
+
     logFile(`📩 [WA] ${msg.fromMe ? 'ENVIADO' : 'RECIBIDO'} en ${accountId} | OrgRoom: org_${orgId} | Chat: ${finalChatId} | "${(msg.body||'').substring(0,50)}"`);
 
     const activeDealId = await getActiveDealId(finalChatId);
 
-    // Extraer nombre e información del contacto
+    // Extraer nombre e información del destinatario/chat (NO del propio usuario cuando fromMe === true)
     let contactName = null;
-    let contactNumber = null;
+    let contactNumber = finalChatId.split('@')[0];
     try {
-      const contact = await msg.getContact();
-      contactName = contact.name || contact.pushname || contact.shortName || null;
-      contactNumber = contact.number || null;
+      const chatObj = await msg.getChat();
+      if (chatObj?.name) contactName = chatObj.name;
+      if (!msg.fromMe) {
+        const contact = await msg.getContact();
+        contactName = contactName || contact.name || contact.pushname || contact.shortName || null;
+        if (contact.number) contactNumber = contact.number;
+      }
     } catch (err) { }
 
     let finalId = msg.id?._serialized;
     if (!finalId) {
       finalId = typeof msg.id === 'string' ? msg.id : `msg_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+    }
+
+    let mediaDataUrl = null;
+    let mediaMime = null;
+    let mediaFilename = null;
+    if (msg.hasMedia && ['ptt', 'audio', 'image', 'video', 'sticker', 'document'].includes(msg.type)) {
+      try {
+        const media = await msg.downloadMedia();
+        if (media && media.data && media.data.length < 18 * 1024 * 1024) {
+          mediaMime = media.mimetype || (msg.type === 'document' ? 'application/pdf' : msg.type === 'video' ? 'video/mp4' : msg.type === 'image' || msg.type === 'sticker' ? 'image/jpeg' : 'audio/ogg; codecs=opus');
+          mediaDataUrl = `data:${mediaMime};base64,${media.data}`;
+          mediaFilename = media.filename || (msg.type === 'document' ? (msg.body || 'documento.pdf') : msg.type === 'video' ? 'video.mp4' : msg.type === 'image' ? 'imagen.jpg' : 'nota_de_voz.ogg');
+          cacheMedia(finalId, { mediaData: mediaDataUrl, mimeType: mediaMime, fileName: mediaFilename, type: msg.type });
+        }
+      } catch (mErr) {
+        logFile(`⚠️ [WA DownloadMedia Live] ${accountId}: ${mErr.message}`);
+      }
     }
 
     const msgData = {
@@ -419,6 +469,11 @@ async function initWhatsAppAccount(acc) {
       timestamp: msg.timestamp || msg.t || Math.floor(Date.now() / 1000),
       ack: msg.ack || 0,
       has_media: msg.hasMedia || false,
+      hasMedia: msg.hasMedia || false,
+      type: msg.type || 'chat',
+      mediaData: mediaDataUrl,
+      mimeType: mediaMime,
+      fileName: mediaFilename,
       deal_id: activeDealId || null,
       account_id: accountId,
       contact_name: contactName,
@@ -617,6 +672,149 @@ app.post('/api/internal/trigger-webhook', async (req, res) => {
   res.json({ ok: true });
 });
 
+// Endpoint proxy para ejecutar webhooks de automatizaciones sin bloqueo CORS
+app.post('/api/internal/run-webhook', async (req, res) => {
+  const { url, payload } = req.body || {};
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return res.status(400).json({ ok: false, error: "URL de webhook inválida" });
+  }
+  try {
+    const response = await axios.post(url, payload || {}, { timeout: 8000 });
+    res.json({ ok: true, status: response.status });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: e.message });
+  }
+});
+
+// Endpoint HTTP para envío automático de WhatsApp desde Automatizaciones
+app.post('/api/whatsapp/send', async (req, res) => {
+  const { accountId, phone, text, dealId, org_id } = req.body || {};
+  if (!phone || !text) {
+    return res.status(400).json({ ok: false, error: "Faltan teléfono o mensaje" });
+  }
+  try {
+    let accId = accountId;
+    let instance = accId ? whatsappInstances[accId] : null;
+    const isInstReady = (inst) => !!(inst && (inst.ready || inst.waReady));
+    if (!isInstReady(instance)) {
+      const readyEntry = Object.entries(whatsappInstances).find(([, inst]) => isInstReady(inst));
+      if (readyEntry) {
+        accId = readyEntry[0];
+        instance = readyEntry[1];
+      }
+    }
+    if (!isInstReady(instance)) {
+      return res.status(503).json({ ok: false, error: "No hay canal de WhatsApp conectado" });
+    }
+
+    const rawStr = String(phone).trim();
+    let cleanPhone = rawStr.replace(/\D/g, '');
+    if (cleanPhone.length === 10 && cleanPhone.startsWith('0')) {
+      cleanPhone = '593' + cleanPhone.slice(1);
+    }
+    const phoneTail = cleanPhone.slice(-9);
+
+    let targetId = rawStr.includes('@') ? rawStr : `${cleanPhone}@c.us`;
+    const candidateIds = [];
+
+    if (instance.provider !== 'meta' && instance.client) {
+      if (rawStr.includes('@')) candidateIds.push(rawStr);
+
+      // 1. Buscar si ya existe un chat en vivo (@lid o @c.us) para este número
+      try {
+        const waChats = await instance.client.getChats();
+        const lidIds = (waChats || []).map(c => c?.id?._serialized).filter(id => id && id.endsWith('@lid'));
+        const lidToPhone = new Map();
+        if (lidIds.length > 0 && typeof instance.client.getContactLidAndPhone === 'function') {
+          try {
+            const resolved = await instance.client.getContactLidAndPhone(lidIds);
+            (resolved || []).forEach(r => {
+              if (r?.lid && r?.pn) lidToPhone.set(r.lid, String(r.pn).split('@')[0].replace(/\D/g, ''));
+            });
+          } catch (_) {}
+        }
+        const matchedChat = (waChats || []).find(c => {
+          const cid = c?.id?._serialized || '';
+          if (!cid || cid.endsWith('@g.us') || cid.endsWith('@newsletter') || cid.endsWith('@broadcast')) return false;
+          const userDigits = String(c?.id?.user || cid.split('@')[0]).replace(/\D/g, '');
+          const resolvedPn = lidToPhone.get(cid) || userDigits;
+          return (cleanPhone && (resolvedPn === cleanPhone || userDigits === cleanPhone)) ||
+                 (phoneTail.length >= 8 && (resolvedPn.endsWith(phoneTail) || userDigits.endsWith(phoneTail)));
+        });
+        if (matchedChat?.id?._serialized) {
+          candidateIds.push(matchedChat.id._serialized);
+        }
+      } catch (_) {}
+
+      // 2. Resolver LID directo desde el número (evita "No LID for user" en WA Web moderno)
+      if (typeof instance.client.getContactLidAndPhone === 'function' && cleanPhone) {
+        try {
+          const resLid = await instance.client.getContactLidAndPhone([`${cleanPhone}@c.us`]);
+          if (resLid?.[0]?.lid) candidateIds.push(resLid[0].lid);
+          if (resLid?.[0]?.pn) {
+            const pnStr = String(resLid[0].pn);
+            candidateIds.push(pnStr.includes('@') ? pnStr : `${pnStr.replace(/\D/g, '')}@c.us`);
+          }
+        } catch (_) {}
+      }
+
+      // 3. Resolver via getNumberId
+      if (cleanPhone) {
+        try {
+          const numId = await instance.client.getNumberId(cleanPhone);
+          if (numId?._serialized) candidateIds.push(numId._serialized);
+        } catch (_) {}
+        candidateIds.push(`${cleanPhone}@c.us`);
+      }
+    }
+
+    const uniqueTargets = [...new Set(candidateIds.filter(Boolean))];
+    if (uniqueTargets.length === 0) uniqueTargets.push(targetId);
+
+    let sentId = `auto_${Date.now()}`;
+    if (instance.provider === 'meta') {
+      const metaRes = await sendMetaMessage(instance, cleanPhone, text);
+      if (metaRes?.messages?.[0]?.id) sentId = metaRes.messages[0].id;
+    } else {
+      let lastErr = null;
+      let sentMsg = null;
+      for (const tid of uniqueTargets) {
+        try {
+          sentMsg = await instance.client.sendMessage(tid, text);
+          targetId = tid;
+          break;
+        } catch (err) {
+          lastErr = err;
+          logFile(`⚠️ [API WA Auto] Falló envío a ${tid}: ${err.message}`);
+        }
+      }
+      if (!sentMsg) throw lastErr || new Error("No se pudo enviar el mensaje de WhatsApp al destinatario");
+      if (sentMsg?.id?._serialized) sentId = sentMsg.id._serialized;
+    }
+
+    const msgRecord = {
+      id: sentId,
+      chat_id: targetId,
+      body: text,
+      from_me: true,
+      timestamp: Math.floor(Date.now() / 1000),
+      ack: 1,
+      deal_id: dealId || null,
+      account_id: accId,
+      org_id: org_id || instance.org_id || null
+    };
+    await supabase.from('whatsapp_messages').upsert(msgRecord, { onConflict: 'id' });
+    if (msgRecord.org_id) {
+      io.to(`org_${msgRecord.org_id}`).emit('whatsapp_message', { ...msgRecord, accountId: accId, fromMe: true });
+    }
+    logFile(`✅ [API WA Auto] Enviado a ${targetId} vía ${accId}`);
+    res.json({ ok: true, id: sentId, to: targetId, accountId: accId });
+  } catch (e) {
+    logFile(`❌ [API WA Auto] Error: ${e.message}`);
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 async function loadAutoRules() {
   try {
     console.log("📡 Conectando a Supabase para cargar reglas...");
@@ -725,12 +923,12 @@ io.on('connection', (socket) => {
   socket.on('get_whatsapp_chats', async (data) => {
     const { accountId } = data;
     const instance = whatsappInstances[accountId];
-    if (!instance || !instance.waReady) return;
+    if (!instance || (!instance.waReady && !instance.ready)) return;
 
     try {
-      // SOLO cargar chats desde la base de datos del CRM.
-      // No leemos el historial de WhatsApp - empezamos desde cero
-      // y se van acumulando los chats conforme lleguen/se envíen mensajes.
+      const uniqueChats = new Map();
+
+      // 1. Cargar chats desde la base de datos del CRM
       const { data: msgs } = await supabase
         .from('whatsapp_messages')
         .select('chat_id, body, timestamp, contact_name, contact_number')
@@ -738,27 +936,161 @@ io.on('connection', (socket) => {
         .order('timestamp', { ascending: false })
         .limit(200);
 
-      let list = [];
+      const myWid = instance.client?.info?.wid?._serialized || '';
+      const myUser = instance.client?.info?.wid?.user || '';
+      const isAllowedChat = (cid) => {
+        if (!cid) return false;
+        if (cid === 'status@broadcast') return false;
+        if (cid.endsWith('@newsletter') || cid.endsWith('@broadcast')) return false;
+        if (myWid && cid === myWid) return false;
+        if (myUser && cid.split('@')[0] === myUser) return false;
+        return true;
+      };
+
       if (msgs && msgs.length > 0) {
-        const uniqueChats = new Map();
         msgs.forEach(m => {
+          if (!isAllowedChat(m.chat_id)) return;
           if (!uniqueChats.has(m.chat_id)) {
-            const phoneNum = m.contact_number || m.chat_id.split('@')[0];
+            const rawCid = String(m.chat_id).split('@')[0].replace(/\D/g, '');
+            const savedNum = String(m.contact_number || '').replace(/\D/g, '');
+            const isRealSaved = m.chat_id.endsWith('@c.us')
+              ? rawCid
+              : (savedNum && savedNum !== rawCid ? savedNum : '');
             uniqueChats.set(m.chat_id, {
-              id: { _serialized: m.chat_id, user: phoneNum },
-              name: m.contact_name || phoneNum,
-              timestamp: m.timestamp,
-              lastMessage: { body: m.body }
+              id: { _serialized: m.chat_id, user: rawCid },
+              phone: isRealSaved,
+              name: m.contact_name || isRealSaved || rawCid,
+              timestamp: m.timestamp || 0,
+              lastMessage: { body: m.body || "" }
             });
           }
         });
-        list = Array.from(uniqueChats.values());
       }
 
+      // 2. Complementar con chats en vivo desde WhatsApp Web (solo chats reales, sin estados, canales ni chat propio)
+      if (instance.client) {
+        try {
+          const waChats = await instance.client.getChats();
+          const filteredChats = (waChats || [])
+            .filter(c => isAllowedChat(c?.id?._serialized))
+            .slice(0, 40);
+
+          // Resolver números de teléfono reales para chats @lid
+          const lidMap = new Map();
+          const lidIds = filteredChats.map(c => c.id._serialized).filter(id => id.endsWith('@lid'));
+          if (lidIds.length > 0 && typeof instance.client.getContactLidAndPhone === 'function') {
+            try {
+              const resolved = await instance.client.getContactLidAndPhone(lidIds);
+              (resolved || []).forEach((r, idx) => {
+                const pnStr = r?.pn || '';
+                const cleanPn = String(pnStr).split('@')[0].replace(/\D/g, '');
+                const origLid = r?.lid || lidIds[idx];
+                const lidDigits = String(origLid || '').split('@')[0].replace(/\D/g, '');
+                if (cleanPn && cleanPn !== lidDigits) {
+                  if (origLid) lidMap.set(origLid, cleanPn);
+                  if (lidIds[idx]) lidMap.set(lidIds[idx], cleanPn);
+                }
+              });
+            } catch (lidErr) {
+              logFile(`⚠️ [WA LID Resolve] ${accountId}: ${lidErr.message}`);
+            }
+          }
+
+          for (const c of filteredChats) {
+            const cid = c.id._serialized;
+            const lidDigits = String(c.id.user || cid.split('@')[0]).replace(/\D/g, '');
+            const existing = uniqueChats.get(cid);
+            const ts = c.timestamp || c.lastMessage?.timestamp || 0;
+            const body = c.lastMessage?.body || (c.lastMessage?.hasMedia ? '📎 Archivo multimedia' : '');
+            const name = c.name || c.id.user || cid.split('@')[0];
+
+            let realPhone = cid.endsWith('@c.us') ? lidDigits : (lidMap.get(cid) || existing?.phone || '');
+            if (!realPhone && cid.endsWith('@lid')) {
+              try {
+                const ct = await c.getContact();
+                const num = String(ct?.number || '').replace(/\D/g, '');
+                if (num && num !== lidDigits) realPhone = num;
+                else if (typeof ct?.getFormattedNumber === 'function') {
+                  const fmt = String(await ct.getFormattedNumber()).replace(/\D/g, '');
+                  if (fmt && fmt !== lidDigits) realPhone = fmt;
+                }
+              } catch (_) { }
+            }
+            // Nunca asignar el ID @lid como número de teléfono real
+            if (cid.endsWith('@lid') && realPhone === lidDigits) realPhone = '';
+
+            // Persistir el teléfono real en whatsapp_messages para futuras cargas
+            if (cid.endsWith('@lid') && realPhone) {
+              supabase.from('whatsapp_messages')
+                .update({ contact_number: realPhone })
+                .eq('chat_id', cid)
+                .eq('account_id', accountId)
+                .then(() => {}).catch(() => {});
+            }
+
+            if (!existing || ts >= (existing.timestamp || 0)) {
+              uniqueChats.set(cid, {
+                id: { _serialized: cid, user: c.id.user || cid.split('@')[0] },
+                phone: realPhone || existing?.phone || '',
+                name,
+                timestamp: ts,
+                unreadCount: c.unreadCount || 0,
+                lastMessage: { body: body || existing?.lastMessage?.body || "" }
+              });
+            } else if (existing && realPhone) {
+              existing.phone = realPhone;
+            }
+          }
+        } catch (waErr) {
+          logFile(`⚠️ [WA Live GetChats] ${accountId}: ${waErr.message}`);
+        }
+      }
+
+      const list = Array.from(uniqueChats.values()).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       socket.emit('whatsapp_chats_list', { accountId, chats: list });
     } catch (e) {
       logFile(`❌ [WA GetChats Error] ${accountId}: ${e.message}`);
       socket.emit('whatsapp_chats_list', { accountId, chats: [] });
+    }
+  });
+
+  socket.on('whatsapp_resolve_phone', async (data) => {
+    const { accountId, chatId } = data || {};
+    const instance = whatsappInstances[accountId];
+    if (!instance?.client || !chatId) return;
+    try {
+      const lidDigits = String(chatId).split('@')[0].replace(/\D/g, '');
+      let realPhone = '';
+      if (chatId.endsWith('@c.us')) {
+        realPhone = lidDigits;
+      } else {
+        if (typeof instance.client.getContactLidAndPhone === 'function') {
+          const res = await instance.client.getContactLidAndPhone([chatId]);
+          const cand = String(res?.[0]?.pn || '').split('@')[0].replace(/\D/g, '');
+          if (cand && cand !== lidDigits) realPhone = cand;
+        }
+        if (!realPhone) {
+          const ct = await instance.client.getContactById(chatId);
+          const num = String(ct?.number || '').replace(/\D/g, '');
+          if (num && num !== lidDigits) realPhone = num;
+          else if (typeof ct?.getFormattedNumber === 'function') {
+            const fmt = String(await ct.getFormattedNumber()).replace(/\D/g, '');
+            if (fmt && fmt !== lidDigits) realPhone = fmt;
+          }
+        }
+      }
+      if (realPhone) {
+        if (chatId.endsWith('@lid')) {
+          supabase.from('whatsapp_messages')
+            .update({ contact_number: realPhone })
+            .eq('chat_id', chatId)
+            .eq('account_id', accountId)
+            .then(() => {}).catch(() => {});
+        }
+        socket.emit('whatsapp_phone_resolved', { accountId, chatId, phone: realPhone });
+      }
+    } catch (e) {
+      logFile(`⚠️ [WA ResolvePhone] ${chatId}: ${e.message}`);
     }
   });
 
@@ -778,7 +1110,6 @@ io.on('connection', (socket) => {
     const instance = whatsappInstances[accountId];
     if (!instance) return;
     try {
-      // SOLO cargar mensajes desde la base de datos del CRM (no desde WhatsApp)
       const { data: dbMsgs } = await supabase
         .from('whatsapp_messages')
         .select('*')
@@ -787,7 +1118,69 @@ io.on('connection', (socket) => {
         .order('timestamp', { ascending: true })
         .limit(100);
 
-      socket.emit('whatsapp_chat_history', { accountId, chatId, messages: dbMsgs || [] });
+      const merged = new Map();
+      (dbMsgs || [])
+        .filter(m => !String(m.id || '').startsWith('stub_') && (m.body || m.has_media || m.media_url || m.mediaData))
+        .forEach(m => {
+          const cached = mediaCache.get(m.id);
+          merged.set(m.id, cached ? { ...m, hasMedia: true, ...cached } : { ...m, hasMedia: !!(m.has_media || m.hasMedia || m.mediaData) });
+        });
+
+      // Traer los últimos 30 mensajes en vivo desde WhatsApp para hidratar siempre imágenes, videos y audios
+      if (instance.client && (instance.ready || instance.waReady)) {
+        try {
+          const chat = await instance.client.getChatById(chatId);
+          const waMsgs = await chat.fetchMessages({ limit: 30 });
+          for (const m of (waMsgs || [])) {
+            const id = m.id?._serialized || `wa_${m.timestamp}_${Math.random().toString(36).slice(2, 7)}`;
+            const existing = merged.get(id);
+            let mediaObj = existing?.mediaData ? { mediaData: existing.mediaData, mimeType: existing.mimeType, fileName: existing.fileName, type: existing.type } : mediaCache.get(id);
+
+            if (!mediaObj && m.hasMedia && ['ptt', 'audio', 'image', 'video', 'sticker', 'document'].includes(m.type)) {
+              try {
+                const media = await m.downloadMedia();
+                if (media && media.data && media.data.length < 18 * 1024 * 1024) {
+                  const mediaMime = media.mimetype || (m.type === 'document' ? 'application/pdf' : m.type === 'video' ? 'video/mp4' : m.type === 'image' || m.type === 'sticker' ? 'image/jpeg' : 'audio/ogg; codecs=opus');
+                  const mediaDataUrl = `data:${mediaMime};base64,${media.data}`;
+                  const mediaFilename = media.filename || (m.type === 'document' ? (m.body || 'documento.pdf') : m.type === 'video' ? 'video.mp4' : m.type === 'image' ? 'imagen.jpg' : 'audio.mp3');
+                  mediaObj = { mediaData: mediaDataUrl, mimeType: mediaMime, fileName: mediaFilename, type: m.type };
+                  cacheMedia(id, mediaObj);
+                }
+              } catch (e) { }
+            }
+
+            if (existing) {
+              merged.set(id, {
+                ...existing,
+                hasMedia: !!(existing.hasMedia || m.hasMedia || mediaObj),
+                type: existing.type || m.type || 'chat',
+                ...(mediaObj || {})
+              });
+            } else {
+              merged.set(id, {
+                id,
+                chat_id: chatId,
+                body: m.body || (m.hasMedia && !mediaObj ? (m.type === 'ptt' || m.type === 'audio' ? '🎤 Audio' : m.type === 'video' ? '🎬 Video' : m.type === 'image' ? '🖼️ Imagen' : '📎 Archivo multimedia') : ''),
+                from_me: !!m.fromMe,
+                timestamp: m.timestamp || Math.floor(Date.now() / 1000),
+                ack: m.ack || 1,
+                has_media: !!m.hasMedia,
+                hasMedia: !!m.hasMedia,
+                type: m.type || 'chat',
+                mediaData: mediaObj?.mediaData || null,
+                mimeType: mediaObj?.mimeType || null,
+                fileName: mediaObj?.fileName || null,
+                account_id: accountId
+              });
+            }
+          }
+        } catch (waErr) {
+          logFile(`⚠️ [WA Live GetChat] ${accountId} (${chatId}): ${waErr.message}`);
+        }
+      }
+
+      const resultMsgs = Array.from(merged.values()).sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+      socket.emit('whatsapp_chat_history', { accountId, chatId, messages: resultMsgs });
     } catch (e) {
       logFile(`❌ [WA GetChat Error] ${accountId}: ${e.message}`);
       socket.emit('whatsapp_chat_history', { accountId, chatId, messages: [] });
@@ -840,7 +1233,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whatsapp_send_media', async (data) => {
-    const { accountId, to, mediaData, fileName, caption, clientId, org_id } = data;
+    const { accountId, to, mediaData, fileName, caption, clientId, org_id, isVoice } = data;
     const instance = whatsappInstances[accountId];
     if (!instance || !instance.ready) {
       logFile(`⚠️ [WA Send] Ignorado para ${accountId}: La instancia aún no está 'ready' (Sincronizando chats).`);
@@ -850,28 +1243,74 @@ io.on('connection', (socket) => {
     try {
       const matches = mediaData.match(/^data:(.+?);base64,(.+)$/);
       if (!matches) throw new Error('Formato base64 inválido');
-      const media = new MessageMedia(matches[1], matches[2], fileName);
+      let finalMime = matches[1];
+      let finalB64 = matches[2];
+      let finalName = fileName || (isVoice ? 'nota_de_voz.ogg' : 'archivo');
 
-      const sentMsg = await instance.client.sendMessage(to, media, {
-        caption: caption || "",
-        sendMediaAsDocument: !matches[1].startsWith('image/')
-      });
+      // Convertir notas de voz a MP3 estándar (100% compatible y reproducible en WhatsApp iOS, Android y Web sin error de descarga PTT)
+      if (isVoice) {
+        try {
+          const { execFileSync } = require('child_process');
+          const os = require('os');
+          const extIn = finalMime.includes('ogg') ? 'ogg' : finalMime.includes('mp4') ? 'm4a' : 'webm';
+          const tmpIn = path.join(os.tmpdir(), `wa_in_${Date.now()}.${extIn}`);
+          const tmpOut = path.join(os.tmpdir(), `wa_out_${Date.now()}.mp3`);
+          fs.writeFileSync(tmpIn, Buffer.from(finalB64, 'base64'));
+          execFileSync('ffmpeg', [
+            '-y',
+            '-i', tmpIn,
+            '-vn',
+            '-ac', '1',
+            '-ar', '44100',
+            '-c:a', 'libmp3lame',
+            '-b:a', '64k',
+            tmpOut
+          ], { stdio: 'pipe' });
+          const outBuf = fs.readFileSync(tmpOut);
+          finalB64 = outBuf.toString('base64');
+          finalMime = 'audio/mpeg';
+          finalName = `audio_${Date.now()}.mp3`;
+          logFile(`🎤 [WA Voice] Convertido a MP3 compatible iOS/Android (${outBuf.length} bytes)`);
+          try { fs.unlinkSync(tmpIn); fs.unlinkSync(tmpOut); } catch (_) { }
+        } catch (ffErr) {
+          logFile(`❌ [WA Voice ffmpeg Error]: ${ffErr.stderr?.toString() || ffErr.message}`);
+        }
+      }
+
+      const media = new MessageMedia(finalMime, finalB64, finalName);
+      const sendOptions = isVoice
+        ? { sendAudioAsVoice: false, sendMediaAsDocument: false }
+        : { caption: caption || "", sendMediaAsDocument: !finalMime.startsWith('image/') && !finalMime.startsWith('audio/') && !finalMime.startsWith('video/') };
+
+      const sentMsg = await instance.client.sendMessage(to, media, sendOptions);
 
       const activeDealId = await getActiveDealId(to);
+      const sentType = isVoice ? 'audio' : finalMime.startsWith('video/') ? 'video' : finalMime.startsWith('image/') ? 'image' : 'document';
+      const sentDataUrl = `data:${finalMime};base64,${finalB64}`;
+      cacheMedia(sentMsg.id._serialized, { mediaData: sentDataUrl, mimeType: finalMime, fileName: finalName, type: sentType });
+
       const msgOut = {
         id: sentMsg.id._serialized,
         chat_id: to,
-        body: sentMsg.body || caption,
+        body: sentMsg.body || caption || '',
         from_me: true,
         timestamp: sentMsg.timestamp,
         ack: sentMsg.ack,
         has_media: true,
-        file_name: fileName,
-        mime_type: matches[1],
+        file_name: finalName,
+        mime_type: finalMime,
         deal_id: activeDealId || null,
         account_id: accountId
       };
-      socket.emit('whatsapp_message', { ...msgOut, clientId });
+      socket.emit('whatsapp_message', {
+        ...msgOut,
+        clientId,
+        hasMedia: true,
+        type: sentType,
+        mediaData: sentDataUrl,
+        mimeType: finalMime,
+        fileName: finalName
+      });
       await supabase.from('whatsapp_messages').upsert({ ...msgOut, org_id: org_id }, { onConflict: 'id' });
     } catch (e) {
       logFile(`❌ [WA Media Error] ${accountId}: ${e.message}`);
@@ -951,46 +1390,9 @@ async function getActiveDealId(chatId) {
   }
 }
 
-// Función para crear Lead Automático
+// Desactivado auto-creación masiva de leads por WhatsApp: los contactos/leads se vinculan manualmente desde el CRM
 async function handleAutoLead(msg) {
-  try {
-    const contactId = msg.from;
-    const phone = contactId.split('@')[0];
-
-    // 1. Verificar si el contacto ya existe
-    const { data: existente } = await supabase.from('contactos').select('id').eq('telefono', phone).maybeSingle();
-    if (existente) return existente.id;
-
-    console.log(`✨ Creando Lead Automático para: ${phone}`);
-
-    // 2. Crear Contacto
-    const newContact = {
-      id: crypto?.randomUUID?.() || `c_${Date.now()}`,
-      nombre: `WhatsApp ${phone}`,
-      telefono: phone,
-      estado: 'lead',
-      fuente: 'WhatsApp Bot',
-      creado: new Date().toISOString().split('T')[0]
-    };
-
-    const { error: errC } = await supabase.from('contactos').insert(newContact);
-    if (errC) throw errC;
-
-    // 3. Crear Deal (Oportunidad)
-    const newDeal = {
-      id: crypto?.randomUUID?.() || `d_${Date.now()}`,
-      titulo: `Oportunidad WhatsApp - ${phone}`,
-      contacto_id: newContact.id,
-      etapa_id: 'et1', // Nuevo Lead
-      valor: 0,
-      creado: new Date().toISOString().split('T')[0]
-    };
-    await supabase.from('deals').insert(newDeal);
-
-    return newContact.id;
-  } catch (e) {
-    console.error("Error en handleAutoLead:", e.message);
-  }
+  return null;
 }
 
 // Función para obtener respuesta de AI (Gemini)
@@ -1834,15 +2236,19 @@ app.post('/api/email/sync', async (req, res) => {
 // NEW OAUTH FLOW (CUSTOM)
 // ═══════════════════════════════════════════
 
+const getOAuthBaseUrl = (req) => {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3001').split(',')[0].trim();
+  return `${proto}://${host}`;
+};
+
 app.get('/api/auth/google', (req, res) => {
   const { userId, orgId } = req.query;
   if (!userId) return res.status(400).send("Falta userId");
 
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  // FIJAMOS el redirect a localhost para evitar que los cambios de Ngrok rompan la validación de Google
-  const redirect_uri = `http://localhost:3001/api/auth/google/callback`;
-
-  logFile(`🔗 [OAuth Google] Redirect URI fijado a: ${redirect_uri}`);
+  const redirect_uri = `${getOAuthBaseUrl(req)}/api/auth/google/callback`;
+  logFile(`🔗 [OAuth Google] Redirect URI: ${redirect_uri}`);
 
   const rootUrl = 'https://accounts.google.com/o/oauth2/v2/auth';
   const options = {
@@ -1867,10 +2273,8 @@ app.get('/api/auth/azure', (req, res) => {
   const { userId, orgId } = req.query;
   if (!userId) return res.status(400).send("Falta userId");
 
-  const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'https';
-  const redirect_uri = `http://localhost:3001/api/auth/azure/callback`;
-
-  logFile(`🔗 [OAuth Azure] Redirect URI fijado a: ${redirect_uri}`);
+  const redirect_uri = `${getOAuthBaseUrl(req)}/api/auth/azure/callback`;
+  logFile(`🔗 [OAuth Azure] Redirect URI: ${redirect_uri}`);
 
   const rootUrl = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize';
   const options = {
@@ -1878,6 +2282,7 @@ app.get('/api/auth/azure', (req, res) => {
     response_type: 'code',
     redirect_uri,
     response_mode: 'query',
+    prompt: 'select_account',
     scope: 'offline_access Mail.Read Mail.Send Calendars.Read User.Read',
     state: JSON.stringify({ userId, orgId })
   };
@@ -1887,10 +2292,16 @@ app.get('/api/auth/azure', (req, res) => {
 });
 
 app.get('/api/auth/azure/callback', async (req, res) => {
-  const { code, state } = req.query;
+  const { code, state, error, error_description } = req.query;
+  if (error) {
+    logFile(`❌ [OAuth Azure Callback Error] ${error}: ${error_description || ''}`);
+    return res.status(400).send(`<html><body style="font-family:sans-serif;padding:32px;max-width:520px;margin:auto;"><h3>No se pudo conectar Outlook / Microsoft 365</h3><p style="color:#b91c1c;">${error}: ${error_description || ''}</p></body></html>`);
+  }
+  if (!code) return res.status(400).send("Falta el código de autorización de Microsoft.");
+
   try {
     const { userId, orgId } = JSON.parse(state || "{}");
-    const redirect_uri = `http://localhost:3001/api/auth/azure/callback`;
+    const redirect_uri = `${getOAuthBaseUrl(req)}/api/auth/azure/callback`;
 
     const { data: tokens } = await axios.post('https://login.microsoftonline.com/common/oauth2/v2.0/token', new URLSearchParams({
       client_id: process.env.AZURE_CLIENT_ID,
@@ -1906,7 +2317,13 @@ app.get('/api/auth/azure/callback', async (req, res) => {
 
     const email = profile.mail || profile.userPrincipalName;
     const crypto = require('crypto');
-    const accId = crypto.randomUUID();
+    const { data: existingAcc } = await supabase
+      .from('email_accounts')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('email', email)
+      .maybeSingle();
+    const accId = existingAcc?.id || crypto.randomUUID();
 
     const payload = {
       id: accId,
@@ -1921,20 +2338,28 @@ app.get('/api/auth/azure/callback', async (req, res) => {
       sync_calendar: true
     };
 
-    await supabase.from('email_accounts').upsert(payload, { onConflict: 'id' });
-    res.send("<html><body><h3>Conectado con éxito</h3><script>if(window.opener) window.opener.postMessage('oauth_success','*'); setTimeout(()=>window.close(),2000);</script></body></html>");
+    const { error: dbErr } = await supabase.from('email_accounts').upsert(payload, { onConflict: 'id' });
+    if (dbErr) throw dbErr;
+
+    logFile(`✅ [OAuth Azure] Cuenta ${email} vinculada con éxito al usuario ${userId}`);
+    syncEmails(accId).catch(() => {});
+
+    res.send(`<html><body style="font-family:sans-serif;padding:36px;text-align:center;"><h3>Outlook conectado correctamente</h3><p>${email}</p><p style="color:#666;font-size:13px;">Esta ventana se cerrará automáticamente...</p><script>if(window.opener) window.opener.postMessage('oauth_success','*'); setTimeout(()=>window.close(),1500);</script></body></html>`);
   } catch (e) {
-    res.status(500).send("Error Azure OAuth: " + e.message);
+    const detail = e.response?.data?.error_description || e.response?.data?.error || e.message;
+    logFile(`❌ [OAuth Azure Error]: ${detail}`);
+    res.status(500).send(`<html><body style="font-family:sans-serif;padding:32px;max-width:520px;margin:auto;"><h3>Error al vincular Outlook</h3><p style="color:#b91c1c;">${detail}</p></body></html>`);
   }
 });
 
 app.get('/api/auth/google/callback', async (req, res) => {
-  const { code, state } = req.query;
+  const { code, state, error } = req.query;
+  if (error) return res.status(400).send(`Error de Google OAuth: ${error}`);
   if (!code) return res.status(400).send("Falta el código de autorización");
 
   try {
     const { userId, orgId } = JSON.parse(state || "{}");
-    const redirect_uri = `http://localhost:3001/api/auth/google/callback`;
+    const redirect_uri = `${getOAuthBaseUrl(req)}/api/auth/google/callback`;
 
     // 1. Canjear código por tokens
     const { data: tokens } = await axios.post('https://oauth2.googleapis.com/token', new URLSearchParams({
@@ -1952,7 +2377,13 @@ app.get('/api/auth/google/callback', async (req, res) => {
 
     const email = profile.email;
     const crypto = require('crypto');
-    const accId = crypto.randomUUID();
+    const { data: existingAcc } = await supabase
+      .from('email_accounts')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('email', email)
+      .maybeSingle();
+    const accId = existingAcc?.id || crypto.randomUUID();
 
     // 3. Guardar en email_accounts
     const payload = {
@@ -1968,28 +2399,17 @@ app.get('/api/auth/google/callback', async (req, res) => {
       sync_calendar: true
     };
 
-    const { error } = await supabase.from('email_accounts').upsert(payload, { onConflict: 'id' });
-    if (error) throw error;
+    const { error: dbErr } = await supabase.from('email_accounts').upsert(payload, { onConflict: 'id' });
+    if (dbErr) throw dbErr;
 
-    logFile(`✅ [OAuth] Cuenta ${email} vinculada con éxito al usuario ${userId}`);
+    logFile(`✅ [OAuth Google] Cuenta ${email} vinculada con éxito al usuario ${userId}`);
+    syncEmails(accId).catch(() => {});
 
-    // 4. Redirigir al frontend (asumimos que vive en el mismo host o lo sacamos del state si fuera necesario)
-    // Por ahora, redirigimos a donde vino o un path relativo si es SPA
-    res.send(`
-      <html><body>
-        <h3>Conectado con éxito</h3>
-        <p>Ya puedes cerrar esta ventana y regresar al CRM.</p>
-        <script>
-          if (window.opener) {
-             window.opener.postMessage("oauth_success", "*");
-          }
-          setTimeout(() => window.close(), 2000);
-        </script>
-      </body></html>
-    `);
+    res.send(`<html><body style="font-family:sans-serif;padding:36px;text-align:center;"><h3>Google Workspace conectado correctamente</h3><p>${email}</p><p style="color:#666;font-size:13px;">Esta ventana se cerrará automáticamente...</p><script>if(window.opener) window.opener.postMessage('oauth_success','*'); setTimeout(()=>window.close(),1500);</script></body></html>`);
   } catch (e) {
-    logFile(`❌ [OAuth Error]: ${e.message}`);
-    res.status(500).send("Error en el proceso de vinculación: " + e.message);
+    const detail = e.response?.data?.error_description || e.response?.data?.error || e.message;
+    logFile(`❌ [OAuth Google Error]: ${detail}`);
+    res.status(500).send(`<html><body style="font-family:sans-serif;padding:32px;max-width:520px;margin:auto;"><h3>Error al vincular Google</h3><p style="color:#b91c1c;">${detail}</p></body></html>`);
   }
 });
 
@@ -2047,7 +2467,7 @@ setInterval(async () => {
       if (acc.sync_calendar) await syncCalendar(acc.id);
     }
   }
-}, 30 * 1000); // Sync automático cada 30 segundos
+}, 180 * 1000); // Sync automático cada 3 minutos
 
 /* ═══════════════════════════════════════════
    PHASE 44: WORKFLOW ENGINE (AUTOMATIONS)
@@ -2344,6 +2764,9 @@ supabase
     }
   })
   .subscribe();
+
+const { initTelegram } = require('./telegram');
+initTelegram(app, io, logFile);
 
 const port = process.env.PORT || 3001;
 server.listen(port, '0.0.0.0', () => {

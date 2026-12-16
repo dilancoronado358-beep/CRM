@@ -54,23 +54,23 @@ export const TPL_CATS = {
  * Centrally calculates the backend API/Socket URL based on organization context.
  */
 export const getApiUrl = (db) => {
-  const protocol = window.location.protocol;
-  const hostname = window.location.hostname;
+  const VPS_URL = "https://103-89-13-146.us-mi-cloud-xip.com";
+  const isValidUrl = (u) => u && !String(u).includes("ngrok");
 
   // 1. Current Org URL (Primary source)
   const orgActual = db?.organizacion?.find(o => o.id === db.usuario?.org_id);
   const orgUrl = orgActual?.config?.wa_server_url || orgActual?.wa_server_url;
-  if (orgUrl) return orgUrl;
+  if (isValidUrl(orgUrl)) return orgUrl;
 
   // 2. Master Org (ENSING) - Global Fallback
   const masterOrg = db?.organizacion?.find(o => o.id === '00000000-0000-0000-0000-000000000001');
   const masterUrl = masterOrg?.config?.wa_server_url || masterOrg?.wa_server_url;
-  if (masterUrl) return masterUrl;
+  if (isValidUrl(masterUrl)) return masterUrl;
 
   // 3. Admin user waServerUrl (Legacy backward compatibility)
   const adminWithUrl = db?.usuariosApp?.find(u => u.role === 'admin' && u.waServerUrl);
-  if (adminWithUrl?.waServerUrl) return adminWithUrl.waServerUrl;
+  if (isValidUrl(adminWithUrl?.waServerUrl)) return adminWithUrl.waServerUrl;
 
-  // 4. Default Fallback - Hardcoded to the user's Ngrok URL to bypass database RLS issues
-  return `https://bacterium-cubical-giveaway.ngrok-free.dev`;
+  // 4. Default Fallback - Production Kamatera VPS (HTTPS)
+  return VPS_URL;
 };

@@ -101,7 +101,7 @@ export const EmailSequences = ({ db, guardarEnSupa, eliminarDeSupa, t }) => {
                 <div key={i} style={{ background: T.bg2, padding: 20, borderRadius: 16, border: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 12, position: "relative" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <div style={{ width: 24, height: 24, borderRadius: "50%", background: T.teal, color: "#000", fontSize: 12, fontWeight: 900, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</div>
+                      <div style={{ width: 24, height: 24, borderRadius: "50%", background: T.teal, color: T.btnText, fontSize: 12, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</div>
                       <span style={{ fontWeight: 800 }}>Paso {i + 1}</span>
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -126,7 +126,7 @@ export const EmailSequences = ({ db, guardarEnSupa, eliminarDeSupa, t }) => {
 
             <div style={{ display: "flex", gap: 12, marginTop: 12 }}>
               <Btn variant="secundario" onClick={() => setShowEditor(false)} full>Cancelar</Btn>
-              <Btn onClick={guardar} full style={{ background: T.teal, color: "#000" }}>Guardar Secuencia</Btn>
+              <Btn onClick={guardar} full style={{ background: T.teal, color: T.btnText }}>Guardar Secuencia</Btn>
             </div>
           </div>
         </Modal>

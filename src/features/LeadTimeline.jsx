@@ -13,7 +13,7 @@ import { SharedEmailComposer } from "./SharedEmailComposer";
  * LeadTimeline: El Corazón del CRM (Pilar 3: Smart Feed Unificado)
  * Centraliza WhatsApp, Email, Notas, Tareas y Auditoría en un feed premium.
  */
-export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardarEnSupa, setModulo, focusEmailId, setFocusEmailId }) {
+export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardarEnSupa, setModulo, focusEmailId, setFocusEmailId, onOpenWhatsApp }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [filtro, setFiltro] = useState("all"); // all, whatsapp, email, notes
@@ -302,58 +302,65 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", background: T.bg1, borderLeft: `1px solid ${T.borderHi}`, position: "relative", overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", background: T.bg1, position: "relative", overflow: "hidden" }}>
       
-      {/* HEADER: SMART TABS */}
-      <div style={{ padding: "12px 20px", borderBottom: `1px solid ${T.borderHi}`, background: T.bg1, flexShrink: 0, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <div style={{ display: "flex", gap: 6 }}>
+      {/* HEADER: COMPACT MONOCHROME TABS */}
+      <div style={{ padding: "8px 12px", borderBottom: `1px solid ${T.border}`, background: T.bg1, flexShrink: 0, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 4 }}>
           {[
-            { id: "Comentario", label: "Nota", color: T.white, icon: "note", f: "all" },
-            { id: "WhatsApp", label: "WhatsApp", color: "#25D366", icon: "phone", f: "whatsapp" },
-            { id: "Email", label: "Email", color: T.teal, icon: "mail", f: "email" },
-            { id: "Tarea", label: "Tarea", color: T.amber, icon: "check", f: "notes" }
+            { id: "Comentario", label: "Nota", icon: "note", f: "all" },
+            { id: "WhatsApp", label: "WhatsApp", icon: "phone", f: "whatsapp" },
+            { id: "Email", label: "Email", icon: "mail", f: "email" },
+            { id: "Tarea", label: "Tarea", icon: "check", f: "notes" }
           ].map(t => {
             const act = t.id === composerTab;
             return (
               <button key={t.id} 
-                onClick={() => { setComposerTab(t.id); setFiltro(t.f); }}
+                onClick={() => {
+                  if (t.id === "WhatsApp" && onOpenWhatsApp) {
+                    onOpenWhatsApp();
+                    return;
+                  }
+                  setComposerTab(t.id);
+                  setFiltro(t.f);
+                }}
                 style={{ 
-                  background: act ? `${t.color}15` : "transparent",
-                  border: `1px solid ${act ? t.color + "40" : "transparent"}`,
-                  color: act ? t.color : T.whiteDim,
-                  padding: "8px 16px", borderRadius: 100, fontSize: 12, fontWeight: 800, cursor: "pointer", transition: "all .2s",
-                  display: "flex", alignItems: "center", gap: 8
+                  background: act ? T.teal : "transparent",
+                  border: `1px solid ${act ? T.teal : "transparent"}`,
+                  color: act ? T.btnText : T.whiteDim,
+                  padding: "5px 10px", borderRadius: 6, fontSize: 11.5, fontWeight: 600, cursor: "pointer", transition: "all .15s",
+                  display: "flex", alignItems: "center", gap: 5
                 }}>
-                <Ico k={t.icon} size={14} />
+                <Ico k={t.icon} size={12} />
                 {t.label}
               </button>
             );
           })}
         </div>
-        <Btn variant="fantasma" onClick={cargarTimeline} size="sm"><Ico k="refresh" size={14} /></Btn>
+        <Btn variant="fantasma" onClick={cargarTimeline} size="sm" style={{ padding: "4px 6px" }}><Ico k="refresh" size={12} /></Btn>
       </div>
 
       {/* COMPOSER DYNAMIC AREA */}
-      <div style={{ padding: 20, background: T.bg2, borderBottom: `1px solid ${T.borderHi}`, flexShrink: 0 }}>
+      <div style={{ padding: "12px 14px", background: T.bg0, borderBottom: `1px solid ${T.border}`, flexShrink: 0 }}>
         {composerTab === "Comentario" && (
-           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <textarea value={comentario} onChange={e => setComentario(e.target.value)} placeholder="Escribe una nota interna para este negocio..." 
-                style={{ width: "100%", background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, padding: 14, fontSize: 13, color: T.white, outline: "none", resize: "none", minHeight: 80 }} />
+                style={{ width: "100%", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "8px 10px", fontSize: 12.5, color: T.white, outline: "none", resize: "none", minHeight: 58, fontFamily: "inherit" }} />
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <Btn variant="primario" onClick={handleAddComment} disabled={!comentario.trim()}>Guardar Nota</Btn>
+                <Btn variant="primario" size="sm" onClick={handleAddComment} disabled={!comentario.trim()}>Guardar Nota</Btn>
               </div>
            </div>
         )}
         {composerTab === "WhatsApp" && (
-           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
-                 <textarea value={waMsg} onChange={e => setWaMsg(e.target.value)} placeholder="Enviar mensaje de WhatsApp..." 
-                    style={{ flex: 1, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, padding: 12, fontSize: 13, color: T.white, outline: "none", resize: "none", minHeight: 44 }} />
-                 <Btn variant="primario" onClick={handleSendWA} disabled={!waMsg.trim() || !cleanPhone} style={{ width: 44, height: 44, padding: 0, background: "#25D366" }}>
-                    <Ico k="paper-plane" size={18} />
+           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                 <input value={waMsg} onChange={e => setWaMsg(e.target.value)} onKeyDown={e => { if (e.key === "Enter") handleSendWA(); }} placeholder="Enviar mensaje de WhatsApp..." 
+                    style={{ flex: 1, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 32, fontSize: 12.5, color: T.white, outline: "none" }} />
+                 <Btn variant="primario" size="sm" onClick={handleSendWA} disabled={!waMsg.trim() || !cleanPhone} style={{ height: 32, padding: "0 12px" }}>
+                    <Ico k="send" size={12} />
                  </Btn>
               </div>
-              {!cleanPhone && <div style={{ fontSize: 10, color: T.red, fontWeight: 700 }}>⚠️ Contacto sin número válido</div>}
+              {!cleanPhone && <div style={{ fontSize: 11, color: T.red, fontWeight: 500 }}>Contacto sin número válido</div>}
            </div>
         )}
         {composerTab === "Email" && (

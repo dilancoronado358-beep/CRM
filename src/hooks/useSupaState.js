@@ -15,7 +15,11 @@ if (typeof window !== 'undefined' && window.__SUPABASE_CLIENT__) {
   sbInstance = window.__SUPABASE_CLIENT__;
 } else {
   sbInstance = createClient(SUPA_URL, SUPA_KEY, {
-    auth: { persistSession: true },
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      lock: async (_name, _acquireTimeout, fn) => await fn()
+    },
     realtime: {
       params: { eventsPerSecond: 10 }
     }
@@ -44,6 +48,48 @@ const TABLAS_FONDO = [
 
 
 const TABLAS_SUPA = [...TABLAS_CRITICAS, ...TABLAS_FONDO];
+
+// Tablas que realmente tienen columna org_id en este esquema de Supabase
+const TABLAS_CON_ORG = new Set(["usuariosApp", "whatsapp_accounts", "emails", "email_accounts", "whatsapp_messages"]);
+
+// Helper a nivel de módulo (inmune al Web Lock de Supabase JS v2 y sin alterar el orden de hooks en HMR)
+async function getValidToken(forceRefresh = false) {
+  const storageKey = "sb-wzjotqragegymyejudnm-auth-token";
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const sbStorage = raw ? JSON.parse(raw) : null;
+    const exp = sbStorage?.expires_at ? Number(sbStorage.expires_at) : 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    if (!forceRefresh && sbStorage?.access_token && (!exp || exp - nowSec > 60)) {
+      return sbStorage.access_token;
+    }
+
+    if (sbStorage?.refresh_token) {
+      const resp = await fetch(`${SUPA_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: { "apikey": SUPA_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: sbStorage.refresh_token })
+      });
+      if (resp.ok) {
+        const fresh = await resp.json();
+        if (fresh?.access_token) {
+          const updated = {
+            ...sbStorage,
+            ...fresh,
+            expires_at: fresh.expires_at || (Math.floor(Date.now() / 1000) + (fresh.expires_in || 3600))
+          };
+          localStorage.setItem(storageKey, JSON.stringify(updated));
+          sb.auth.setSession({ access_token: fresh.access_token, refresh_token: fresh.refresh_token }).catch(() => { });
+          return fresh.access_token;
+        }
+      }
+    }
+    return sbStorage?.access_token || undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
 
 // Límites para evitar sobrecarga de datos históricos
 const LIMITS = {
@@ -122,101 +168,175 @@ export function useSupaState() {
       const orgIdDefecto = "00000000-0000-0000-0000-000000000001";
       const esUUID = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
-      // CRÍTICO: Usar SIEMPRE el parámetro recibido directamente.
-      // Depender de db.usuario?.org_id causaba race condition en F5 porque
-      // el estado de React aún no había hidratado cuando se ejecutaba.
-      let oi = orgIdForzado;
+      let savedUser = null;
+      try { savedUser = JSON.parse(localStorage.getItem("crm_usuario_activo") || "null"); } catch (_) {}
+
+      let oi = orgIdForzado || savedUser?.org_id;
       if (!esUUID(oi)) oi = orgIdDefecto;
 
-      // CRÍTICO: Esperar a que la sesión de Supabase esté restaurada desde localStorage
-      // antes de hacer queries. Si no esperamos, las peticiones salen sin token (ANON),
-      // RLS las bloquea, devuelven [], y se borra toda la UI al presionar F5.
-      await sb.auth.getSession();
+      let token = await getValidToken(false);
 
       console.log(`[SUPA] Cargando datos para Org: ${oi}`);
-      console.log(`📡 [cargarDeSupa] Iniciando carga priorizada...`);
 
-      const userId = userIdForzado;
+      const userId = userIdForzado || savedUser?.id;
 
-      const fetchData = async (tablas) => {
-        const promesas = tablas.map((tabla) => {
-          let q = sb.from(tabla).select("*");
-          const tablasSinOrg = ["organizacion", "recordatorios", "empresaConfigs", "whatsapp_accounts"];
-          if (oi && !tablasSinOrg.includes(tabla)) {
-            // Para usuariosApp de admins: cargar todos los usuarios de la org sin filtrar
-            if (tabla !== "usuariosApp") {
-              q = q.eq("org_id", oi);
-            } else {
-              // usuariosApp: siempre filtrar por org_id para seguridad
-              q = q.eq("org_id", oi);
-            }
-            // Correos y cuentas de correo: SIEMPRE filtrar por user_id (privacidad individual)
-            if (["emails", "email_accounts"].includes(tabla)) {
-              if (userId) {
-                q = q.eq("user_id", userId);
-              } else {
-                // Si aún no hay userId, devolver vacío para no mezclar datos de otros usuarios
-                return Promise.resolve({ data: [], error: null });
-              }
+      const fetchTableRest = async (tabla, authToken) => {
+        const realTable = tabla === "plantillasEmail" ? "plantillasemail" : tabla;
+        const buildParams = (useOrg) => {
+          const params = new URLSearchParams();
+          params.set("select", "*");
+          if (useOrg && oi && TABLAS_CON_ORG.has(tabla)) {
+            params.set("org_id", `eq.${oi}`);
+          }
+          if (["emails", "email_accounts"].includes(tabla)) {
+            if (userId) params.set("user_id", `eq.${userId}`);
+            else return null;
+          }
+          if (tabla === "emails") {
+            params.set("order", "fecha.desc");
+          }
+          if (LIMITS[tabla]) {
+            params.set("limit", String(LIMITS[tabla]));
+          }
+          return params;
+        };
+
+        const params = buildParams(true);
+        if (!params) return { data: [], error: null };
+
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        try {
+          const runReq = (p, tk) => fetch(`${SUPA_URL}/rest/v1/${realTable}?${p.toString()}`, {
+            headers: {
+              "apikey": SUPA_KEY,
+              ...(tk ? { "Authorization": `Bearer ${tk}` } : {})
+            },
+            signal: ctrl.signal
+          });
+
+          let r = await runReq(params, authToken);
+          if (r.status === 401) {
+            const refreshed = await getValidToken(true);
+            if (refreshed) {
+              token = refreshed;
+              r = await runReq(params, refreshed);
             }
           }
-          if (LIMITS[tabla]) q = q.order('creado_at', { ascending: false }).limit(LIMITS[tabla]);
-          // Add timeout wrapper to log which tables hang during fetch
-          return Promise.race([
-            q,
-            new Promise((_, reject) => setTimeout(() => reject(new Error(`Timeout fetching ${tabla}`)), 8000))
-          ]).catch(err => {
-            console.error(`[fetchData] Error o timeout en tabla ${tabla}:`, err.message);
-            return { data: [], error: err };
-          });
-        });
-        return await Promise.allSettled(promesas);
+          // Si la tabla no tiene columna org_id (400 / 42703), reintentar sin filtro org_id
+          if (r.status === 400 && params.has("org_id")) {
+            const pNoOrg = buildParams(false);
+            if (pNoOrg) r = await runReq(pNoOrg, token);
+          }
+          if (!r.ok) {
+            const errBody = await r.json().catch(() => ({}));
+            return { data: null, error: new Error(errBody.message || `HTTP ${r.status}`) };
+          }
+          const rows = await r.json();
+          return { data: Array.isArray(rows) ? rows : [], error: null };
+        } catch (err) {
+          console.error(`[fetchData] Error o timeout en tabla ${tabla}:`, err.message);
+          return { data: null, error: err };
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      const fetchData = async (tablas) => {
+        return await Promise.allSettled(tablas.map(t => fetchTableRest(t, token)));
       };
 
       // 1. Cargar CRÍTICAS primero
       const resCriticos = await fetchData(TABLAS_CRITICAS);
       const estadoInicial = {};
       TABLAS_CRITICAS.forEach((tabla, i) => {
-        if (resCriticos[i].status === 'fulfilled') {
-          estadoInicial[tabla] = resCriticos[i].value.data || [];
+        if (resCriticos[i].status === 'fulfilled' && !resCriticos[i].value.error && Array.isArray(resCriticos[i].value.data)) {
+          estadoInicial[tabla] = resCriticos[i].value.data;
         }
       });
       setDb(d => {
         const nuevoEstado = { ...d, ...estadoInicial };
-        // Guardar críticas en sesión inmediatamente para que F5 muestre datos de org, etc.
         try {
           const prevCache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
           const cacheData = { ...prevCache };
-          TABLAS_CRITICAS.forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
+          TABLAS_CRITICAS.forEach(t => { if (estadoInicial[t]) cacheData[t] = estadoInicial[t]; });
           sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
-        } catch(e) {}
+        } catch (e) { }
         return nuevoEstado;
       });
       setEstadoSupa("conectado");
-      setIsAppReady(true); // APP lista tras las críticas
+      setIsAppReady(true);
 
       // 2. Cargar FONDO después (sin bloquear la UI)
       setTimeout(async () => {
         const resFondo = await fetchData(TABLAS_FONDO);
         const estadoFondo = {};
         TABLAS_FONDO.forEach((tabla, i) => {
-          if (resFondo[i].status === 'fulfilled') {
-            estadoFondo[tabla] = resFondo[i].value.data || [];
+          if (resFondo[i].status === 'fulfilled' && !resFondo[i].value.error && Array.isArray(resFondo[i].value.data)) {
+            estadoFondo[tabla] = resFondo[i].value.data;
           }
         });
+        // Desempaquetar landing_pages, formularios_publicos, automatizaciones y finanzas_gastos almacenados en landing_pages
+        if (Array.isArray(estadoFondo.landing_pages)) {
+          const lps = [];
+          const fms = Array.isArray(estadoFondo.formularios_publicos) ? [...estadoFondo.formularios_publicos] : [];
+          const auts = Array.isArray(estadoFondo.automatizaciones) ? [...estadoFondo.automatizaciones] : [];
+          const gsts = Array.isArray(estadoFondo.finanzas_gastos) ? [...estadoFondo.finanzas_gastos] : [];
+          estadoFondo.landing_pages.forEach(row => {
+            const cfg = (row.config && typeof row.config === "object") ? row.config : {};
+            const cnt = (row.contenido && typeof row.contenido === "object") ? row.contenido : {};
+            if (cfg.__type === "form") {
+              if (!fms.find(f => f.id === row.id)) {
+                fms.push({
+                  ...cfg,
+                  id: row.id,
+                  nombre: row.nombre || cfg.nombre || "Formulario",
+                  campos: Array.isArray(cfg.campos) ? cfg.campos : (Array.isArray(cnt.campos) ? cnt.campos : []),
+                  apariencia: cfg.apariencia || {}
+                });
+              }
+            } else if (cfg.__type === "automation") {
+              if (!auts.find(a => a.id === row.id)) {
+                auts.push({
+                  ...cfg,
+                  id: row.id,
+                  nombre: row.nombre || cfg.nombre || "Regla",
+                  activo: row.activa ?? cfg.activo ?? true
+                });
+              }
+            } else if (cfg.__type === "gasto") {
+              if (!gsts.find(g => g.id === row.id)) {
+                gsts.push({ ...cfg, id: row.id });
+              }
+            } else {
+              lps.push({
+                ...cnt,
+                ...cfg,
+                id: row.id,
+                slug: row.slug || cfg.slug || row.id,
+                titulo: row.nombre || cfg.titulo || "Landing Page",
+                activo: row.activa ?? cfg.activo ?? true
+              });
+            }
+          });
+          estadoFondo.landing_pages = lps;
+          estadoFondo.formularios_publicos = fms;
+          estadoFondo.automatizaciones = auts;
+          estadoFondo.finanzas_gastos = gsts;
+        }
         setDb(d => {
           const nuevoEstado = { ...d, ...estadoFondo };
-          // Guardar en sessionStorage para que la siguiente carga (F5) muestre datos inmediatamente
           try {
-            const cacheData = {};
+            const prevCache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+            const cacheData = { ...prevCache };
             [...TABLAS_CRITICAS, ...TABLAS_FONDO].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
-          } catch(e) {}
+          } catch (e) { }
           return nuevoEstado;
         });
         setCargandoFondo(false);
         console.log("✅ Carga de fondo completada.");
-      }, 500);
+      }, 300);
 
     } catch (e) {
       console.error("Error en cargarDeSupa:", e.message);
@@ -269,8 +389,26 @@ export function useSupaState() {
           if (raw) uLocal = JSON.parse(raw);
         } catch (e) { console.warn("Error leyendo user local", e); }
 
-        // 1. Obtener sesión actual
-        const { data: { session }, error: sessionError } = await sb.auth.getSession();
+        // 1. Obtener sesión actual de forma instantánea (sin depender de Navigator Lock)
+        let session = null;
+        let sessionError = null;
+        try {
+          const rawTok = localStorage.getItem("sb-wzjotqragegymyejudnm-auth-token");
+          const parsedTok = rawTok ? JSON.parse(rawTok) : null;
+          if (parsedTok?.user) {
+            const freshToken = await getValidToken(false);
+            session = { ...parsedTok, access_token: freshToken || parsedTok.access_token };
+          } else {
+            const resSess = await Promise.race([
+              sb.auth.getSession(),
+              new Promise((_, reject) => setTimeout(() => reject(new Error("getSession timeout")), 2500))
+            ]);
+            session = resSess?.data?.session || null;
+            sessionError = resSess?.error || null;
+          }
+        } catch (lockErr) {
+          console.warn("⚠️ getSession fallback:", lockErr.message);
+        }
 
         // ── CRITICAL: If the refresh token is invalid, sign out immediately ──
         if (sessionError) {
@@ -333,10 +471,21 @@ export function useSupaState() {
             };
           });
 
-          // Consultar directamente a Supabase para obtener datos reales
-          const { data: userRow, error: fetchError } = await sb.from("usuariosApp").select("*").eq("email", session.user.email).maybeSingle();
-          uLocal = userRow;
-          if (fetchError) console.warn("Supabase user fetch error:", fetchError);
+          // Consultar directamente vía REST para evitar bloqueos de Supabase JS
+          let userRow = null;
+          try {
+            const tk = session.access_token || await getValidToken(false);
+            const rUser = await fetch(`${SUPA_URL}/rest/v1/usuariosApp?select=*&email=eq.${encodeURIComponent(session.user.email)}&limit=1`, {
+              headers: { "apikey": SUPA_KEY, ...(tk ? { "Authorization": `Bearer ${tk}` } : {}) }
+            });
+            if (rUser.ok) {
+              const rows = await rUser.json();
+              userRow = rows?.[0] || null;
+            }
+          } catch (fetchError) {
+            console.warn("Supabase user fetch error:", fetchError);
+          }
+          uLocal = userRow || uLocal;
 
           // AUTO-CREAR FILA SI NO EXISTE EN public.usuariosApp (Ej: Creado desde Supabase UI)
           if (!uLocal && session?.user) {
@@ -352,11 +501,19 @@ export function useSupaState() {
               activo: true,
               org_id: "00000000-0000-0000-0000-000000000001"
             };
-            const { data: insertedUser, error: insertError } = await sb.from("usuariosApp").insert(newDbUser).select().single();
-            if (!insertError && insertedUser) {
-              uLocal = insertedUser;
-              console.log("✅ Fila creada en public.usuariosApp exitosamente.");
-            } else {
+            try {
+              const tk = session.access_token || await getValidToken(false);
+              const rIns = await fetch(`${SUPA_URL}/rest/v1/usuariosApp`, {
+                method: "POST",
+                headers: { "apikey": SUPA_KEY, ...(tk ? { "Authorization": `Bearer ${tk}` } : {}), "Content-Type": "application/json", "Prefer": "return=representation" },
+                body: JSON.stringify(newDbUser)
+              });
+              if (rIns.ok) {
+                const inserted = await rIns.json();
+                uLocal = inserted?.[0] || newDbUser;
+                console.log("✅ Fila creada en public.usuariosApp exitosamente.");
+              }
+            } catch (insertError) {
               console.error("❌ Error creando usuario en public.usuariosApp:", insertError);
             }
           }
@@ -568,7 +725,7 @@ export function useSupaState() {
               const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
               cache[table] = nuevaLista;
               sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-            } catch(e) {}
+            } catch (e) { }
 
             return { ...prev, [table]: nuevaLista, ...userUpdate };
 
@@ -581,7 +738,7 @@ export function useSupaState() {
               const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
               cache[table] = filtrada;
               sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-            } catch(e) {}
+            } catch (e) { }
             return { ...prev, [table]: filtrada };
           }
           return prev;
@@ -625,72 +782,149 @@ export function useSupaState() {
       const orgIdDefecto = "00000000-0000-0000-0000-000000000001";
       const esUUID = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
-      if (tabla !== "organizacion" && (!payload.org_id || !esUUID(payload.org_id))) {
-        const uOrg = db.usuario?.org_id;
-        payload.org_id = esUUID(uOrg) ? uOrg : orgIdDefecto;
-      }
-
-      if (tabla === "organizacion") {
+      if (TABLAS_CON_ORG.has(tabla)) {
+        if (!payload.org_id || !esUUID(payload.org_id)) {
+          const uOrg = db.usuario?.org_id;
+          payload.org_id = esUUID(uOrg) ? uOrg : orgIdDefecto;
+        }
+      } else {
         delete payload.org_id;
       }
       if (tabla === "tareas" && !payload.creado) {
         payload.creado = new Date().toISOString();
       }
 
-      // Helper manual fetch to bypass Supabase JS lock bug on upsert
-      let token = undefined;
-      try {
-        const sbStorage = JSON.parse(localStorage.getItem('sb-wzjotqragegymyejudnm-auth-token'));
-        token = sbStorage?.access_token;
-      } catch(e) {}
-      
-      const SUPA_URL = "https://wzjotqragegymyejudnm.supabase.co";
-      const SUPA_KEY = "sb_publishable_c93g3MVcUxODgTKUG3PrFQ_8YZA6bun";
-      
-      const res = await fetch(`${SUPA_URL}/rest/v1/${tabla}`, {
+      // Empaquetar formularios_publicos y landing_pages al esquema real de landing_pages (id, nombre, slug, activa, contenido, config)
+      let targetTable = tabla;
+      let dbPayload = payload;
+      let stateRecord = { ...registro };
+
+      if (tabla === "plantillasEmail") {
+        targetTable = "plantillasemail";
+      } else if (tabla === "formularios_publicos") {
+        targetTable = "landing_pages";
+        dbPayload = {
+          id: payload.id,
+          slug: `form-${payload.id}`,
+          nombre: payload.nombre || "Formulario",
+          activa: true,
+          contenido: { campos: payload.campos || [] },
+          config: { __type: "form", ...payload }
+        };
+      } else if (tabla === "automatizaciones") {
+        targetTable = "landing_pages";
+        dbPayload = {
+          id: payload.id,
+          slug: `auto-${payload.id}`,
+          nombre: payload.nombre || "Regla",
+          activa: payload.activo !== false,
+          contenido: { tipo: payload.tipo || "" },
+          config: { __type: "automation", ...payload }
+        };
+      } else if (tabla === "finanzas_gastos") {
+        targetTable = "landing_pages";
+        dbPayload = {
+          id: payload.id,
+          slug: `gasto-${payload.id}`,
+          nombre: payload.descripcion || payload.categoria || "Gasto",
+          activa: true,
+          contenido: { monto: payload.monto || 0 },
+          config: { __type: "gasto", ...payload }
+        };
+      } else if (tabla === "landing_pages") {
+        dbPayload = {
+          id: payload.id,
+          slug: payload.slug || `lp-${payload.id}`,
+          nombre: payload.titulo || payload.nombre || "Landing Page",
+          activa: payload.activo !== undefined ? !!payload.activo : (payload.activa !== undefined ? !!payload.activa : true),
+          contenido: { blocks: payload.blocks || [] },
+          config: { __type: "landing", ...payload }
+        };
+      }
+
+      let token = await getValidToken(false);
+
+      const doUpsert = async (bodyObj, authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}`, {
         method: "POST",
         headers: {
           "apikey": SUPA_KEY,
-          "Authorization": token ? `Bearer ${token}` : undefined,
+          ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
           "Content-Type": "application/json",
           "Prefer": "return=representation, resolution=merge-duplicates"
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(bodyObj)
       });
-      
+
+      let res = await doUpsert(dbPayload, token);
+
       if (!res.ok) {
-        const errData = await res.json();
-        const errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
-        console.error(`🔴 Error en ${tabla}:`, errorMsg);
-        toast.error(`No se pudo guardar en ${tabla}: ${errorMsg}`);
-        return { data: null, error: new Error(errorMsg) };
+        let errData = await res.json().catch(() => ({}));
+        let errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
+
+        // Reintento automático si el JWT expiró
+        if (res.status === 401 || /jwt expired/i.test(String(errorMsg))) {
+          token = await getValidToken(true);
+          if (token) {
+            res = await doUpsert(dbPayload, token);
+            if (!res.ok) {
+              errData = await res.json().catch(() => ({}));
+              errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
+            }
+          }
+        }
+
+        // Reintento automático (hasta 5 columnas) si alguna columna no existe en el schema cache de Supabase
+        for (let intento = 0; intento < 5 && !res.ok; intento++) {
+          const colMatch = String(errorMsg).match(/Could not find the '([^']+)' column/i);
+          if (colMatch && colMatch[1] && colMatch[1] in dbPayload) {
+            delete dbPayload[colMatch[1]];
+            res = await doUpsert(dbPayload, token);
+            if (!res.ok) {
+              errData = await res.json().catch(() => ({}));
+              errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
+            }
+          } else {
+            break;
+          }
+        }
+
+        if (!res.ok) {
+          console.error(`🔴 Error en ${tabla}:`, errorMsg);
+          toast.error(`No se pudo guardar en ${tabla}: ${errorMsg}`);
+          return { data: null, error: new Error(errorMsg) };
+        }
       }
-      
+
       const data = await res.json();
 
       console.log(`🟢 Éxito en ${tabla}`);
       const confirmado = data?.[0];
 
-        if (confirmado && tabla === 'deals') {
-          // 🚀 DISPARAR WORKFLOW (Fallback Socket.IO via App.jsx)
-          window.dispatchEvent(new CustomEvent('supa-deal-updated', {
-            detail: { dealId: confirmado.id, etapaId: confirmado.etapa_id }
-          }));
-        }
+      if (confirmado && tabla === 'deals') {
+        // 🚀 DISPARAR WORKFLOW (Fallback Socket.IO via App.jsx)
+        window.dispatchEvent(new CustomEvent('supa-deal-updated', {
+          detail: { dealId: confirmado.id, etapaId: confirmado.etapa_id }
+        }));
+      }
 
-        // Si Supabase no devuelve un registro (ej. upsert sin .select() o error silencioso),
-        // usamos el payload original para actualizar el estado local.
-        const registroParaEstado = confirmado || payload;
+      const registroParaEstado = (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos")
+        ? stateRecord
+        : (confirmado || payload);
 
-        setDb((d) => {
-          const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
-          const idx = lista.findIndex((r) => r.id === registroParaEstado.id);
-          const nueva = idx >= 0
-            ? lista.map((r) => (r.id === registroParaEstado.id ? { ...r, ...registroParaEstado } : r))
-            : [registroParaEstado, ...lista];
-          return { ...d, [tabla]: nueva };
-        });
-        return { data: confirmado, error: null };
+      setDb((d) => {
+        const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
+        const idx = lista.findIndex((r) => r.id === registroParaEstado.id);
+        const nueva = idx >= 0
+          ? lista.map((r) => (r.id === registroParaEstado.id ? { ...r, ...registroParaEstado } : r))
+          : [registroParaEstado, ...lista];
+        try {
+          const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+          cache[tabla] = nueva;
+          sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
+        } catch (e) { }
+        return { ...d, [tabla]: nueva };
+      });
+      return { data: confirmado, error: null };
     } catch (e) {
       console.error(`❌ Fallo crítico guardarEnSupa (${tabla}):`, e);
       toast.error("Error de conexión con el servidor. Por favor, revisa tu internet.");
@@ -700,22 +934,29 @@ export function useSupaState() {
 
   const eliminarDeSupa = async (tabla, id) => {
     try {
-      let token = undefined;
-      try {
-        const sbStorage = JSON.parse(localStorage.getItem('sb-wzjotqragegymyejudnm-auth-token'));
-        token = sbStorage?.access_token;
-      } catch(e) {}
-      const SUPA_URL = "https://wzjotqragegymyejudnm.supabase.co";
-      const SUPA_KEY = "sb_publishable_c93g3MVcUxODgTKUG3PrFQ_8YZA6bun";
-      
-      const res = await fetch(`${SUPA_URL}/rest/v1/${tabla}?id=eq.${id}`, {
+      let token = await getValidToken(false);
+      const targetTable = tabla === "plantillasEmail"
+        ? "plantillasemail"
+        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos")
+          ? "landing_pages"
+          : tabla;
+
+      const doDelete = (authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${id}`, {
         method: "DELETE",
         headers: {
           "apikey": SUPA_KEY,
-          "Authorization": token ? `Bearer ${token}` : undefined
+          ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {})
         }
       });
-      
+
+      let res = await doDelete(token);
+      if (res.status === 401) {
+        const refreshedToken = await getValidToken(true);
+        if (refreshedToken) {
+          res = await doDelete(refreshedToken);
+        }
+      }
+
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         const errorMsg = errData.message || errData.error || errData.details || "Error al eliminar";
@@ -730,7 +971,7 @@ export function useSupaState() {
             const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
             cache[tabla] = (cache[tabla] || []).filter(r => r.id !== id);
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-          } catch (e) {}
+          } catch (e) { }
           return { ...d, [tabla]: nuevaLista };
         });
         return { error: null };

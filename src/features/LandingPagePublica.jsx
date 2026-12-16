@@ -16,17 +16,20 @@ const LeadForm = ({ accent, org_id }) => {
     try {
       const cid = "c_lp_" + Date.now();
       await supa.from("contactos").insert({
-        id: cid, nombre: v.nombre, email: v.email, estado: "lead",
-        fuente: "Landing Page Web", org_id: org_id || '00000000-0000-0000-0000-000000000001',
-        creado: new Date().toISOString().slice(0, 10)
+        id: cid, nombre: v.nombre, email: v.email, empresa: v.empresa || "", estado: "lead",
+        fuente: "Landing Page Web",
+        creado: new Date().toISOString().slice(0, 10),
+        ultimo_contacto: new Date().toISOString().slice(0, 10),
+        avatar: v.nombre.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "LP",
+        color: "#111111"
       });
-      const { data: pls } = await supa.from("pipelines").select("id, etapas").eq("org_id", org_id || '00000000-0000-0000-0000-000000000001').limit(1);
+      const { data: pls } = await supa.from("pipelines").select("id, etapas").limit(1);
       const pl = pls?.[0];
       await supa.from("deals").insert({
         id: "d_lp_" + Date.now(), titulo: `Demo: ${v.nombre}`, contacto_id: cid,
         pipeline_id: pl?.id || "", etapa_id: pl?.etapas?.[0]?.id || "",
         valor: 0, prob: 15, fecha_cierre: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-        etiquetas: ["landing_page"], org_id: org_id || '00000000-0000-0000-0000-000000000001',
+        etiquetas: ["landing_page"],
         creado: new Date().toISOString().slice(0, 10), notas: `Lead web: ${v.nombre} · ${v.email} · ${v.empresa}`
       });
       setSent(true);
@@ -63,15 +66,18 @@ export const LandingPagePublica = ({ siteSlug }) => {
 
   useEffect(() => {
     const load = async () => {
-      const { data } = await supa.from("landing_pages").select("*").or(`id.eq.${siteSlug},slug.eq.${siteSlug}`).eq("activo", true).maybeSingle();
-      if (data) {
+      const { data: raw } = await supa.from("landing_pages").select("*").or(`id.eq.${siteSlug},slug.eq.${siteSlug}`).maybeSingle();
+      if (raw && raw.activa !== false) {
+        const cfg = (raw.config && typeof raw.config === "object") ? raw.config : {};
+        const cnt = (raw.contenido && typeof raw.contenido === "object") ? raw.contenido : {};
+        const data = { ...cnt, ...cfg, ...raw, titulo: raw.nombre || cfg.titulo || "Landing Page" };
         setPage({
           ...data,
           heroTitle: data.hero_title || data.heroTitle || "Genera más negocios hoy",
           heroSub: data.hero_sub || data.heroSub || "",
           heroCTA: data.hero_cta || data.heroCTA || "Ver Demo", heroCTAUrl: data.hero_cta_url || data.heroCTAUrl || "#form-section",
           heroCTA2: data.hero_cta2 || data.heroCTA2 || "", heroCTA2Url: data.hero_cta2_url || data.heroCTA2Url || "#features-section",
-          accentColor: data.accent_color || data.accentColor || "#6366f1", videoUrl: data.video_url || data.videoUrl || "",
+          accentColor: data.accent_color || data.accentColor || "#111111", videoUrl: data.video_url || data.videoUrl || "",
           ctaTitle: data.cta_title || data.ctaTitle || "Empieza hoy. Es gratis.", ctaSub: data.cta_sub || data.ctaSub || "",
           ctaBtn: data.cta_btn || data.ctaBtn || "Comenzar Ahora", ctaBtnUrl: data.cta_btn_url || data.ctaBtnUrl || "#form-section",
           customText: data.custom_text || data.customText || "Escribe aquí tu contenido libre...", imageUrl: data.image_url || data.imageUrl || "",

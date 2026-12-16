@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { T } from "../theme";
-import { Btn, Inp, Tarjeta, Celda, Chip, Ico, Modal, Sel } from "../components/ui";
+import { Btn, Inp, Tarjeta, Celda, Chip, Ico, Modal, Sel, Campo } from "../components/ui";
 import { io } from "socket.io-client";
 import { useSupaState, sb } from "../hooks/useSupaState";
 import { sileo as toast } from "../utils/sileo";
-import { getApiUrl } from "../utils";
+import { getApiUrl, uid } from "../utils";
 
 export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo }) {
   const [waConnected, setWaConnected] = useState(false);
@@ -15,6 +15,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
   const [chats, setChats] = useState([]);
   const [activeChatId, setActiveChatId] = useState(null);
+  const activeChatIdRef = useRef(null);
+  useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
   const [messages, setMessages] = useState({});
   const [logs, setLogs] = useState([]);
   const addLog = (tag, data) => {
@@ -22,9 +24,19 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   };
   const [searchQuery, setSearchQuery] = useState("");
   const [inputMsg, setInputMsg] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [lightboxImg, setLightboxImg] = useState(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const cancelRecordingRef = useRef(false);
   const [tab, setTab] = useState("chats"); // 'chats' o 'automatizacion'
   const [subTab, setSubTab] = useState("simple"); // 'simple' o 'ia'
   const [showVincularModal, setShowVincularModal] = useState(false);
+  const [vincularModo, setVincularModo] = useState("pipeline"); // 'pipeline' | 'existente'
+  const [vincularSaving, setVincularSaving] = useState(false);
+  const [linkForm, setLinkForm] = useState({ nombre: "", telefono: "", titulo: "", pipeline_id: "", etapa_id: "", valor: "" });
   const [searchLink, setSearchLink] = useState("");
   const [syncError, setSyncError] = useState("");
 
@@ -59,13 +71,13 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
   const [selectedAccountId, setSelectedAccountId] = useState(null);
   const [waStatuses, setWaStatuses] = useState({}); // { [accId]: { ready, qr } }
-  
+
   // Filtrar cuentas a las que el usuario tiene acceso
   const misCuentas = (db.whatsapp_accounts || []).filter(acc => {
-      const esAdmin = db.usuario?.role === 'admin';
-      const esDueno = acc.user_id === db.usuario?.id;
-      const esPublico = acc.acceso === 'todos';
-      return esAdmin || esDueno || esPublico;
+    const esAdmin = db.usuario?.role === 'admin';
+    const esDueno = acc.user_id === db.usuario?.id;
+    const esPublico = acc.acceso === 'todos';
+    return esAdmin || esDueno || esPublico;
   });
 
   useEffect(() => {
@@ -77,7 +89,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   useEffect(() => {
     if (socketRef.current) socketRef.current.disconnect();
 
-    const socket = io(WA_SERVER_URL, { query: { org_id: db.usuario?.org_id }, transports: ['websocket'], autoConnect: true });
+    const socket = io(WA_SERVER_URL, { query: { org_id: db.usuario?.org_id }, transports: ['websocket', 'polling'], autoConnect: true });
     socketRef.current = socket;
 
     socket.onAny((event, ...args) => {
@@ -85,23 +97,25 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       addLog('ANY_EVENT: ' + event, args);
     });
 
-    if (db.usuario?.org_id) {
+    const joinAndSync = () => {
+      if (db.usuario?.org_id) {
         addLog('EMIT_JOIN_ORG', { org_id: db.usuario.org_id });
         socket.emit('join_org', db.usuario.org_id);
-    }
+      }
+      misCuentas.forEach(acc => {
+        socket.emit('get_whatsapp_status', { accountId: acc.id });
+      });
+      if (selectedAccountId) {
+        socket.emit('get_whatsapp_chats', { accountId: selectedAccountId });
+      }
+    };
 
-    // Pedir estado al conectarse (y reconectarse)
-    socket.on('connect', () => {
-        misCuentas.forEach(acc => {
-            socket.emit('get_whatsapp_status', { accountId: acc.id });
-        });
-    });
+    // Pedir estado y unirse a la sala al conectarse (y al reconectarse)
+    socket.on('connect', joinAndSync);
 
-    // Si ya está conectado (ej. re-render), pedirlo de una vez
+    // Si ya está conectado, hacerlo de inmediato
     if (socket.connected) {
-        misCuentas.forEach(acc => {
-            socket.emit('get_whatsapp_status', { accountId: acc.id });
-        });
+      joinAndSync();
     }
 
     socket.on('whatsapp_qr', ({ accountId, qr }) => {
@@ -111,30 +125,31 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     socket.on('whatsapp_ready', ({ accountId }) => {
       setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: true } }));
       if (accountId === selectedAccountId) {
-          socket.emit('get_whatsapp_chats', { accountId });
+        socket.emit('get_whatsapp_chats', { accountId });
       }
     });
 
     socket.on('whatsapp_chats_list', ({ accountId, chats: list }) => {
       addLog('CHATS_LIST_REC', { accountId, receivedCount: list?.length, activeAcc: selectedAccountId });
       if (String(accountId) === String(selectedAccountId)) {
-          setChats(prev => {
-            const newChats = [...prev];
-            (list || []).forEach(inc => {
-              const idx = newChats.findIndex(c => cleanId(c.id._serialized) === cleanId(inc.id._serialized));
-              if (idx >= 0) {
-                // Preservar name si el entrante no lo tiene, o actualizar si el entrante es mejor
-                if (inc.name && inc.name !== inc.id.user) newChats[idx].name = inc.name;
-                if (inc.lastMessage) newChats[idx].lastMessage = inc.lastMessage;
-                newChats[idx].timestamp = inc.timestamp;
-              } else {
-                newChats.push(inc);
-              }
-            });
-            return newChats.sort((a,b) => b.timestamp - a.timestamp);
+        setChats(prev => {
+          const newChats = [...prev];
+          (list || []).forEach(inc => {
+            const idx = newChats.findIndex(c => cleanId(c.id._serialized) === cleanId(inc.id._serialized));
+            if (idx >= 0) {
+              // Preservar name si el entrante no lo tiene, o actualizar si el entrante es mejor
+              if (inc.name && inc.name !== inc.id.user) newChats[idx].name = inc.name;
+              if (inc.phone) newChats[idx].phone = inc.phone;
+              if (inc.lastMessage) newChats[idx].lastMessage = inc.lastMessage;
+              newChats[idx].timestamp = inc.timestamp;
+            } else {
+              newChats.push(inc);
+            }
           });
-          setSyncError("");
-          (list || []).forEach(c => socket.emit('whatsapp_get_avatar', { accountId, chatId: c.id._serialized }));
+          return newChats.sort((a, b) => b.timestamp - a.timestamp);
+        });
+        setSyncError("");
+        (list || []).forEach(c => socket.emit('whatsapp_get_avatar', { accountId, chatId: c.id._serialized }));
       }
     });
 
@@ -145,16 +160,20 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       }
     });
 
-    // Actualización individual de un chat (cuando llega/se envía un mensaje desde el celular)
+    // Actualización individual de un chat (preservando el nombre real del contacto)
     socket.on('whatsapp_chat_update', ({ accountId: accId, chat }) => {
       if (accId !== selectedAccountId) return;
+      const cid = chat?.id?._serialized || '';
+      if (!cid || cid === 'status@broadcast' || cid.endsWith('@newsletter') || cid.endsWith('@broadcast')) return;
       setChats(prev => {
-        const exists = prev.find(c => c.id._serialized === chat.id._serialized);
+        const exists = prev.find(c => cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid);
         if (exists) {
-          return prev.map(c => c.id._serialized === chat.id._serialized ? { ...c, ...chat } : c)
-            .sort((a, b) => b.timestamp - a.timestamp);
+          return prev.map(c => (cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid)
+            ? { ...c, lastMessage: chat.lastMessage || c.lastMessage, timestamp: chat.timestamp || c.timestamp }
+            : c)
+            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
         }
-        return [chat, ...prev].sort((a, b) => b.timestamp - a.timestamp);
+        return [chat, ...prev].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
       });
     });
 
@@ -170,31 +189,42 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       const msgs = data.messages || data.msgs || data.data || [];
       const dataAccId = data.accountId || data.account_id || data.accId;
       addLog('BATCH_MSGS_REC', { dataAccId, count: msgs?.length, activeAcc: selectedAccountId });
-      
+
       if (msgs && msgs.length > 0) {
         addLog('RAW_MSG_SAMPLE', msgs[0]);
       }
 
       const rawId = data.chatId || data.chat_id || data.id || data.from;
       const cid = cleanId(rawId);
-      
+
       if (dataAccId && selectedAccountId && String(dataAccId) !== String(selectedAccountId)) {
-          addLog('BATCH_REJECTED_ACC_MISMATCH', { rec: dataAccId, active: selectedAccountId });
-          return;
+        addLog('BATCH_REJECTED_ACC_MISMATCH', { rec: dataAccId, active: selectedAccountId });
+        return;
       }
       if (!cid || !msgs || msgs.length === 0) return;
-      
+
       setMessages(prev => {
         const existing = prev[cid] || [];
-        const ids = new Set(existing.map(m => m.id));
-        const normalizedMsgs = msgs.map(m => ({
-          id: m.id || m._serialized || Math.random().toString(36),
-          fromMe: m.fromMe === true || m.from_me === true || m.key?.fromMe === true,
-          body: m.body || m.text || m.content || m.message?.conversation || m.msg?.body || "",
-          timestamp: Number(m.timestamp || m.t || m.messageTimestamp || Math.floor(Date.now()/1000)),
-          ack: m.ack || 0
-        }));
-        const combined = [...existing, ...normalizedMsgs.filter(m => !ids.has(m.id))].sort((a,b) => a.timestamp - b.timestamp);
+        const map = new Map(existing.map(m => [m.id, m]));
+        msgs.forEach(m => {
+          const id = m.id?._serialized || m.id || m._serialized || Math.random().toString(36);
+          const prevMsg = map.get(id) || {};
+          const norm = {
+            ...prevMsg,
+            id,
+            fromMe: m.fromMe === true || m.from_me === true || m.key?.fromMe === true,
+            body: m.body || m.text || m.content || m.message?.conversation || m.msg?.body || prevMsg.body || "",
+            timestamp: Number(m.timestamp || m.t || m.messageTimestamp || prevMsg.timestamp || Math.floor(Date.now() / 1000)),
+            ack: m.ack ?? prevMsg.ack ?? 0,
+            hasMedia: Boolean(m.hasMedia || m.has_media || m.mediaData || prevMsg.hasMedia || prevMsg.mediaData),
+            type: m.type || prevMsg.type || 'chat',
+            mediaData: m.mediaData || m.mediadata || prevMsg.mediaData || null,
+            mimeType: m.mimeType || m.mimetype || m.mime_type || prevMsg.mimeType || null,
+            fileName: m.fileName || m.file_name || prevMsg.fileName || null
+          };
+          map.set(id, norm);
+        });
+        const combined = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
         return { ...prev, [cid]: combined };
       });
       setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'auto' }), 50);
@@ -209,13 +239,13 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       addLog('NEW_MSG', msg);
       const msgAccId = msg.account_id || msg.accountId;
       if (msgAccId && selectedAccountId && msgAccId !== selectedAccountId) return;
-      
+
       const isFromMe = msg.fromMe === true || msg.from_me === true || msg.key?.fromMe === true;
       let rawChatId = msg.chat_id || msg.chatId;
       if (!rawChatId) {
         rawChatId = isFromMe ? msg.to : msg.from;
       }
-      
+
       const cid = cleanId(rawChatId);
       if (!cid) return;
 
@@ -223,65 +253,70 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         id: msg.id?._serialized || msg.id || msg.clientId || Math.random().toString(36),
         fromMe: isFromMe,
         body: msg.body || msg.text || msg.content || msg.message?.conversation || msg.msg?.body || "",
-        timestamp: Number(msg.timestamp || msg.t || msg.messageTimestamp || Math.floor(Date.now()/1000)),
+        timestamp: Number(msg.timestamp || msg.t || msg.messageTimestamp || Math.floor(Date.now() / 1000)),
         ack: msg.ack || 0,
         hasMedia: msg.hasMedia || msg.has_media,
+        type: msg.type || 'chat',
         mediaData: msg.mediaData || msg.mediadata,
         fileName: msg.fileName || msg.file_name,
-        mimeType: msg.mimeType || msg.mimetype,
+        mimeType: msg.mimeType || msg.mimetype || msg.mime_type,
         clientId: msg.clientId
       };
 
       setMessages(prev => {
-        const chatMsgs = prev[cid] || [];
-        const newMsgs = [...chatMsgs];
-        
-        // Find if we already have this message by real ID or by optimistic clientId
-        const existsById = newMsgs.findIndex(m => m.id && m.id === normalizedMsg.id);
-        const existsByClient = normalizedMsg.clientId ? newMsgs.findIndex(m => m.clientId === normalizedMsg.clientId) : -1;
-        
-        if (existsByClient !== -1) {
-            // Update optimistic message
+        const keys = Array.from(new Set([cid, rawChatId].filter(Boolean)));
+        const next = { ...prev };
+        keys.forEach(k => {
+          const chatMsgs = next[k] || [];
+          const newMsgs = [...chatMsgs];
+
+          const existsById = newMsgs.findIndex(m => m.id && m.id === normalizedMsg.id);
+          const existsByClient = normalizedMsg.clientId ? newMsgs.findIndex(m => m.clientId === normalizedMsg.clientId) : -1;
+
+          if (existsByClient !== -1) {
             newMsgs[existsByClient] = { ...newMsgs[existsByClient], ...normalizedMsg };
-            // If message_create ALSO added it, remove the duplicate
             if (existsById !== -1 && existsById !== existsByClient) {
-                newMsgs.splice(existsById, 1);
+              newMsgs.splice(existsById, 1);
             }
-        } else if (existsById !== -1) {
-            // Update existing real message (e.g. from message_create)
+          } else if (existsById !== -1) {
             newMsgs[existsById] = { ...newMsgs[existsById], ...normalizedMsg };
-        } else {
-            // New message
+          } else {
             newMsgs.push(normalizedMsg);
-        }
-        
-        return { ...prev, [cid]: newMsgs };
+          }
+          next[k] = newMsgs;
+        });
+        return next;
       });
 
       setChats(prevChats => {
-        const exists = prevChats.find(c => cleanId(c.id._serialized) === cid || c.id._serialized === rawChatId);
+        if (!rawChatId || rawChatId === 'status@broadcast' || rawChatId.endsWith('@newsletter') || rawChatId.endsWith('@broadcast')) return prevChats;
+        const matchChat = (c) => {
+          const cSer = c.id?._serialized || '';
+          return cleanId(cSer) === cid || cSer === rawChatId;
+        };
+        const exists = prevChats.find(matchChat);
         if (exists) {
           return prevChats.map(c => {
-            if (cleanId(c.id._serialized) === cid || c.id._serialized === rawChatId) {
+            if (matchChat(c)) {
               return { ...c, lastMessage: { body: normalizedMsg.body, timestamp: normalizedMsg.timestamp }, timestamp: normalizedMsg.timestamp };
             }
             return c;
-          }).sort((a, b) => b.timestamp - a.timestamp);
+          }).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
         } else {
-          // Si el chat no existía en la lista (estaba vacía), lo agregamos al principio
-          const phoneNum = msg.contact_number || rawChatId.split('@')[0];
+          const phoneNum = rawChatId.split('@')[0];
           const newChat = {
             id: { _serialized: rawChatId, user: phoneNum },
             name: msg.contact_name || phoneNum,
             timestamp: normalizedMsg.timestamp,
             lastMessage: { body: normalizedMsg.body, timestamp: normalizedMsg.timestamp }
           };
-          return [newChat, ...prevChats].sort((a, b) => b.timestamp - a.timestamp);
+          return [newChat, ...prevChats].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
         }
       });
 
-      if (cid === cleanId(activeChatId)) {
-        setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'smooth' }), 100);
+      const currentActive = activeChatIdRef.current;
+      if (currentActive && (cid === cleanId(currentActive) || rawChatId === currentActive || (msg.contact_number && cleanId(msg.contact_number) === cleanId(currentActive)))) {
+        setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
       }
     });
 
@@ -290,21 +325,40 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
       setMessages(prev => {
         const cid = cleanId(chat_id);
-        const chatMsgs = prev[cid] || [];
-        const index = chatMsgs.findIndex(m => m.id === id);
-        if (index !== -1) {
-          const newMsgs = [...chatMsgs];
-          newMsgs[index] = { ...newMsgs[index], ack };
-          return { ...prev, [cid]: newMsgs };
-        }
-        return prev;
+        const keys = Array.from(new Set([cid, chat_id].filter(Boolean)));
+        let changed = false;
+        const next = { ...prev };
+        keys.forEach(k => {
+          const chatMsgs = next[k];
+          if (!chatMsgs) return;
+          const index = chatMsgs.findIndex(m => m.id === id);
+          if (index !== -1) {
+            const newMsgs = [...chatMsgs];
+            newMsgs[index] = { ...newMsgs[index], ack };
+            next[k] = newMsgs;
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
       });
+    });
+
+    socket.on('whatsapp_phone_resolved', ({ chatId, phone }) => {
+      if (!chatId || !phone) return;
+      const cleanP = String(phone).replace(/\D/g, '');
+      const rawLid = String(chatId).split('@')[0].replace(/\D/g, '');
+      if (String(chatId).endsWith('@lid') && cleanP === rawLid) return;
+      const formatted = cleanP ? `+${cleanP}` : phone;
+      setChats(prev => prev.map(c => c.id?._serialized === chatId ? { ...c, phone: cleanP } : c));
+      if (activeChatIdRef.current === chatId) {
+        setLinkForm(prev => ({ ...prev, telefono: formatted }));
+      }
     });
 
     return () => {
       if (socketRef.current) socketRef.current.disconnect();
     };
-  }, [WA_SERVER_URL, selectedAccountId]);
+  }, [WA_SERVER_URL, selectedAccountId, db.usuario?.org_id]);
 
   // Limpiar estado al cambiar de cuenta
   useEffect(() => {
@@ -314,7 +368,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     setSyncError("");
     // Si ya sabemos que está lista, pedimos chats de inmediato
     if (waStatuses[selectedAccountId]?.ready) {
-        socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId });
+      socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId });
     }
   }, [selectedAccountId]);
 
@@ -326,8 +380,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   }, [activeChatId]);
 
   const misReglas = (db.whatsapp_automations || []).filter(r => {
-      if (!r.account_id) return true; // Global
-      return r.account_id === selectedAccountId;
+    if (!r.account_id) return true; // Global
+    return r.account_id === selectedAccountId;
   });
 
   const agregarRegla = async () => {
@@ -375,7 +429,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         mediaData: stagedMedia.mediaData,
         fileName: stagedMedia.fileName,
         caption: inputMsg,
-        clientId: Date.now().toString(),
+        clientId,
         org_id: db.usuario?.org_id
       });
 
@@ -469,35 +523,268 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     e.target.value = null;
   };
 
-  const renderAck = (ack) => {
-    if (ack === undefined || ack === null || ack === 0) return <span style={{ color: "rgba(0,0,0,0.4)", marginLeft: 6, fontSize: 12 }}>🕐</span>;
-    if (ack === 1) return <span style={{ color: "rgba(0,0,0,0.45)", marginLeft: 6, fontSize: 12 }}>✓</span>;
-    if (ack === 2) return <span style={{ color: "rgba(0,0,0,0.45)", marginLeft: 6, fontSize: 12 }}>✓✓</span>;
-    return <span style={{ color: "#1E90FF", marginLeft: 6, fontSize: 12 }}>✓✓</span>;
+  const startVoiceRecording = async () => {
+    if (!activeChatId) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+        ? 'audio/ogg;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : 'audio/webm';
+
+      const recorder = new MediaRecorder(stream, { mimeType: preferredMime });
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+      cancelRecordingRef.current = false;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = () => {
+        stream.getTracks().forEach(t => t.stop());
+        clearInterval(recordTimerRef.current);
+        setIsRecording(false);
+        setRecordSeconds(0);
+
+        if (cancelRecordingRef.current || audioChunksRef.current.length === 0) return;
+
+        const blob = new Blob(audioChunksRef.current, { type: preferredMime });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const base64Data = reader.result;
+          const clientId = `voice_${Date.now()}`;
+          const ext = preferredMime.includes('ogg') ? 'ogg' : 'webm';
+
+          socketRef.current?.emit('whatsapp_send_media', {
+            accountId: selectedAccountId,
+            to: activeChatId,
+            mediaData: base64Data,
+            fileName: `nota_de_voz.${ext}`,
+            caption: "",
+            clientId,
+            org_id: db.usuario?.org_id,
+            isVoice: true
+          });
+
+          const optimistic = {
+            id: clientId,
+            clientId,
+            chatId: activeChatId,
+            fromMe: true,
+            body: "",
+            type: 'ptt',
+            hasMedia: true,
+            mediaData: base64Data,
+            mimeType: preferredMime,
+            fileName: `nota_de_voz.${ext}`,
+            timestamp: Math.floor(Date.now() / 1000),
+            ack: 0
+          };
+          setMessages(prev => {
+            const cid = String(activeChatId || '').replace(/\D/g, '');
+            const chatMsgs = prev[cid] || [];
+            return { ...prev, [cid]: [...chatMsgs, optimistic] };
+          });
+          setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = setInterval(() => setRecordSeconds(s => s + 1), 1000);
+    } catch (err) {
+      toast.error("No se pudo acceder al micrófono. Verifica los permisos del navegador.");
+    }
   };
 
-  const vincularChatAContacto = (contactoID) => {
-    const phone = String(activeChatId || '').split('@')[0];
+  const stopVoiceRecording = (cancel = false) => {
+    cancelRecordingRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      clearInterval(recordTimerRef.current);
+      setIsRecording(false);
+      setRecordSeconds(0);
+    }
+  };
+
+  const renderAck = (ack) => {
+    if (ack === undefined || ack === null || ack === 0) return <span style={{ color: "rgba(255,255,255,0.55)", marginLeft: 5, fontSize: 11 }}>🕐</span>;
+    if (ack === 1) return <span style={{ color: "rgba(255,255,255,0.65)", marginLeft: 5, fontSize: 11 }}>✓</span>;
+    if (ack === 2) return <span style={{ color: "rgba(255,255,255,0.65)", marginLeft: 5, fontSize: 11 }}>✓✓</span>;
+    return <span style={{ color: "#38BDF8", marginLeft: 5, fontSize: 11 }}>✓✓</span>;
+  };
+
+  const getChatPhone = (chatId) => {
+    const cid = String(chatId || '');
+    const rawId = cid.split('@')[0].replace(/\D/g, '');
+    const chatObj = chats?.find(c => c.id?._serialized === cid);
+    const resolved = String(chatObj?.phone || '').replace(/\D/g, '');
+    if (cid.endsWith('@lid')) {
+      return (resolved && resolved !== rawId) ? `+${resolved}` : '';
+    }
+    const digits = resolved || rawId;
+    return digits ? `+${digits}` : '';
+  };
+
+  const findContactoByChat = (chatId) => {
+    const realPhone = getChatPhone(chatId).replace(/\D/g, '');
+    const tail = realPhone.slice(-9);
+    const cid = String(chatId || '');
+    const rawId = cid.split('@')[0].replace(/\D/g, '');
+    return (db.contactos || []).find(c => {
+      const ct = String(c.telefono || '').replace(/\D/g, '');
+      if (!ct) return false;
+      if (realPhone && (ct === realPhone || (tail.length >= 8 && ct.endsWith(tail)))) return true;
+      if (!cid.endsWith('@lid') && rawId && ct === rawId) return true;
+      return false;
+    });
+  };
+
+  const openVincularModal = () => {
+    const realPhone = getChatPhone(activeChatId);
+    const chatObj = chats?.find(c => c.id?._serialized === activeChatId);
+    const cExistente = findContactoByChat(activeChatId);
+    const nombreBase = cExistente?.nombre || chatObj?.name || realPhone;
+    const defaultPl = db.pipelines?.[0];
+
+    if (String(activeChatId || '').endsWith('@lid') && socketRef.current && selectedAccountId) {
+      socketRef.current.emit('whatsapp_resolve_phone', { accountId: selectedAccountId, chatId: activeChatId });
+    }
+
+    setLinkForm({
+      nombre: String(nombreBase || realPhone || ""),
+      telefono: cExistente?.telefono || realPhone || "",
+      titulo: String(nombreBase || realPhone || ""),
+      pipeline_id: defaultPl?.id || "",
+      etapa_id: defaultPl?.etapas?.[0]?.id || "",
+      valor: ""
+    });
+    setVincularModo("pipeline");
+    setSearchLink("");
+    setShowVincularModal(true);
+  };
+
+  const vincularChatAContacto = async (contactoID) => {
+    const phone = getChatPhone(activeChatId);
+    const target = (db.contactos || []).find(c => c.id === contactoID);
+    if (!target) return;
+    const actualizado = { ...target, telefono: phone };
     setDb(prev => ({
       ...prev,
-      contactos: prev.contactos.map(c => c.id === contactoID ? { ...c, telefono: phone } : c)
+      contactos: prev.contactos.map(c => c.id === contactoID ? actualizado : c)
     }));
+    await guardarEnSupa("contactos", actualizado);
     setShowVincularModal(false);
-    toast.success("✅ Contacto vinculado correctamente.");
+    toast.success("Contacto vinculado correctamente.");
+  };
+
+  const vincularAPipeline = async () => {
+    if (!linkForm.pipeline_id) {
+      toast.error("Selecciona un pipeline para vincular el lead.");
+      return;
+    }
+    setVincularSaving(true);
+    try {
+      const phone = String(linkForm.telefono || getChatPhone(activeChatId)).trim();
+      const cleanPhoneDigits = phone.replace(/\D/g, '');
+      const nombreLimpio = (linkForm.nombre || "").trim() || phone;
+      const tituloLimpio = (linkForm.titulo || "").trim() || nombreLimpio;
+      const valorNum = Number(linkForm.valor) || 0;
+      const hoy = new Date().toISOString().slice(0, 10);
+
+      const plSel = (db.pipelines || []).find(p => p.id === linkForm.pipeline_id);
+      const etapaId = linkForm.etapa_id || plSel?.etapas?.[0]?.id || "";
+
+      // 1. Buscar o crear automáticamente el contacto con el número real
+      let contacto = (db.contactos || []).find(c => {
+        const ct = String(c.telefono || '').replace(/\D/g, '');
+        return ct && ct === cleanPhoneDigits;
+      });
+      let nuevoContacto = null;
+      if (!contacto) {
+        const iniciales = nombreLimpio.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "WA";
+        nuevoContacto = {
+          id: "c" + uid(),
+          nombre: nombreLimpio,
+          email: "",
+          telefono: phone,
+          empresa: "",
+          cargo: "",
+          estado: "lead",
+          fuente: "WhatsApp",
+          valor: valorNum,
+          score: 60,
+          etiquetas: ["whatsapp"],
+          notas: "Creado automáticamente al vincular desde WhatsApp",
+          avatar: iniciales,
+          color: "#111111",
+          creado: hoy,
+          ultimo_contacto: hoy
+        };
+        contacto = nuevoContacto;
+      }
+
+      // 2. Crear el Deal en el pipeline seleccionado
+      const nuevoDeal = {
+        id: "d" + uid(),
+        titulo: tituloLimpio,
+        contacto_id: contacto.id,
+        pipeline_id: linkForm.pipeline_id,
+        etapa_id: etapaId,
+        valor: valorNum,
+        prob: 20,
+        responsable: db.usuario?.name || "",
+        fecha_cierre: "",
+        etiquetas: ["whatsapp"],
+        notas: "Vinculado desde WhatsApp",
+        creado: hoy
+      };
+
+      setDb(prev => ({
+        ...prev,
+        contactos: nuevoContacto ? [nuevoContacto, ...(prev.contactos || [])] : prev.contactos,
+        deals: [nuevoDeal, ...(prev.deals || [])]
+      }));
+
+      if (nuevoContacto) {
+        await guardarEnSupa("contactos", nuevoContacto);
+      }
+      await guardarEnSupa("deals", nuevoDeal);
+
+      setShowVincularModal(false);
+      toast.success(
+        nuevoContacto
+          ? `Contacto "${nombreLimpio}" creado y vinculado a ${plSel?.nombre || "Pipeline"}.`
+          : `Lead vinculado a ${plSel?.nombre || "Pipeline"}.`
+      );
+    } catch (e) {
+      console.error("Error vinculando a pipeline:", e);
+      toast.error("No se pudo vincular el lead. Intenta nuevamente.");
+    } finally {
+      setVincularSaving(false);
+    }
   };
 
   const selectChat = async (chatId) => {
     addLog('SELECT_CHAT', { chatId });
-    const num = String(chatId || '').replace(/\D/g, ''); 
+    const num = String(chatId || '').replace(/\D/g, '');
     setActiveChatId(chatId);
 
     if (socketRef.current) {
-        const payload = { accountId: selectedAccountId, chatId, chatId_serialized: chatId, org_id: db.usuario?.org_id };
-        addLog('FORCE_SYNC_EMIT', payload);
-        socketRef.current.emit('whatsapp_get_chat', payload);
-        socketRef.current.emit('whatsapp_get_messages', payload);
+      const payload = { accountId: selectedAccountId, chatId, chatId_serialized: chatId, org_id: db.usuario?.org_id };
+      addLog('FORCE_SYNC_EMIT', payload);
+      socketRef.current.emit('whatsapp_get_chat', payload);
+      socketRef.current.emit('whatsapp_get_messages', payload);
+      if (String(chatId || '').endsWith('@lid')) {
+        socketRef.current.emit('whatsapp_resolve_phone', { accountId: selectedAccountId, chatId });
+      }
     }
-    
+
     // 🔥 BÚSQUEDA DEFINITIVA (Schema verificado!)
     const { data } = await sb.from("whatsapp_messages")
       .select("*")
@@ -519,19 +806,19 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         mimeType: m.mimetype
       }));
     }
-    
+
     // Rescate de snippet si la DB falla
     if (msgs.length === 0) {
-       const chatInfo = chats.find(c => c.id._serialized === chatId);
-       if (chatInfo?.lastMessage) {
-         msgs = [{
-           id: 'snippet-' + chatId,
-           fromMe: chatInfo.lastMessage.fromMe,
-           body: chatInfo.lastMessage.body,
-           timestamp: chatInfo.lastMessage.timestamp,
-           ack: 1
-         }];
-       }
+      const chatInfo = chats.find(c => c.id._serialized === chatId);
+      if (chatInfo?.lastMessage) {
+        msgs = [{
+          id: 'snippet-' + chatId,
+          fromMe: chatInfo.lastMessage.fromMe,
+          body: chatInfo.lastMessage.body,
+          timestamp: chatInfo.lastMessage.timestamp,
+          ack: 1
+        }];
+      }
     }
 
     setMessages(prev => ({
@@ -546,17 +833,17 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     if (!activeChatId) return;
     addLog('MANUAL_SYNC_TRIGGERED', { activeChatId });
     if (socketRef.current) {
-      const payload = { 
-        accountId: selectedAccountId, 
-        chatId: activeChatId, 
-        id: activeChatId, 
+      const payload = {
+        accountId: selectedAccountId,
+        chatId: activeChatId,
+        id: activeChatId,
         chat_id: activeChatId,
         chatId_serialized: activeChatId,
-        org_id: db.usuario?.org_id 
+        org_id: db.usuario?.org_id
       };
-      
+
       addLog('FORCE_SYNC_FULL_BURST', payload);
-      
+
       // Intentamos todas las combinaciones posibles de eventos de carga
       socketRef.current.emit('whatsapp_get_messages', payload);
       socketRef.current.emit('whatsapp_get_chat', payload);
@@ -568,7 +855,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       socketRef.current.emit('sync_chat', payload);
       socketRef.current.emit('get_chat_history', payload);
     }
-    selectChat(activeChatId); 
+    selectChat(activeChatId);
     toast.success("Sincronización masiva enviada...");
   };
 
@@ -582,439 +869,649 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 120px)", overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, boxShadow: "var(--shadow-sm)" }}>
       <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
 
       {/* HEADER TABS EN WHATSAPP */}
-      <div style={{ display: "flex", gap: 32, borderBottom: `1px solid ${T.border}`, padding: "0 10px 20px 10px", alignItems: "center", flexShrink: 0 }}>
-        <button onClick={() => setTab("chats")} style={{ background: "none", border: "none", color: tab === "chats" ? T.teal : T.whiteDim, fontSize: 15, fontWeight: tab === "chats" ? 800 : 500, cursor: "pointer", position: "relative", padding: "0 0 10px 0" }}>
-            Conversaciones en Vivo
-            {tab === "chats" && <div style={{ position: "absolute", bottom: -20, left: 0, right: 0, height: 3, background: T.teal, borderRadius: "3px 3px 0 0" }} />}
+      <div style={{ display: "flex", gap: 24, borderBottom: `1px solid ${T.border}`, padding: "0 18px", height: 48, alignItems: "center", flexShrink: 0, background: T.bg1 }}>
+        <button onClick={() => setTab("chats")} style={{ background: "none", border: "none", color: tab === "chats" ? T.white : T.whiteDim, fontSize: 13, fontWeight: tab === "chats" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0 }}>
+          Conversaciones
+          {tab === "chats" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
-        <button onClick={() => setTab("automatizacion")} style={{ background: "none", border: "none", color: tab === "automatizacion" ? T.teal : T.whiteDim, fontSize: 15, fontWeight: tab === "automatizacion" ? 800 : 500, cursor: "pointer", position: "relative", padding: "0 0 10px 0" }}>
-            Bot & Auto-Respuestas
-            {tab === "automatizacion" && <div style={{ position: "absolute", bottom: -20, left: 0, right: 0, height: 3, background: T.teal, borderRadius: "3px 3px 0 0" }} />}
+        <button onClick={() => setTab("automatizacion")} style={{ background: "none", border: "none", color: tab === "automatizacion" ? T.white : T.whiteDim, fontSize: 13, fontWeight: tab === "automatizacion" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0 }}>
+          Bot & Auto-Respuestas
+          {tab === "automatizacion" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 12, alignItems: "center" }}>
-          {misCuentas.length > 0 && <Chip label="Sistema Conectado" color={T.green} bg={T.greenS} />}
-          <Btn variant="fantasma" size="sm" onClick={() => { setSyncError("Re-sincronizando..."); socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId }); }} style={{ color: T.whiteDim }}><Ico k="refresh" size={14} /> Sincronizar</Btn>
+        <div style={{ marginLeft: "auto", display: "flex", gap: 10, alignItems: "center" }}>
+          {misCuentas.length > 0 && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 500, color: T.whiteOff, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "4px 10px" }}>
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: waStatuses[selectedAccountId]?.ready ? T.green : T.amber }} />
+              {waStatuses[selectedAccountId]?.ready ? "En línea" : "Conectando..."}
+            </span>
+          )}
+          <Btn variant="secundario" size="sm" onClick={() => { setSyncError("Re-sincronizando..."); socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId }); }}><Ico k="refresh" size={13} /> Sincronizar</Btn>
         </div>
       </div>
 
-      <div style={{ flex: 1, display: "flex", overflow: "hidden", marginTop: 20 }}>
+      <div style={{ flex: 1, display: "flex", overflow: "hidden", minHeight: 0 }}>
         {misCuentas.length === 0 ? (
-            <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 24, textAlign: "center", animation: "fadeIn .4s" }}>
-                <div style={{ width: 80, height: 80, borderRadius: "50%", background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center", color: T.teal }}>
-                    <Ico k="phone" size={40} />
-                </div>
-                <div>
-                    <h2 style={{ fontSize: 28, fontWeight: 900, color: T.white, marginBottom: 8 }}>Módulo WhatsApp Multi-Canal</h2>
-                    <p style={{ color: T.whiteDim, maxWidth: 500, fontSize: 15, lineHeight: 1.6 }}>
-                        Bienvenido al nuevo sistema de WhatsApp. Ahora puedes vincular múltiples números, separar chats personales de equipo y usar IA avanzada.
-                    </p>
-                </div>
-                <div style={{ padding: 24, background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, maxWidth: 450 }}>
-                    <div style={{ display: "flex", gap: 16, alignItems: "center", textAlign: "left" }}>
-                        <div style={{ width: 40, height: 40, borderRadius: "50%", border: `1px solid ${T.teal}`, display: "flex", alignItems: "center", justifyContent: "center", color: T.teal, fontWeight: 900, flexShrink: 0 }}>1</div>
-                        <div style={{ fontSize: 13, color: T.whiteDim }}>Ve a la sección de <b>Configuración</b> para registrar tu primer canal.</div>
-                    </div>
-                </div>
-                <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ padding: "14px 40px" }}>Configurar mi Primer Canal</Btn>
+          <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 24, textAlign: "center", animation: "fadeIn .4s" }}>
+            <div style={{ width: 80, height: 80, borderRadius: "50%", background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center", color: T.teal }}>
+              <Ico k="phone" size={40} />
             </div>
+            <div>
+              <h2 style={{ fontSize: 28, fontWeight: 900, color: T.white, marginBottom: 8 }}>Módulo WhatsApp Multi-Canal</h2>
+              <p style={{ color: T.whiteDim, maxWidth: 500, fontSize: 15, lineHeight: 1.6 }}>
+                Bienvenido al nuevo sistema de WhatsApp. Ahora puedes vincular múltiples números, separar chats personales de equipo y usar IA avanzada.
+              </p>
+            </div>
+            <div style={{ padding: 24, background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, maxWidth: 450 }}>
+              <div style={{ display: "flex", gap: 16, alignItems: "center", textAlign: "left" }}>
+                <div style={{ width: 40, height: 40, borderRadius: "50%", border: `1px solid ${T.teal}`, display: "flex", alignItems: "center", justifyContent: "center", color: T.teal, fontWeight: 900, flexShrink: 0 }}>1</div>
+                <div style={{ fontSize: 13, color: T.whiteDim }}>Ve a la sección de <b>Configuración</b> para registrar tu primer canal.</div>
+              </div>
+            </div>
+            <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ padding: "14px 40px" }}>Configurar mi Primer Canal</Btn>
+          </div>
         ) : (
-            <>
-                {tab === "chats" && (
-                  <div style={{ display: "flex", gap: 0, flex: 1, minHeight: 0, minWidth: 0 }}>
-                    <div style={{ width: 360, minWidth: 360, display: "flex", flexDirection: "column", borderRight: `1px solid ${T.border}`, background: T.bg1, flexShrink: 0, position: "relative" }}>
-                      <div style={{ padding: "24px 20px", background: T.bg1 }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                            <div style={{ fontSize: 12, color: T.whiteDim, fontWeight: 800, textTransform: "uppercase", letterSpacing: 1 }}>Canal Activo</div>
-                            <button 
-                                onClick={() => {
-                                    const num = window.prompt("Ingresa el número de WhatsApp con código de país (ej. 573001234567):");
-                                    if(num) {
-                                        const cleanNum = num.replace(/\D/g, '');
-                                        const cid = `${cleanNum}@c.us`;
-                                        setChats(prev => {
-                                            if (prev.find(c => c.id._serialized === cid)) return prev;
-                                            return [{
-                                                id: { _serialized: cid, user: cleanNum },
-                                                name: cleanNum,
-                                                timestamp: Math.floor(Date.now() / 1000),
-                                                lastMessage: { body: '' }
-                                            }, ...prev];
-                                        });
-                                        setActiveChatId(cid);
-                                    }
-                                }}
-                                style={{ background: T.tealSoft, color: T.teal, border: "none", borderRadius: 8, padding: "6px 10px", fontSize: 12, fontWeight: 800, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}
-                            >
-                                <Ico k="plus" size={14} /> NUEVO
-                            </button>
-                        </div>
-                        <select 
-                            value={selectedAccountId || ""} 
-                            onChange={e => setSelectedAccountId(e.target.value)}
-                            style={{ width: "100%", padding: "12px 16px", borderRadius: 12, background: T.bg2, color: T.white, border: `1px solid ${T.border}`, fontSize: 14, fontWeight: 700, outline: "none", cursor: "pointer" }}
-                        >
-                            {misCuentas.map(acc => (
-                                <option key={acc.id} value={acc.id}>
-                                    {waStatuses[acc.id]?.ready ? '🟢' : '🔴'} {acc.nombre}
-                                </option>
-                            ))}
-                        </select>
-                      </div>
+          <>
+            {tab === "chats" && (
+              <div style={{ display: "flex", gap: 0, flex: 1, minHeight: 0, minWidth: 0 }}>
+                <div style={{ width: 300, minWidth: 300, display: "flex", flexDirection: "column", borderRight: `1px solid ${T.border}`, background: T.bg0, flexShrink: 0, position: "relative" }}>
+                  <div style={{ padding: "12px 14px", borderBottom: `1px solid ${T.border}`, background: T.bg0 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                      <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", letterSpacing: ".06em" }}>Canal Activo</div>
+                      <button
+                        onClick={() => {
+                          const num = window.prompt("Ingresa el número de WhatsApp con código de país (ej. 593969930639):");
+                          if (num) {
+                            const cleanNum = num.replace(/\D/g, '');
+                            const cid = `${cleanNum}@c.us`;
+                            setChats(prev => {
+                              if (prev.find(c => c.id._serialized === cid)) return prev;
+                              return [{
+                                id: { _serialized: cid, user: cleanNum },
+                                name: cleanNum,
+                                timestamp: Math.floor(Date.now() / 1000),
+                                lastMessage: { body: '' }
+                              }, ...prev];
+                            });
+                            setActiveChatId(cid);
+                          }
+                        }}
+                        style={{ background: T.teal, color: T.btnText, border: "none", borderRadius: 5, padding: "4px 8px", fontSize: 11, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}
+                      >
+                        <Ico k="plus" size={12} /> Nuevo
+                      </button>
+                    </div>
+                    <select
+                      value={selectedAccountId || ""}
+                      onChange={e => setSelectedAccountId(e.target.value)}
+                      style={{ width: "100%", padding: "7px 10px", borderRadius: 6, background: T.bg1, color: T.white, border: `1px solid ${T.border}`, fontSize: 12.5, fontWeight: 600, outline: "none", cursor: "pointer", marginBottom: 8 }}
+                    >
+                      {misCuentas.map(acc => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.nombre}
+                        </option>
+                      ))}
+                    </select>
+                    <div style={{ position: "relative" }}>
+                      <Ico k="search" size={13} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: T.whiteDim }} />
+                      <input
+                        value={searchQuery}
+                        onChange={e => setSearchQuery(e.target.value)}
+                        placeholder="Buscar conversación..."
+                        style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "7px 10px 7px 30px", color: T.white, width: "100%", outline: "none", fontSize: 12 }}
+                      />
+                    </div>
+                  </div>
 
-                      <div style={{ padding: "0 20px 20px 20px" }}>
-                        <div style={{ position: "relative" }}>
-                            <Ico k="search" size={14} style={{ position: "absolute", left: 14, top: 14, color: T.whiteDim }} />
-                            <input title="search" placeholder="Buscar chats..." style={{ background: T.bg2, border: `1px solid ${T.border}`, borderRadius: 12, padding: "12px 16px 12px 40px", color: T.white, width: "100%", outline: "none", fontSize: 13 }} />
-                        </div>
-                      </div>
-
-                      <div style={{ flex: 1, overflowY: "auto", padding: "0 8px" }}>
-                        {chats.map(c => (
+                  <div style={{ flex: 1, overflowY: "auto" }}>
+                    {chats
+                      .filter(c => {
+                        if (!searchQuery.trim()) return true;
+                        const q = searchQuery.toLowerCase();
+                        return String(c.name || '').toLowerCase().includes(q) || String(c.id?.user || '').includes(q) || String(c.lastMessage?.body || '').toLowerCase().includes(q);
+                      })
+                      .map(c => {
+                        const isAct = activeChatId === c.id._serialized;
+                        return (
                           <div key={c.id._serialized} onClick={() => selectChat(c.id._serialized)}
-                            style={{ padding: "14px 12px", borderRadius: 12, marginBottom: 4, cursor: "pointer", background: activeChatId === c.id._serialized ? T.tealSoft : "transparent", transition: "all .2s", display: "flex", gap: 12, alignItems: "center" }}>
-                            
+                            style={{ padding: "10px 14px", borderBottom: `1px solid ${T.border}`, cursor: "pointer", background: isAct ? T.bg1 : "transparent", borderLeft: isAct ? `2.5px solid ${T.teal}` : "2.5px solid transparent", transition: "background .12s", display: "flex", gap: 10, alignItems: "center" }}
+                            onMouseEnter={e => { if (!isAct) e.currentTarget.style.background = T.bg2; }}
+                            onMouseLeave={e => { if (!isAct) e.currentTarget.style.background = "transparent"; }}
+                          >
                             {avatars[c.id._serialized] ? (
-                              <img src={avatars[c.id._serialized]} alt="avatar" style={{ width: 44, height: 44, borderRadius: "14px", objectFit: "cover", flexShrink: 0, border: `1px solid ${activeChatId === c.id._serialized ? T.teal : T.borderHi}` }} />
+                              <img src={avatars[c.id._serialized]} alt="avatar" style={{ width: 36, height: 36, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.border}` }} />
                             ) : (
-                              <div style={{ width: 44, height: 44, borderRadius: "14px", background: activeChatId === c.id._serialized ? T.teal : T.bg2, color: activeChatId === c.id._serialized ? "#000" : T.teal, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, flexShrink: 0 }}>
+                              <div style={{ width: 36, height: 36, borderRadius: "50%", background: isAct ? T.teal : T.bg2, color: isAct ? T.btnText : T.whiteOff, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 600, fontSize: 13, flexShrink: 0, border: `1px solid ${T.border}` }}>
                                 {(() => {
-                                    const p = String(c.id?._serialized || '').split('@')[0];
-                                    const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
-                                    const nom = rec?.nombre ? String(rec.nombre) : c.name;
-                                    return nom ? String(nom).charAt(0).toUpperCase() : <Ico k="users" size={18} />;
+                                  const p = String(c.id?._serialized || '').split('@')[0];
+                                  const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
+                                  const nom = rec?.nombre ? String(rec.nombre) : c.name;
+                                  return nom ? String(nom).charAt(0).toUpperCase() : <Ico k="users" size={15} />;
                                 })()}
                               </div>
                             )}
 
                             <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
-                                <div style={{ fontWeight: 800, color: T.white, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 2, gap: 6 }}>
+                                <div style={{ fontWeight: 600, color: T.white, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                   {(() => {
-                                      const p = String(c.id?._serialized || '').split('@')[0];
-                                      const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
-                                      return rec?.nombre ? String(rec.nombre) : String(c.name || c.id?.user || p);
+                                    const p = String(c.id?._serialized || '').split('@')[0];
+                                    const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
+                                    return rec?.nombre ? String(rec.nombre) : String(c.name || c.id?.user || p);
                                   })()}
                                 </div>
-                                <div style={{ fontSize: 11, color: T.whiteDim }}>
+                                <div style={{ fontSize: 10.5, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
                                   {(() => {
-                                      try {
-                                          const ts = Number(c.timestamp);
-                                          if(!ts || isNaN(ts)) return '';
-                                          const d = new Date(ts * 1000);
-                                          return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                                      } catch(e) { return ''; }
+                                    try {
+                                      const ts = Number(c.timestamp);
+                                      if (!ts || isNaN(ts)) return '';
+                                      const d = new Date(ts * 1000);
+                                      return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                                    } catch (e) { return ''; }
                                   })()}
                                 </div>
                               </div>
-                              {c.lastMessage && <div style={{ fontSize: 12, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: 0.7 }}>{typeof c.lastMessage.body === 'object' ? JSON.stringify(c.lastMessage.body) : String(c.lastMessage.body || "")}</div>}
+                              {c.lastMessage && <div style={{ fontSize: 11.5, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{typeof c.lastMessage.body === 'object' ? JSON.stringify(c.lastMessage.body) : String(c.lastMessage.body || "")}</div>}
                             </div>
                           </div>
-                        ))}
-                        {chats.length === 0 && !syncError && (
-                          <div style={{ padding: 40, textAlign: "center", color: T.whiteDim, fontSize: 13, opacity: 0.5 }}>
-                            {waStatuses[selectedAccountId]?.ready ? "No hay conversaciones activas." : "Esperando conexión..."}
+                        );
+                      })}
+                    {chats.length === 0 && !syncError && (
+                      <div style={{ padding: 40, textAlign: "center", color: T.whiteDim, fontSize: 13, opacity: 0.5 }}>
+                        {waStatuses[selectedAccountId]?.ready ? "No hay conversaciones activas." : "Esperando conexión..."}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* OVERLAY DESCONECTADO */}
+                  {selectedAccountId && !waStatuses[selectedAccountId]?.ready && misCuentas.find(a => a.id === selectedAccountId)?.provider !== 'meta' && (
+                    <div style={{ position: "absolute", top: 100, bottom: 0, left: 0, right: 0, background: "rgba(0,0,0,0.85)", backdropFilter: "blur(4px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, textAlign: "center", zIndex: 10 }}>
+                      <div style={{ width: 60, height: 60, borderRadius: "50%", background: T.redS, color: T.red, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 20 }}>
+                        <Ico k="slash" size={30} />
+                      </div>
+                      <div style={{ fontWeight: 800, color: T.white, fontSize: 18, marginBottom: 12 }}>No estás conectado</div>
+                      <p style={{ color: T.whiteDim, fontSize: 13, lineHeight: 1.6, marginBottom: 24 }}>Este canal requiere vinculación para poder ver los chats y enviar mensajes.</p>
+                      <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ background: T.red, color: T.white }}>Ir a Vincular Canal</Btn>
+                    </div>
+                  )}
+                </div>
+
+                {/* VENTANA DE MENSAJES */}
+                <div style={{ flex: 1, background: T.bg1, display: "flex", flexDirection: "column", overflow: "hidden", position: "relative", minWidth: 0 }}>
+                  {activeChatId ? (
+                    <>
+                      <div style={{ height: 54, padding: "0 20px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
+                        {avatars[activeChatId] ? (
+                          <img src={avatars[activeChatId]} alt="avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.border}` }} />
+                        ) : (
+                          <div style={{ width: 32, height: 32, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 600 }}>
+                            <Ico k="user" size={14} />
+                          </div>
+                        )}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, color: T.white, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {(() => {
+                              const p = String(activeChatId || '').split('@')[0];
+                              const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
+                              return rec?.nombre ? String(rec.nombre) : String(chats?.find(c => c.id?._serialized === activeChatId)?.name || p);
+                            })()}
+                          </div>
+                          <div style={{ fontSize: 11, color: T.whiteDim }}>{activeChatId.includes('g.us') ? 'Grupo' : 'Contacto directo'}</div>
+                        </div>
+
+                        {!activeChatId.includes('g.us') && (
+                          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+                            {(() => {
+                              const cExistente = findContactoByChat(activeChatId);
+                              if (cExistente) {
+                                return (
+                                  <>
+                                    <Chip label={`Lead: ${cExistente.nombre}`} color={T.teal} bg={T.tealSoft} />
+                                    <Btn variant="secundario" size="sm" onClick={openVincularModal}>
+                                      <Ico k="plus" size={12} /> A Pipeline
+                                    </Btn>
+                                  </>
+                                );
+                              }
+                              return <Btn variant="secundario" size="sm" onClick={openVincularModal}><Ico k="user" size={13} /> Vincular a Lead</Btn>;
+                            })()}
+                          </div>
+                        )}
+                        <Btn variant="secundario" size="sm" onClick={forceSyncRecent}>
+                          <Ico k="refresh" size={13} /> Actualizar
+                        </Btn>
+                      </div>
+
+                      <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px", display: "flex", flexDirection: "column", gap: 10, background: T.bg0 }}>
+                        {(() => {
+                          const num = String(activeChatId || '').replace(/\D/g, '');
+                          const cid = String(activeChatId || '').split('@')[0];
+                          const allMsgs = [...(messages[activeChatId] || []), ...(messages[cid] || []), ...(messages[num] || [])];
+                          const uniqueMsgsMap = new Map();
+
+                          allMsgs.forEach(m => {
+                            // El problema es que el mensaje optimista tiene id="1234" (clientId)
+                            // Y el real tiene id="true_1234@c.us" (diferente ID)
+                            // Pero AMBOS tienen el mismo 'body' y un 'timestamp' casi idéntico.
+
+                            // Primero intentamos buscar si ya hay un mensaje casi idéntico
+                            let foundDuplicateKey = null;
+                            for (let [key, existing] of uniqueMsgsMap.entries()) {
+                              if (existing.id === m.id) {
+                                foundDuplicateKey = key; break;
+                              }
+                              if (existing.clientId && m.clientId && existing.clientId === m.clientId) {
+                                foundDuplicateKey = key; break;
+                              }
+                              // Si ambos son del mismo usuario, mismo texto, y enviados con menos de 10 segundos de diferencia
+                              if (existing.fromMe === m.fromMe && existing.body === m.body && Math.abs(existing.timestamp - m.timestamp) < 10) {
+                                foundDuplicateKey = key; break;
+                              }
+                            }
+
+                            if (foundDuplicateKey) {
+                              // Si encontramos duplicado, preferimos conservar el real (que tiene un ID más largo y 'ack' correcto)
+                              const existing = uniqueMsgsMap.get(foundDuplicateKey);
+                              const preferNew = String(m.id || '').length > String(existing.id || '').length || m.ack > existing.ack;
+                              if (preferNew) {
+                                uniqueMsgsMap.set(foundDuplicateKey, { ...existing, ...m });
+                              } else {
+                                uniqueMsgsMap.set(foundDuplicateKey, { ...m, ...existing });
+                              }
+                            } else {
+                              uniqueMsgsMap.set(m.id || Math.random().toString(), m);
+                            }
+                          });
+
+                          const getTs = (msgObj) => Number(msgObj?.timestamp) || 0;
+                          const msgs = Array.from(uniqueMsgsMap.values())
+                            .filter(m => !String(m.id || '').startsWith('stub_') && (m.body || m.text || m.hasMedia || m.mediaData))
+                            .sort((a, b) => getTs(a) - getTs(b));
+
+                          return msgs.map((m, i) => {
+                            const isMe = m.fromMe === true || m.from_me === true;
+                            const hasMedia = m.hasMedia || m.has_media || m.mediaData;
+                            const isAudio = hasMedia && (String(m.mimeType || '').startsWith('audio/') || m.type === 'ptt' || m.type === 'audio' || String(m.mediaData || '').startsWith('data:audio/'));
+                            const isVideo = hasMedia && (String(m.mimeType || '').startsWith('video/') || m.type === 'video' || String(m.mediaData || '').startsWith('data:video/'));
+                            const isImage = hasMedia && !isVideo && (String(m.mimeType || '').startsWith('image/') || m.type === 'image' || m.type === 'sticker' || String(m.mediaData || '').startsWith('data:image/'));
+                            return (
+                              <div key={i} style={{ display: "flex", justifyContent: isMe ? "flex-end" : "flex-start" }}>
+                                <div style={{ maxWidth: "68%", background: isMe ? T.teal : T.bg1, color: isMe ? T.btnText : T.white, border: isMe ? "none" : `1px solid ${T.border}`, padding: "9px 13px", borderRadius: isMe ? "10px 10px 3px 10px" : "10px 10px 10px 3px", boxShadow: "0 1px 2px rgba(15,23,42,0.04)", fontSize: 13, lineHeight: 1.45, position: "relative" }}>
+                                  {hasMedia && (
+                                    <div style={{ marginBottom: m.body ? 6 : 0, position: "relative", overflow: "hidden", borderRadius: 6 }}>
+                                      {isAudio ? (
+                                        m.mediaData ? (
+                                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                            <audio controls preload="metadata" src={m.mediaData} style={{ height: 34, width: 230, maxWidth: "100%", display: "block", filter: isMe ? "invert(1) hue-rotate(180deg)" : "none" }} />
+                                          </div>
+                                        ) : (
+                                          <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, opacity: 0.8 }}>
+                                            <Ico k="mic" size={14} /> Nota de voz
+                                          </div>
+                                        )
+                                      ) : isVideo ? (
+                                        m.mediaData ? (
+                                          <video controls preload="metadata" src={m.mediaData} style={{ maxWidth: "100%", maxHeight: 280, borderRadius: 6, display: "block", background: "#000" }} />
+                                        ) : (
+                                          <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, opacity: 0.8 }}>
+                                            <Ico k="camera" size={14} /> Video
+                                          </div>
+                                        )
+                                      ) : isImage ? (
+                                        m.mediaData ? (
+                                          <img src={m.mediaData} alt="Imagen" style={{ maxWidth: "100%", maxHeight: m.type === 'sticker' ? 140 : 280, cursor: "pointer", display: "block", borderRadius: 6, objectFit: "contain" }} onClick={() => setLightboxImg(m.mediaData)} />
+                                        ) : (
+                                          <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, opacity: 0.8 }}>
+                                            <Ico k="image" size={14} /> Imagen
+                                          </div>
+                                        )
+                                      ) : m.mediaData ? (
+                                        <a href={m.mediaData} download={m.fileName || "documento"} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 11px", background: isMe ? "rgba(255,255,255,0.12)" : T.bg0, border: `1px solid ${isMe ? "rgba(255,255,255,0.18)" : T.border}`, borderRadius: 7, textDecoration: "none", color: "inherit", minWidth: 200 }}>
+                                          <div style={{ width: 32, height: 32, borderRadius: 6, background: isMe ? "rgba(255,255,255,0.18)" : T.bg2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                                            <Ico k="note" size={16} />
+                                          </div>
+                                          <div style={{ flex: 1, minWidth: 0 }}>
+                                            <div style={{ fontWeight: 600, fontSize: 12, textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap" }}>{m.fileName || "Documento"}</div>
+                                            <div style={{ fontSize: 10.5, opacity: 0.72, display: "flex", alignItems: "center", gap: 4 }}>
+                                              <Ico k="download" size={11} /> Descargar archivo
+                                            </div>
+                                          </div>
+                                        </a>
+                                      ) : null}
+                                    </div>
+                                  )}
+                                  <div style={{ whiteSpace: "pre-wrap" }}>{typeof m.body === 'object' ? JSON.stringify(m.body) : String(m.body || m.text || "")}</div>
+                                  <div style={{ fontSize: 10, color: isMe ? "rgba(255,255,255,0.68)" : T.whiteDim, display: "flex", justifyContent: "flex-end", marginTop: 4, alignItems: "center", gap: 4 }}>
+                                    {(() => {
+                                      try {
+                                        const ts = Number(m.timestamp);
+                                        if (!ts || isNaN(ts)) return '';
+                                        const d = new Date(ts * 1000);
+                                        return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                                      } catch (e) { return ''; }
+                                    })()}
+                                    {isMe && renderAck(m.ack)}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          });
+                        })()}
+                        <div ref={dummyRef} />
+                      </div>
+
+
+
+                      <div style={{ padding: "10px 68px 10px 16px", borderTop: `1px solid ${T.border}`, background: T.bg1 }}>
+                        {stagedMedia && (
+                          <div style={{ padding: "8px 12px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+                            <Ico k={stagedMedia.isImage ? "image" : "note"} size={16} style={{ color: T.white }} />
+                            <span style={{ fontSize: 12, color: T.white, flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{stagedMedia.fileName}</span>
+                            <Btn variant="fantasma" size="sm" onClick={() => setStagedMedia(null)} style={{ color: T.red }}><Ico k="trash" size={13} /></Btn>
+                          </div>
+                        )}
+                        {isRecording ? (
+                          <div style={{ display: "flex", gap: 10, alignItems: "center", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "4px 10px", height: 36 }}>
+                            <span style={{ width: 8, height: 8, borderRadius: "50%", background: T.red, animation: "pulse 1s infinite" }} />
+                            <span style={{ fontSize: 12.5, fontWeight: 600, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                              Grabando nota de voz · {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, '0')}
+                            </span>
+                            <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+                              <Btn variant="secundario" size="sm" onClick={() => stopVoiceRecording(true)}>
+                                <Ico k="x" size={13} /> Cancelar
+                              </Btn>
+                              <Btn variant="primario" size="sm" onClick={() => stopVoiceRecording(false)}>
+                                <Ico k="send" size={13} /> Enviar audio
+                              </Btn>
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                            <input type="file" ref={fileInputRef} onChange={handleFileUpload} style={{ display: 'none' }} />
+                            <Btn variant="secundario" onClick={() => fileInputRef.current?.click()} style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6 }}>
+                              <Ico k="paperclip" size={15} />
+                            </Btn>
+                            <Inp value={inputMsg} onChange={e => setInputMsg(e.target.value)} placeholder="Escribe un mensaje..." style={{ flex: 1, height: 36 }} onKeyDown={e => e.key === 'Enter' && handleSend()} />
+                            {!inputMsg.trim() && !stagedMedia ? (
+                              <Btn variant="secundario" onClick={startVoiceRecording} title="Grabar nota de voz" style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6 }}>
+                                <Ico k="mic" size={15} />
+                              </Btn>
+                            ) : (
+                              <Btn variant="primario" onClick={handleSend} style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6 }}>
+                                <Ico k="send" size={15} />
+                              </Btn>
+                            )}
                           </div>
                         )}
                       </div>
-
-                      {/* OVERLAY DESCONECTADO */}
-                      {selectedAccountId && !waStatuses[selectedAccountId]?.ready && misCuentas.find(a => a.id === selectedAccountId)?.provider !== 'meta' && (
-                        <div style={{ position: "absolute", top: 100, bottom: 0, left: 0, right: 0, background: "rgba(0,0,0,0.85)", backdropFilter: "blur(4px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, textAlign: "center", zIndex: 10 }}>
-                           <div style={{ width: 60, height: 60, borderRadius: "50%", background: T.redS, color: T.red, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 20 }}>
-                              <Ico k="slash" size={30} />
-                           </div>
-                           <div style={{ fontWeight: 800, color: T.white, fontSize: 18, marginBottom: 12 }}>No estás conectado</div>
-                           <p style={{ color: T.whiteDim, fontSize: 13, lineHeight: 1.6, marginBottom: 24 }}>Este canal requiere vinculación para poder ver los chats y enviar mensajes.</p>
-                           <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ background: T.red, color: T.white }}>Ir a Vincular Canal</Btn>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* VENTANA DE MENSAJES */}
-                    <div style={{ flex: 1, background: T.bg1, display: "flex", flexDirection: "column", overflow: "hidden", position: "relative", minWidth: 0 }}>
-                      {activeChatId ? (
-                        <>
-                          <div style={{ padding: "20px 32px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", gap: 16 }}>
-                              {avatars[activeChatId] ? (
-                                <img src={avatars[activeChatId]} alt="avatar" style={{ width: 36, height: 36, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.borderHi}` }} />
-                              ) : (
-                                <div style={{ width: 36, height: 36, borderRadius: "50%", background: T.teal, color: "#000", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>
-                                  <Ico k="user" size={16} />
-                                </div>
-                              )}
-                              <div style={{ flex: 1 }}>
-                                <div style={{ fontWeight: 700, color: T.white, fontSize: 15 }}>
-                                  {(() => {
-                                      const p = String(activeChatId || '').split('@')[0];
-                                      const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
-                                      return rec?.nombre ? String(rec.nombre) : String(chats?.find(c => c.id?._serialized === activeChatId)?.name || p);
-                                  })()}
-                                </div>
-                                <div style={{ fontSize: 12, color: T.whiteDim }}>{activeChatId.includes('g.us') ? 'Grupo' : 'Contacto'}</div>
-                              </div>
-
-                              {!activeChatId.includes('g.us') && (
-                                <div style={{ marginLeft: "auto" }}>
-                                  {(() => {
-                                    const phone = String(activeChatId || '').split('@')[0];
-                                    const cExistente = db.contactos?.find(c => c.telefono === phone);
-                                    if (cExistente) {
-                                      return <Chip label={`Vínculo: ${cExistente.nombre}`} color={T.teal} bg={T.tealSoft} />;
-                                    }
-                                    return <Btn variant="fantasma" size="sm" onClick={() => setShowVincularModal(true)} style={{ color: T.teal, border: `1px solid ${T.teal}40`, gap: 8 }}><Ico k="user" size={14} /> Vincular a Lead</Btn>;
-                                  })()}
-                                </div>
-                              )}
-                              <Btn variant="fantasma" size="sm" onClick={forceSyncRecent} style={{ marginLeft: 12, border: `1px solid ${T.teal}40`, gap: 8, color: T.teal }}>
-                                <Ico k="refresh" size={14} /> Sincronización Total
-                              </Btn>
-                          </div>
-
-                          <div style={{ flex: 1, overflowY: "auto", padding: 24, display: "flex", flexDirection: "column", gap: 16 }}>
-                              {(() => {
-                                const num = String(activeChatId || '').replace(/\D/g, '');
-                                const cid = String(activeChatId || '').split('@')[0];
-                                const allMsgs = [...(messages[activeChatId] || []), ...(messages[cid] || []), ...(messages[num] || [])];
-                                const uniqueMsgsMap = new Map();
-                                
-                                allMsgs.forEach(m => {
-                                    // El problema es que el mensaje optimista tiene id="1234" (clientId)
-                                    // Y el real tiene id="true_1234@c.us" (diferente ID)
-                                    // Pero AMBOS tienen el mismo 'body' y un 'timestamp' casi idéntico.
-                                    
-                                    // Primero intentamos buscar si ya hay un mensaje casi idéntico
-                                    let foundDuplicateKey = null;
-                                    for (let [key, existing] of uniqueMsgsMap.entries()) {
-                                        if (existing.id === m.id) {
-                                            foundDuplicateKey = key; break;
-                                        }
-                                        if (existing.clientId && m.clientId && existing.clientId === m.clientId) {
-                                            foundDuplicateKey = key; break;
-                                        }
-                                        // Si ambos son del mismo usuario, mismo texto, y enviados con menos de 10 segundos de diferencia
-                                        if (existing.fromMe === m.fromMe && existing.body === m.body && Math.abs(existing.timestamp - m.timestamp) < 10) {
-                                            foundDuplicateKey = key; break;
-                                        }
-                                    }
-
-                                    if (foundDuplicateKey) {
-                                        // Si encontramos duplicado, preferimos conservar el real (que tiene un ID más largo y 'ack' correcto)
-                                        const existing = uniqueMsgsMap.get(foundDuplicateKey);
-                                        const preferNew = String(m.id || '').length > String(existing.id || '').length || m.ack > existing.ack;
-                                        if (preferNew) {
-                                            uniqueMsgsMap.set(foundDuplicateKey, { ...existing, ...m });
-                                        } else {
-                                            uniqueMsgsMap.set(foundDuplicateKey, { ...m, ...existing });
-                                        }
-                                    } else {
-                                        uniqueMsgsMap.set(m.id || Math.random().toString(), m);
-                                    }
-                                });
-                                
-                                const getTs = (msgObj) => Number(msgObj?.timestamp) || 0;
-                                const msgs = Array.from(uniqueMsgsMap.values()).sort((a, b) => getTs(a) - getTs(b));
-                                
-                                return msgs.map((m, i) => {
-                                  const isMe = m.fromMe === true || m.from_me === true;
-                                  const hasMedia = m.hasMedia || m.mediaData;
-                                  const isImage = hasMedia && (String(m.mimeType || '').startsWith('image/') || String(m.mediaData || '').startsWith('data:image/'));
-                                  return (
-                                    <div key={i} style={{ display: "flex", justifyContent: isMe ? "flex-end" : "flex-start" }}>
-                                      <div style={{ maxWidth: "70%", background: isMe ? T.teal : T.bg2, color: isMe ? "#000" : T.white, padding: "12px 16px", borderRadius: isMe ? "16px 16px 4px 16px" : "16px 16px 16px 4px", boxShadow: "0 2px 5px rgba(0,0,0,0.1)", fontSize: 14, lineHeight: 1.5, position: "relative" }}>
-                                        {hasMedia && (
-                                          <div style={{ marginBottom: m.body ? 8 : 0, position: "relative", overflow: "hidden", borderRadius: 8 }}>
-                                            {isImage ? (
-                                              <img src={m.mediaData} alt="Attachment" style={{ maxWidth: "100%", maxHeight: 300, cursor: "pointer", display: "block" }} onClick={() => window.open(m.mediaData, "_blank")} />
-                                            ) : (
-                                              <a href={m.mediaData} download={m.fileName || "documento"} style={{ display: "flex", alignItems: "center", gap: 8, padding: 12, background: "rgba(0,0,0,0.1)", textDecoration: "none", color: "inherit" }}>
-                                                <Ico k="paperclip" size={20} />
-                                                <div style={{ flex: 1, minWidth: 0 }}>
-                                                  <div style={{ fontWeight: 800, fontSize: 13, textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap" }}>{m.fileName || "Archivo Adjunto"}</div>
-                                                  <div style={{ fontSize: 11, opacity: 0.7 }}>Descargar documento</div>
-                                                </div>
-                                              </a>
-                                            )}
-                                          </div>
-                                        )}
-                                        <div style={{ whiteSpace: "pre-wrap" }}>{typeof m.body === 'object' ? JSON.stringify(m.body) : String(m.body || m.text || "")}</div>
-                                        <div style={{ fontSize: 10, color: isMe ? "rgba(0,0,0,0.5)" : T.whiteDim, display: "flex", justifyContent: "flex-end", marginTop: 4, alignItems: "center", gap: 4 }}>
-                                          {(() => {
-                                              try {
-                                                  const ts = Number(m.timestamp);
-                                                  if(!ts || isNaN(ts)) return '';
-                                                  const d = new Date(ts * 1000);
-                                                  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                                              } catch(e) { return ''; }
-                                          })()}
-                                          {isMe && renderAck(m.ack)}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  );
-                                });
-                              })() }
-                              <div ref={dummyRef} />
-                          </div>
-
-
-
-                          <div style={{ padding: 16, borderTop: `1px solid ${T.border}`, background: T.bg1 }}>
-                              {stagedMedia && (
-                                <div style={{ padding: "12px 16px", background: T.bg2, borderRadius: 12, display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
-                                   <Ico k={stagedMedia.isImage ? "image" : "note"} size={20} style={{ color: T.teal }} />
-                                   <span style={{ fontSize: 13, color: T.white, flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{stagedMedia.fileName}</span>
-                                   <Btn variant="fantasma" size="sm" onClick={() => setStagedMedia(null)} style={{ color: T.red }}><Ico k="trash" size={14} /></Btn>
-                                </div>
-                              )}
-                              <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                                <input type="file" ref={fileInputRef} onChange={handleFileUpload} style={{ display: 'none' }} />
-                                <Btn variant="secundario" onClick={() => fileInputRef.current?.click()} style={{ width: 44, height: 44, padding: 0, justifyContent: "center", borderRadius: "50%" }}>
-                                    <Ico k="plus" size={18} />
-                                </Btn>
-                                <Inp value={inputMsg} onChange={e => setInputMsg(e.target.value)} placeholder="Escribe un mensaje..." style={{ flex: 1 }} onKeyDown={e => e.key === 'Enter' && handleSend()} />
-                                <Btn variant="primario" onClick={handleSend} style={{ width: 44, height: 44, padding: 0, justifyContent: "center", borderRadius: "50%" }}>
-                                    <Ico k="send" size={18} />
-                                </Btn>
-                              </div>
-                          </div>
-                        </>
-                      ) : (
-                        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 24, opacity: 0.6 }}>
-                          <div style={{ width: 70, height: 70, borderRadius: "50%", border: `1px dashed ${T.borderHi}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
-                            <Ico k="chat" size={32} />
-                          </div>
-                          <span style={{ color: T.whiteDim, fontWeight: 700 }}>Selecciona una conversación para leer los mensajes</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {tab === "automatizacion" && (
-                  <div style={{ flex: 1, overflowY: "auto", padding: "0 20px 40px 20px" }}>
-                    <Tarjeta style={{ padding: 32, border: `1px solid ${T.border}`, background: T.bg1 }}>
-                      <div style={{ display: "flex", gap: 32, marginBottom: 32, borderBottom: `1px solid ${T.border}`, paddingBottom: 16 }}>
-                        <button
-                          onClick={() => { setSubTab("simple"); setNuevaRegla({ ...nuevaRegla, ai_prompt: "", reply: "" }); }}
-                          style={{ background: "none", border: "none", color: subTab === "simple" ? T.teal : T.whiteDim, fontSize: 14, fontWeight: subTab === "simple" ? 800 : 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
-                          <Ico k="chat" size={16} /> Respuestas Simples
-                        </button>
-                        <button
-                          onClick={() => { setSubTab("ia"); setNuevaRegla({ ...nuevaRegla, ai_prompt: "", reply: "" }); }}
-                          style={{ background: "none", border: "none", color: subTab === "ia" ? T.teal : T.whiteDim, fontSize: 14, fontWeight: subTab === "ia" ? 800 : 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
-                          <Ico k="lightning" size={16} /> Inteligencia Artificial
-                        </button>
+                    </>
+                  ) : (
+                    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 24, opacity: 0.6 }}>
+                      <div style={{ width: 70, height: 70, borderRadius: "50%", border: `1px dashed ${T.borderHi}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <Ico k="message" size={28} />
                       </div>
+                      <span style={{ color: T.whiteDim, fontWeight: 700 }}>Selecciona una conversación para leer los mensajes</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
-                      {subTab === "simple" ? (
-                        <div style={{ marginBottom: 32 }}>
-                          <h3 style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Configurar Respuesta Simple</h3>
-                          <div style={{ display: "flex", gap: 16, marginBottom: 24 }}>
-                            <div style={{ flex: 1 }}>
-                                <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Trigger:</label>
-                                <Inp placeholder="ej. hola" value={nuevaRegla.keyword} onChange={e => setNuevaRegla({ ...nuevaRegla, keyword: e.target.value })} />
-                            </div>
-                            <div style={{ flex: 1 }}>
-                                <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Retraso (seg):</label>
-                                <Inp type="number" value={nuevaRegla.delay} onChange={e => setNuevaRegla({ ...nuevaRegla, delay: e.target.value })} />
-                            </div>
-                            <div style={{ flex: 1 }}>
-                                <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Canal:</label>
-                                <Sel value={nuevaRegla.account_id} 
-                                    onChange={e => setNuevaRegla({ ...nuevaRegla, account_id: e.target.value })}>
-                                    <div value="">🌎 Global</div>
-                                    {misCuentas.map(acc => (
-                                        <div key={acc.id} value={acc.id}>{acc.nombre}</div>
-                                    ))}
-                                </Sel>
-                            </div>
-                          </div>
-                          <div style={{ marginBottom: 24 }}>
-                              <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Mensaje de Respuesta:</label>
-                              <Inp value={nuevaRegla.reply} onChange={e => setNuevaRegla({ ...nuevaRegla, reply: e.target.value })} />
-                          </div>
-                          <Btn variant="primario" onClick={agregarRegla}>Guardar Regla</Btn>
-                        </div>
-                      ) : (
-                        <div style={{ marginBottom: 32 }}>
-                           <h3 style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Configurar Respuesta con IA</h3>
-                           <div style={{ display: "flex", gap: 16, marginBottom: 24 }}>
-                                <div style={{ flex: 1 }}>
-                                    <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Trigger:</label>
-                                    <Inp placeholder="ej. ayuda" value={nuevaRegla.keyword} onChange={e => setNuevaRegla({ ...nuevaRegla, keyword: e.target.value })} />
-                                </div>
-                                <div style={{ flex: 1 }}>
-                                    <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Canal:</label>
-                                    <Sel value={nuevaRegla.account_id} 
-                                        onChange={e => setNuevaRegla({ ...nuevaRegla, account_id: e.target.value })}>
-                                        <div value="">🌎 Global</div>
-                                        {misCuentas.map(acc => (
-                                            <div key={acc.id} value={acc.id}>{acc.nombre}</div>
-                                        ))}
-                                    </Sel>
-                                </div>
-                           </div>
-                           <div style={{ marginBottom: 24 }}>
-                                <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Instrucciones IA (Prompt):</label>
-                                <textarea value={nuevaRegla.ai_prompt} onChange={e => setNuevaRegla({ ...nuevaRegla, ai_prompt: e.target.value })} style={{ width: "100%", height: 100, borderRadius: 12, background: T.bg2, border: `1px solid ${T.border}`, color: T.white, padding: 16, outline: "none" }} />
-                           </div>
-                           <Btn variant="primario" onClick={agregarRegla}>Guardar Regla IA</Btn>
-                        </div>
-                      )}
-
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginTop: 24 }}>
-                        <thead>
-                          <tr style={{ borderBottom: `1px solid ${T.border}` }}>
-                            <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Trigger</th>
-                            <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Canal</th>
-                            <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Respuesta / IA</th>
-                            <th style={{ textAlign: "right", padding: 12, color: T.whiteDim }}>Acciones</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {misReglas.map(r => (
-                            <tr key={r.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
-                              <td style={{ padding: 12 }}><Chip label={r.keyword} color={T.teal} bg={T.tealSoft} /></td>
-                              <td style={{ padding: 12 }}>{r.account_id ? misCuentas.find(a => a.id === r.account_id)?.nombre : "🌎 Global"}</td>
-                              <td style={{ padding: 12 }}>{r.ai_prompt ? "🤖 " + r.ai_prompt.slice(0, 50) + "..." : r.reply_text}</td>
-                              <td style={{ padding: 12, textAlign: "right" }}><Btn variant="fantasma" size="sm" onClick={() => eliminarRegla(r.id)} style={{ color: T.red }}><Ico k="trash" size={14} /></Btn></td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                      <div style={{ paddingTop: 24, display: "flex", justifyContent: "flex-end" }}>
-                         <Btn variant="primario" onClick={handleUpdateReglas} style={{ background: T.teal, color: "#000" }}>Aplicar Cambios</Btn>
-                      </div>
-                    </Tarjeta>
+            {tab === "automatizacion" && (
+              <div style={{ flex: 1, overflowY: "auto", padding: "0 20px 40px 20px" }}>
+                <Tarjeta style={{ padding: 32, border: `1px solid ${T.border}`, background: T.bg1 }}>
+                  <div style={{ display: "flex", gap: 32, marginBottom: 32, borderBottom: `1px solid ${T.border}`, paddingBottom: 16 }}>
+                    <button
+                      onClick={() => { setSubTab("simple"); setNuevaRegla({ ...nuevaRegla, ai_prompt: "", reply: "" }); }}
+                      style={{ background: "none", border: "none", color: subTab === "simple" ? T.teal : T.whiteDim, fontSize: 14, fontWeight: subTab === "simple" ? 800 : 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
+                      <Ico k="chat" size={16} /> Respuestas Simples
+                    </button>
+                    <button
+                      onClick={() => { setSubTab("ia"); setNuevaRegla({ ...nuevaRegla, ai_prompt: "", reply: "" }); }}
+                      style={{ background: "none", border: "none", color: subTab === "ia" ? T.teal : T.whiteDim, fontSize: 14, fontWeight: subTab === "ia" ? 800 : 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
+                      <Ico k="lightning" size={16} /> Inteligencia Artificial
+                    </button>
                   </div>
-                )}
-            </>
+
+                  {subTab === "simple" ? (
+                    <div style={{ marginBottom: 32 }}>
+                      <h3 style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Configurar Respuesta Simple</h3>
+                      <div style={{ display: "flex", gap: 16, marginBottom: 24 }}>
+                        <div style={{ flex: 1 }}>
+                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Trigger:</label>
+                          <Inp placeholder="ej. hola" value={nuevaRegla.keyword} onChange={e => setNuevaRegla({ ...nuevaRegla, keyword: e.target.value })} />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Retraso (seg):</label>
+                          <Inp type="number" value={nuevaRegla.delay} onChange={e => setNuevaRegla({ ...nuevaRegla, delay: e.target.value })} />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Canal:</label>
+                          <Sel value={nuevaRegla.account_id}
+                            onChange={e => setNuevaRegla({ ...nuevaRegla, account_id: e.target.value })}>
+                            <div value="">🌎 Global</div>
+                            {misCuentas.map(acc => (
+                              <div key={acc.id} value={acc.id}>{acc.nombre}</div>
+                            ))}
+                          </Sel>
+                        </div>
+                      </div>
+                      <div style={{ marginBottom: 24 }}>
+                        <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Mensaje de Respuesta:</label>
+                        <Inp value={nuevaRegla.reply} onChange={e => setNuevaRegla({ ...nuevaRegla, reply: e.target.value })} />
+                      </div>
+                      <Btn variant="primario" onClick={agregarRegla}>Guardar Regla</Btn>
+                    </div>
+                  ) : (
+                    <div style={{ marginBottom: 32 }}>
+                      <h3 style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Configurar Respuesta con IA</h3>
+                      <div style={{ display: "flex", gap: 16, marginBottom: 24 }}>
+                        <div style={{ flex: 1 }}>
+                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Trigger:</label>
+                          <Inp placeholder="ej. ayuda" value={nuevaRegla.keyword} onChange={e => setNuevaRegla({ ...nuevaRegla, keyword: e.target.value })} />
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Canal:</label>
+                          <Sel value={nuevaRegla.account_id}
+                            onChange={e => setNuevaRegla({ ...nuevaRegla, account_id: e.target.value })}>
+                            <div value="">🌎 Global</div>
+                            {misCuentas.map(acc => (
+                              <div key={acc.id} value={acc.id}>{acc.nombre}</div>
+                            ))}
+                          </Sel>
+                        </div>
+                      </div>
+                      <div style={{ marginBottom: 24 }}>
+                        <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Instrucciones IA (Prompt):</label>
+                        <textarea value={nuevaRegla.ai_prompt} onChange={e => setNuevaRegla({ ...nuevaRegla, ai_prompt: e.target.value })} style={{ width: "100%", height: 100, borderRadius: 12, background: T.bg2, border: `1px solid ${T.border}`, color: T.white, padding: 16, outline: "none" }} />
+                      </div>
+                      <Btn variant="primario" onClick={agregarRegla}>Guardar Regla IA</Btn>
+                    </div>
+                  )}
+
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginTop: 24 }}>
+                    <thead>
+                      <tr style={{ borderBottom: `1px solid ${T.border}` }}>
+                        <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Trigger</th>
+                        <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Canal</th>
+                        <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Respuesta / IA</th>
+                        <th style={{ textAlign: "right", padding: 12, color: T.whiteDim }}>Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {misReglas.map(r => (
+                        <tr key={r.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
+                          <td style={{ padding: 12 }}><Chip label={r.keyword} color={T.teal} bg={T.tealSoft} /></td>
+                          <td style={{ padding: 12 }}>{r.account_id ? misCuentas.find(a => a.id === r.account_id)?.nombre : "🌎 Global"}</td>
+                          <td style={{ padding: 12 }}>{r.ai_prompt ? "🤖 " + r.ai_prompt.slice(0, 50) + "..." : r.reply_text}</td>
+                          <td style={{ padding: 12, textAlign: "right" }}><Btn variant="fantasma" size="sm" onClick={() => eliminarRegla(r.id)} style={{ color: T.red }}><Ico k="trash" size={14} /></Btn></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div style={{ paddingTop: 24, display: "flex", justifyContent: "flex-end" }}>
+                    <Btn variant="primario" onClick={handleUpdateReglas} style={{ background: T.teal, color: T.btnText }}>Aplicar Cambios</Btn>
+                  </div>
+                </Tarjeta>
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      <Modal open={showVincularModal} onClose={() => setShowVincularModal(false)} title="Vincular Chat a Lead">
-          <div style={{ marginBottom: 20 }}>
-            <p style={{ color: T.whiteDim, fontSize: 13, marginBottom: 16 }}>Selecciona un contacto existente en el CRM para asociarle el número {activeChatId?.split('@')[0]}.</p>
-            <Inp placeholder="Buscar por nombre o empresa..." value={searchLink} onChange={e => setSearchLink(e.target.value)} />
-          </div>
-          <div style={{ maxHeight: 400, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
-            {(db.contactos || []).filter(c => c.nombre?.toLowerCase().includes(searchLink.toLowerCase()) || c.empresa?.toLowerCase().includes(searchLink.toLowerCase())).map(c => (
-              <div key={c.id} onClick={() => vincularChatAContacto(c.id)} style={{ padding: "12px 16px", background: T.bg1, borderRadius: 12, border: `1px solid ${T.border}`, cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <div>
-                  <div style={{ fontWeight: 800, color: T.white }}>{c.nombre}</div>
-                  <div style={{ fontSize: 12, color: T.whiteDim }}>{c.empresa || "Sin empresa"}</div>
-                </div>
-                <Ico k="plus" size={16} style={{ color: T.teal }} />
+      <Modal open={showVincularModal} onClose={() => setShowVincularModal(false)} title="Vincular a Pipeline" width={520}>
+        <div style={{ display: "flex", gap: 6, marginBottom: 18, padding: 3, background: T.bg2, borderRadius: 8, border: `1px solid ${T.border}` }}>
+          <button
+            onClick={() => setVincularModo("pipeline")}
+            style={{
+              flex: 1, padding: "7px 12px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 600,
+              background: vincularModo === "pipeline" ? T.bg1 : "transparent",
+              color: vincularModo === "pipeline" ? T.white : T.whiteDim,
+              boxShadow: vincularModo === "pipeline" ? "0 1px 2px rgba(0,0,0,0.06)" : "none"
+            }}
+          >
+            Enviar a Pipeline
+          </button>
+          <button
+            onClick={() => setVincularModo("existente")}
+            style={{
+              flex: 1, padding: "7px 12px", borderRadius: 6, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 600,
+              background: vincularModo === "existente" ? T.bg1 : "transparent",
+              color: vincularModo === "existente" ? T.white : T.whiteDim,
+              boxShadow: vincularModo === "existente" ? "0 1px 2px rgba(0,0,0,0.06)" : "none"
+            }}
+          >
+            Asociar a Contacto Existente
+          </button>
+        </div>
+
+        {vincularModo === "pipeline" ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ padding: "10px 12px", background: T.bg2, borderRadius: 8, border: `1px solid ${T.border}`, fontSize: 12, color: T.whiteDim }}>
+              Se creará automáticamente el contacto <strong style={{ color: T.white }}>{linkForm.telefono || getChatPhone(activeChatId)}</strong> en el CRM y se agregará como lead en el pipeline elegido.
+            </div>
+
+            {(!db.pipelines || db.pipelines.length === 0) ? (
+              <div style={{ padding: 20, textAlign: "center", color: T.whiteDim, fontSize: 13, border: `1px dashed ${T.borderHi}`, borderRadius: 8 }}>
+                No tienes pipelines creados todavía. Crea uno primero en el módulo Pipeline.
               </div>
-            ))}
+            ) : (
+              <>
+                <Campo label="Pipeline destino *">
+                  <Sel
+                    value={linkForm.pipeline_id}
+                    onChange={e => {
+                      const pid = e.target.value;
+                      const pl = (db.pipelines || []).find(p => p.id === pid);
+                      setLinkForm(prev => ({ ...prev, pipeline_id: pid, etapa_id: pl?.etapas?.[0]?.id || "" }));
+                    }}
+                  >
+                    {(db.pipelines || []).map(p => (
+                      <option key={p.id} value={p.id}>{p.nombre}</option>
+                    ))}
+                  </Sel>
+                </Campo>
+
+                {(() => {
+                  const plSel = (db.pipelines || []).find(p => p.id === linkForm.pipeline_id);
+                  const etapas = plSel?.etapas || [];
+                  if (etapas.length === 0) return null;
+                  return (
+                    <Campo label="Etapa inicial">
+                      <Sel value={linkForm.etapa_id} onChange={e => setLinkForm(prev => ({ ...prev, etapa_id: e.target.value }))}>
+                        {etapas.map(et => (
+                          <option key={et.id} value={et.id}>{et.nombre}</option>
+                        ))}
+                      </Sel>
+                    </Campo>
+                  );
+                })()}
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  <Campo label="Nombre del contacto">
+                    <Inp
+                      value={linkForm.nombre}
+                      onChange={e => setLinkForm(prev => ({ ...prev, nombre: e.target.value }))}
+                      placeholder="Nombre del contacto"
+                    />
+                  </Campo>
+                  <Campo label="Teléfono real">
+                    <Inp
+                      value={linkForm.telefono}
+                      onChange={e => setLinkForm(prev => ({ ...prev, telefono: e.target.value }))}
+                      placeholder="Ej. 593991795802"
+                    />
+                  </Campo>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 12 }}>
+                  <Campo label="Título del lead / oportunidad">
+                    <Inp
+                      value={linkForm.titulo}
+                      onChange={e => setLinkForm(prev => ({ ...prev, titulo: e.target.value }))}
+                      placeholder="Ej. Cotización servicio..."
+                    />
+                  </Campo>
+                  <Campo label="Valor estimado ($)">
+                    <Inp
+                      type="number"
+                      value={linkForm.valor}
+                      onChange={e => setLinkForm(prev => ({ ...prev, valor: e.target.value }))}
+                      placeholder="0"
+                    />
+                  </Campo>
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, paddingTop: 10, borderTop: `1px solid ${T.border}` }}>
+                  <Btn variant="secundario" onClick={() => setShowVincularModal(false)}>Cancelar</Btn>
+                  <Btn variant="primario" onClick={vincularAPipeline} disabled={vincularSaving || !linkForm.pipeline_id}>
+                    {vincularSaving ? "Vinculando..." : "Vincular y Crear Lead"}
+                  </Btn>
+                </div>
+              </>
+            )}
           </div>
+        ) : (
+          <div>
+            <div style={{ marginBottom: 14 }}>
+              <p style={{ color: T.whiteDim, fontSize: 12.5, marginBottom: 10 }}>Selecciona un contacto existente en el CRM para asociarle el número {activeChatId?.split('@')[0]}.</p>
+              <Inp placeholder="Buscar por nombre o empresa..." value={searchLink} onChange={e => setSearchLink(e.target.value)} />
+            </div>
+            <div style={{ maxHeight: 320, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+              {(db.contactos || []).filter(c => c.nombre?.toLowerCase().includes(searchLink.toLowerCase()) || c.empresa?.toLowerCase().includes(searchLink.toLowerCase())).map(c => (
+                <div key={c.id} onClick={() => vincularChatAContacto(c.id)} style={{ padding: "10px 14px", background: T.bg1, borderRadius: 8, border: `1px solid ${T.border}`, cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13, color: T.white }}>{c.nombre}</div>
+                    <div style={{ fontSize: 11.5, color: T.whiteDim }}>{c.empresa || "Sin empresa"}</div>
+                  </div>
+                  <Ico k="plus" size={15} style={{ color: T.teal }} />
+                </div>
+              ))}
+              {(db.contactos || []).length === 0 && (
+                <div style={{ padding: 20, textAlign: "center", color: T.whiteDim, fontSize: 12.5 }}>No hay contactos registrados aún.</div>
+              )}
+            </div>
+          </div>
+        )}
       </Modal>
 
 
+      <Modal open={!!lightboxImg} onClose={() => setLightboxImg(null)} title="Vista previa" width={780}>
+        {lightboxImg && (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
+            <img src={lightboxImg} alt="Vista previa" style={{ maxWidth: "100%", maxHeight: "72vh", borderRadius: 8, objectFit: "contain" }} />
+            <div style={{ display: "flex", gap: 10 }}>
+              <a href={lightboxImg} download={`imagen_${Date.now()}.jpg`} style={{ textDecoration: "none" }}>
+                <Btn variant="primario" size="sm"><Ico k="download" size={13} /> Descargar</Btn>
+              </a>
+              <Btn variant="secundario" size="sm" onClick={() => setLightboxImg(null)}>Cerrar</Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

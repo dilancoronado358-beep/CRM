@@ -49,6 +49,41 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
   const isAdmin = db.usuario?.role === "admin";
   const misTareas = db.tareas.filter(t => isAdmin || t.asignado === db.usuario?.name);
 
+  if (showForm) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
+          <Btn variant="secundario" onClick={() => setShowForm(false)}>
+            <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} /> Volver a Tareas
+          </Btn>
+          <div>
+            <div style={{ fontSize: 11, color: T.whiteDim, fontWeight: 500 }}>Gestión de Tareas / Nueva</div>
+            <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>Nueva Tarea</h2>
+          </div>
+        </div>
+        <Tarjeta style={{ maxWidth: 720, padding: 24 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+            <Campo label="Título de tarea *" col={2}><Inp value={f.titulo} onChange={s("titulo")} placeholder="Ej. Revisar contrato..." /></Campo>
+            <Campo label="Prioridad"><Sel value={f.prioridad} onChange={s("prioridad")}><option value="alta">Alta</option><option value="media">Media</option><option value="baja">Baja</option></Sel></Campo>
+            <Campo label="Vencimiento"><Inp type="date" value={f.vencimiento} onChange={s("vencimiento")} /></Campo>
+            <Campo label="Contacto relacionado"><Sel value={f.contactoId} onChange={s("contactoId")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
+            <Campo label="Deal relacionado"><Sel value={f.dealId} onChange={s("dealId")}><option value="">— Ninguno —</option>{db.deals.map(d => <option key={d.id} value={d.id}>{d.titulo}</option>)}</Sel></Campo>
+            <Campo label="Descripción" col={2}><Inp value={f.descripcion} onChange={s("descripcion")} rows={3} placeholder="Detalles de la tarea..." /></Campo>
+            <Campo label="Asignar a" col={2}>
+              <Sel value={f.asignado} onChange={s("asignado")}>
+                {db.usuariosApp?.map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
+              </Sel>
+            </Campo>
+          </div>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20, paddingTop: 14, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowForm(false)}>Cancelar</Btn>
+            <Btn onClick={guardar} disabled={!f.titulo.trim()}>Crear Tarea</Btn>
+          </div>
+        </Tarjeta>
+      </div>
+    );
+  }
+
   return (
     <div>
       <EncabezadoSeccion title="Mis Tareas" sub={`${misTareas.filter(t => t.estado !== "completado").length} tareas abiertas`}
@@ -90,26 +125,6 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           );
         })}
       </div>
-
-      <Modal open={showForm} onClose={() => setShowForm(false)} title="Nueva Tarea">
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-          <Campo label="Título de tarea *" col={2}><Inp value={f.titulo} onChange={s("titulo")} placeholder="Ej. Revisar contrato..." /></Campo>
-          <Campo label="Prioridad"><Sel value={f.prioridad} onChange={s("prioridad")}><option value="alta">🔴 Alta</option><option value="media">🟡 Media</option><option value="baja">🟢 Baja</option></Sel></Campo>
-          <Campo label="Vencimiento"><Inp type="date" value={f.vencimiento} onChange={s("vencimiento")} /></Campo>
-          <Campo label="Contacto relacionado"><Sel value={f.contactoId} onChange={s("contactoId")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
-          <Campo label="Deal relacionado"><Sel value={f.dealId} onChange={s("dealId")}><option value="">— Ninguno —</option>{db.deals.map(d => <option key={d.id} value={d.id}>{d.titulo}</option>)}</Sel></Campo>
-          <Campo label="Descripción" col={2}><Inp value={f.descripcion} onChange={s("descripcion")} rows={3} placeholder="Detalles de la tarea..." /></Campo>
-          <Campo label="Asignar a" col={2}>
-            <Sel value={f.asignado} onChange={s("asignado")}>
-              {db.usuariosApp?.map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
-            </Sel>
-          </Campo>
-        </div>
-        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 24 }}>
-          <Btn variant="secundario" onClick={() => setShowForm(false)}>Cancelar</Btn>
-          <Btn onClick={guardar} disabled={!f.titulo.trim()}>Crear Tarea</Btn>
-        </div>
-      </Modal>
     </div>
   );
 };

@@ -74,6 +74,7 @@ const DICT = {
   "Secuencias Email": { en: "Email Sequences", ru: "Ð¦ÐµÐ¿Ð¾ÑÐºÐ¸ Ð¿Ð¸ÑÐµÐ¼", fr: "Séquences Email" },
   // ——— Navegación principal ————————————————————————————————————————————————————————————————————————————————————————————————————————————————
   "Control Center": { en: "Control Center", ru: "Панель управления", fr: "Tableau de Bord" },
+  "Asistente Ensing": { en: "Ensing Assistant", ru: "Ассистент Ensing", fr: "Assistant Ensing" },
   "Pipeline (Kanban)": { en: "Pipeline", ru: "Воронка продаж", fr: "Pipeline" },
   "Deals / Oportunidades": { en: "Deals", ru: "Сделки", fr: "Opportunités" },
   "Directorio Contactos": { en: "Contacts", ru: "Контакты", fr: "Contacts" },
@@ -262,9 +263,9 @@ export default function App() {
   const { db, setDb, session, estadoSupa, cargando, cargandoFondo, isAppReady, guardarEnSupa, eliminarDeSupa, sendBroadcast, isRecoveryMode, setIsRecoveryMode, recargar } = useSupaState();
   
   const currentThemeId = db?.usuario?.tema || localStorage.getItem("crm_theme") || "dark";
-  const logoUrl = currentThemeId === 'light' 
-    ? "https://res.cloudinary.com/dtmqftcsr/image/upload/v1786422574/ChatGPT_Image_10_ago_2026_23_27_17_1_zix5z3.png" // Logo oscuro (para fondo claro)
-    : "https://res.cloudinary.com/dtmqftcsr/image/upload/v1786329945/ChatGPT_Image_9_ago_2026_08_48_30_p.m._1_slrt42.png"; // Logo claro (para fondo oscuro)
+  const logoUrl = currentThemeId === 'light'
+    ? "/brand/logo-dark.png" // Logo oscuro (para fondo claro)
+    : "/brand/logo-light.png"; // Logo claro (para fondo oscuro)
 
   const [modulo, setModulo] = useState(localStorage.getItem("crm_active_module") || "dashboard");
   useEffect(() => { localStorage.setItem("crm_active_module", modulo); }, [modulo]);
@@ -508,6 +509,7 @@ export default function App() {
 
   const MODULOS = [
     { id: "dashboard", label: t("Control Center"), role: t("Ventas"), comp: Dashboard },
+    { id: "asistente", label: t("Asistente Ensing"), role: t("Ventas"), comp: QualifiBot, reqQualifi: true },
     { id: "pipeline", label: t("Pipeline (Kanban)"), role: t("Ventas"), comp: Pipeline },
     { id: "deals", label: t("Deals / Oportunidades"), role: t("Ventas"), comp: Deals },
     { id: "contactos", label: t("Directorio Contactos"), role: t("Agenda"), comp: Contactos },
@@ -515,8 +517,8 @@ export default function App() {
     { id: "actividades", label: t("Registro Actividades"), role: t("Agenda"), comp: Actividades },
     { id: "tareas", label: t("Gestión de Tareas"), role: t("Agenda"), comp: Tareas },
     { id: "catalogo", label: t("Catálogo & Precios"), role: t("Facturación"), comp: Productos },
-    { id: "tienda", label: "🛍️ Tienda", role: t("Facturación"), comp: Tienda },
-    { id: "facturacion", label: "🧾 Facturación", role: t("Facturación"), comp: Facturacion },
+    { id: "tienda", label: t("Tienda"), role: t("Facturación"), comp: Tienda },
+    { id: "facturacion", label: t("Facturación"), role: t("Facturación"), comp: Facturacion },
     { id: "finanzas", label: t("Finanzas & Comisiones"), role: t("Facturación"), comp: Finanzas, adminOnly: true },
     { id: "email", label: t("Bandeja de Correo"), role: t("Comunicación"), comp: ModuloEmail },
     { id: "whatsapp", label: t("WhatsApp"), role: t("Comunicación"), comp: ChatWhatsApp, reqWhatsApp: true },
@@ -540,6 +542,9 @@ export default function App() {
     // 1. Permisos Administrativos (adminOnly)
     if (m.adminOnly && db.usuario?.role !== "admin") return false;
 
+    // 1b. Permisos Asistente Ensing
+    if (m.reqQualifi && !checkPlanLimit(db, "qualifi")) return false;
+
     // 2. Permisos WhatsApp (reqWhatsApp)
     if (!m.reqWhatsApp) return true;
     
@@ -559,75 +564,79 @@ export default function App() {
   const ModuloActivo = MODULOS.find(m => m.id === modulo)?.comp || Dashboard;
 
   const esAdminGlobal = db.usuario?.org_id === '00000000-0000-0000-0000-000000000001';
-  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal };
+  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal, recargar, applyTheme };
 
   return (
     <div style={{ display: "flex", height: "100vh", background: T.bg0, color: T.white }}>
       {/* SIDEBAR */}
-      <div style={{ width: menuAbierto ? 260 : 80, background: T.bg1, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", transition: "width .3s cubic-bezier(0.4, 0, 0.2, 1)", overflow: "hidden", flexShrink: 0, zIndex: 50, position: "relative", boxShadow: "1px 0 10px rgba(0,0,0,0.02)" }}>
+      <div style={{ width: menuAbierto ? 220 : 60, background: T.bg1, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", transition: "width .2s ease", overflow: "hidden", flexShrink: 0, zIndex: 50, position: "relative" }}>
 
         {/* CABECERA SIDEBAR */}
-        <div style={{ height: 100, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", padding: menuAbierto ? "0 20px" : "0 10px", justifyContent: menuAbierto ? "space-between" : "center", flexShrink: 0 }}>
+        <div style={{ height: 52, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", padding: menuAbierto ? "0 14px" : "0 8px", justifyContent: menuAbierto ? "space-between" : "center", flexShrink: 0 }}>
           {menuAbierto && (
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", flex: 1, paddingLeft: 12 }}>
-              <img src={logoUrl} alt="Logo" style={{ maxHeight: 85, width: "auto", objectFit: "contain" }} />
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <img src={logoUrl} alt="Ensing CRM" style={{ maxHeight: 34, maxWidth: 136, width: "auto", objectFit: "contain", display: "block" }} />
             </div>
           )}
-          <Btn variant="fantasma" size="sm" onClick={() => setMenuAbierto(!menuAbierto)} style={{ padding: 8, color: T.whiteOff }}>
-            <Ico k="menu" size={20} />
-          </Btn>
+          <button
+            type="button"
+            onClick={() => setMenuAbierto(!menuAbierto)}
+            style={{ padding: 6, color: T.whiteDim, background: "transparent", border: "none", borderRadius: 6, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}
+            onMouseEnter={e => { e.currentTarget.style.background = T.bg2; e.currentTarget.style.color = T.white; }}
+            onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteDim; }}
+          >
+            <Ico k="menu" size={16} />
+          </button>
         </div>
 
         {/* NAVEGACIÃN */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "20px 12px", display: "flex", flexDirection: "column", gap: 24 }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "12px 8px", display: "flex", flexDirection: "column", gap: 14 }}>
           {Object.entries(grp).map(([r, mods]) => (
             <div key={r}>
-              {menuAbierto && <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", padding: "0 12px", marginBottom: 8 }}>{r}</div>}
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {menuAbierto && <div style={{ fontSize: 10, fontWeight: 600, color: T.whiteFade, textTransform: "uppercase", letterSpacing: ".08em", padding: "0 10px", marginBottom: 4 }}>{r}</div>}
+              <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                 {mods.map(m => {
                   const act = modulo === m.id;
                   const icons = { 
-                    dashboard: "board", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
+                    dashboard: "board", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
                     actividades: "lightning", tareas: "check", catalogo: "grid", email: "mail", whatsapp: "phone", 
                     telegram: "paper-plane", instagram: "camera", facebook: "users", plantillas: "template", 
                     calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", 
                     config: "cog", formularios: "template", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
-                    tienda: "grid", facturacion: "note", soporte: "help-circle"
+                    tienda: "grid", facturacion: "note", soporte: "mail"
                   };
                   return (
                     <button key={m.id} onClick={() => setModulo(m.id)} title={!menuAbierto ? m.label : undefined}
                       style={{ 
                         display: "flex", 
                         alignItems: "center", 
-                        gap: 12, 
-                        padding: menuAbierto ? "12px 16px" : "12px", 
+                        gap: 9, 
+                        padding: menuAbierto ? "6px 10px" : "8px", 
                         width: "100%", 
-                        border: "none", 
-                        background: act ? T.tealSoft : "transparent", 
-                        color: act ? T.teal : T.whiteOff, 
-                        borderRadius: 12, 
+                        border: act ? `1px solid ${T.border}` : "1px solid transparent", 
+                        background: act ? T.bg2 : "transparent", 
+                        color: act ? T.white : T.whiteOff, 
+                        borderRadius: 6, 
                         cursor: "pointer", 
-                        transition: "all .25s cubic-bezier(0.4, 0, 0.2, 1)", 
+                        transition: "background .15s ease, color .15s ease, border-color .15s ease", 
                         fontFamily: "inherit", 
-                        fontWeight: act ? 800 : 500, 
+                        fontSize: 12.5,
+                        fontWeight: act ? 600 : 500, 
                         justifyContent: menuAbierto ? "flex-start" : "center",
                         position: "relative",
                         overflow: "hidden"
                       }}
                       onMouseEnter={e => { 
-                        if (!act) e.currentTarget.style.background = "rgba(255,255,255,0.04)"; 
-                        e.currentTarget.style.color = act ? T.teal : T.white; 
+                        if (!act) e.currentTarget.style.background = T.bg2; 
+                        e.currentTarget.style.color = T.white; 
                       }}
                       onMouseLeave={e => { 
                         if (!act) e.currentTarget.style.background = "transparent"; 
-                        e.currentTarget.style.color = act ? T.teal : T.whiteOff; 
+                        e.currentTarget.style.color = act ? T.white : T.whiteOff; 
                       }}>
-                      {/* Indicador Vertical Animado */}
-                      {act && <div style={{ position: "absolute", left: 0, top: "20%", bottom: "20%", width: 3, background: T.teal, borderRadius: "0 4px 4px 0", animation: "fadeIn .3s" }} />}
-                      
-                      <Ico k={icons[m.id]} size={18} style={{ color: act ? T.teal : T.whiteDim, transition: "transform .2s", transform: act ? "scale(1.1)" : "none" }} />
-                      {menuAbierto && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginLeft: act ? 2 : 0, transition: "margin .2s" }}>{m.label}</span>}
+                      <Ico k={icons[m.id] || "grid"} size={14} style={{ color: act ? T.white : T.whiteDim, flexShrink: 0 }} />
+                      {menuAbierto && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.label}</span>}
                     </button>
                   );
                 })}
@@ -636,77 +645,86 @@ export default function App() {
           ))}
         </div>
 
-        {/* FOOTER SIDEBAR - SIMPLIFICADO */}
-        <div style={{ padding: "16px 12px", borderTop: `1px solid ${T.borderHi}`, background: T.bg1, flexShrink: 0, opacity: 0.5 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, justifyContent: "center", fontSize: 10, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".1em" }}>
-            {menuAbierto ? "CRM v2.4.0" : "V2"}
-          </div>
-        </div>
       </div>
 
       {/* CONTENIDO PRINCIPAL */}
       <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", background: T.bg0 }}>
 
         {/* TOPBAR */}
-        <div style={{ height: 72, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 32px", flexShrink: 0, boxShadow: "0 2px 10px rgba(0,0,0,0.02)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <div style={{ fontWeight: 800, fontSize: 20, color: T.white }}>
+        <div style={{ height: 52, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 20px", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12.5, fontWeight: 500, color: T.whiteDim }}>Ensing CRM</span>
+            <span style={{ fontSize: 12.5, color: T.borderHi }}>/</span>
+            <span style={{ fontWeight: 600, fontSize: 13.5, color: T.white, letterSpacing: "-0.01em" }}>
               {MODULOS.find(m => m.id === modulo)?.label || t("Cargando...")}
-            </div>
-
+            </span>
           </div>
-          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <NotificationCenter db={db} guardarEnSupa={guardarEnSupa} setModulo={setModulo} />
-            {/* Buscador Global Rápido (Visual) */}
-            <div style={{ position: "relative" }}>
-              <div style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }}><Ico k="search" size={14} /></div>
-              <input placeholder="Búsqueda rápida..." style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 20, padding: "8px 16px 8px 34px", fontSize: 13, color: T.white, width: 220, outline: "none", transition: "all .2s", fontFamily: "inherit" }} onFocus={e => e.target.style.background = T.bg1} onBlur={e => e.target.style.background = T.bg2} />
-            </div>
-            <Btn variant="secundario" style={{ padding: 8, borderRadius: "50%" }}><Ico k="refresh" size={16} /></Btn>
+            {/* Buscador Global Rápido */}
+            <button
+              type="button"
+              onClick={() => setSpotlightOpen(true)}
+              style={{
+                display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16,
+                background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6,
+                padding: "5px 8px 5px 10px", fontSize: 12, color: T.whiteDim,
+                width: 210, cursor: "pointer", fontFamily: "inherit", transition: "border-color .15s ease"
+              }}
+              onMouseEnter={e => e.currentTarget.style.borderColor = T.borderHi}
+              onMouseLeave={e => e.currentTarget.style.borderColor = T.border}
+            >
+              <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                <Ico k="search" size={13} />
+                <span>Búsqueda rápida...</span>
+              </span>
+              <kbd style={{ fontSize: 10, fontFamily: "inherit", fontWeight: 600, color: T.whiteDim, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 4, padding: "1px 5px" }}>Ctrl K</kbd>
+            </button>
+            <Btn variant="secundario" onClick={() => recargar && recargar()} style={{ padding: 6, borderRadius: 6 }}><Ico k="refresh" size={14} /></Btn>
             {/* PERFIL DE USUARIO Y DROPDOWN */}
             <div ref={userMenuRef} style={{ position: "relative" }}>
               <div 
                 onClick={() => setShowUserMenu(!showUserMenu)}
-                style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "4px 8px", borderRadius: 12, transition: "all .2s", background: showUserMenu ? "rgba(255,255,255,0.05)" : "transparent" }}
-                onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.05)"}
+                style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "4px 8px", borderRadius: 6, transition: "background .15s ease", background: showUserMenu ? T.bg2 : "transparent" }}
+                onMouseEnter={e => e.currentTarget.style.background = T.bg2}
                 onMouseLeave={e => { if (!showUserMenu) e.currentTarget.style.background = "transparent"; }}
               >
                 <div style={{ textAlign: "right" }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: T.white }}>{db.usuario?.name?.split(" ")[0]}</div>
-                  <div style={{ fontSize: 10, color: T.whiteDim }}>{db.usuario?.role === 'admin' ? 'Administrador' : 'Agente'}</div>
+                  <div style={{ fontSize: 13, fontWeight: 600, color: T.white, lineHeight: 1.2 }}>{db.usuario?.name?.split(" ")[0]}</div>
+                  <div style={{ fontSize: 11, color: T.whiteDim, lineHeight: 1.2 }}>{db.usuario?.role === 'admin' ? 'Administrador' : 'Agente'}</div>
                 </div>
                 {db.usuario?.profilePic ? (
-                  <img src={db.usuario.profilePic} alt="avatar" style={{ width: 34, height: 34, borderRadius: "50%", objectFit: "cover", border: `2px solid ${T.teal}` }} />
+                  <img src={db.usuario.profilePic} alt="avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", border: `1.5px solid ${T.borderHi}` }} />
                 ) : (
-                  <Av text={db.usuario?.avatar} color={T.teal} size={34} fs={13} />
+                  <Av text={db.usuario?.avatar} color={T.teal} size={32} fs={12} />
                 )}
-                <Ico k="chevron-down" size={12} style={{ color: T.whiteDim, transform: showUserMenu ? "rotate(180deg)" : "none", transition: "all .3s" }} />
+                <Ico k="chevron-down" size={12} style={{ color: T.whiteDim, transform: showUserMenu ? "rotate(180deg)" : "none", transition: "transform .2s" }} />
               </div>
 
               {/* MENU DROPDOWN */}
               {showUserMenu && (
-                <div style={{ position: "absolute", top: "calc(100% + 8px)", right: 0, width: 220, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 16, boxShadow: "var(--shadow-premium)", zIndex: 1000, padding: 8, animation: "slideIn .2s cubic-bezier(0.16, 1, 0.3, 1)" }}>
-                  <div style={{ padding: "12px 16px", borderBottom: `1px solid ${T.border}`, marginBottom: 8 }}>
-                    <div style={{ fontSize: 13, fontWeight: 800, color: T.white }}>{db.usuario?.name}</div>
+                <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, width: 224, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, boxShadow: "var(--shadow-premium)", zIndex: 1000, padding: 6, animation: "slideIn .15s ease-out" }}>
+                  <div style={{ padding: "10px 12px", borderBottom: `1px solid ${T.border}`, marginBottom: 4 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: T.white }}>{db.usuario?.name}</div>
                     <div style={{ fontSize: 11, color: T.whiteDim }}>{db.usuario?.email}</div>
                   </div>
                   
                   <button 
                     onClick={() => { setModulo('config'); setShowUserMenu(false); }}
-                    style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "transparent", border: "none", color: T.whiteOff, fontSize: 13, fontWeight: 600, borderRadius: 10, cursor: "pointer", textAlign: "left", transition: "all .2s" }}
-                    onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.teal; }}
+                    style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", background: "transparent", border: "none", color: T.whiteOff, fontSize: 13, fontWeight: 500, borderRadius: 6, cursor: "pointer", textAlign: "left", transition: "background .15s" }}
+                    onMouseEnter={e => { e.currentTarget.style.background = T.bg2; e.currentTarget.style.color = T.white; }}
                     onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteOff; }}
                   >
-                    <Ico k="cog" size={16} /> Configuración de perfil
+                    <Ico k="cog" size={15} /> Configuración de perfil
                   </button>
 
                   <button 
                     onClick={() => { setShowLogoutConfirm(true); setShowUserMenu(false); }}
-                    style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "transparent", border: "none", color: T.red, fontSize: 13, fontWeight: 600, borderRadius: 10, cursor: "pointer", textAlign: "left", transition: "all .2s", marginTop: 4 }}
-                    onMouseEnter={e => { e.currentTarget.style.background = "rgba(239, 68, 68, 0.08)"; }}
+                    style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", background: "transparent", border: "none", color: T.red, fontSize: 13, fontWeight: 500, borderRadius: 6, cursor: "pointer", textAlign: "left", transition: "background .15s", marginTop: 2 }}
+                    onMouseEnter={e => { e.currentTarget.style.background = T.redS; }}
                     onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
                   >
-                    <Ico k="lock" size={16} /> Cerrar sesión
+                    <Ico k="lock" size={15} /> Cerrar sesión
                   </button>
                 </div>
               )}
@@ -715,10 +733,18 @@ export default function App() {
         </div>
 
         {/* AREA DE TRABAJO */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "32px", position: "relative", background: T.bg0 }}>
-          <div key={modulo} className="animate-fade-in" style={{ width: "100%", maxWidth: 1400, margin: "0 auto" }}>
-            <ModuloActivo {...propsModulo} />
-          </div>
+        <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px", position: "relative", background: T.bg0 }}>
+          {/* Mantener WhatsApp montado en segundo plano para cambiar de pestaña al instante sin recargar chats ni perder audios/fotos */}
+          {MODULOS.some(m => m.id === "whatsapp") && (
+            <div style={{ display: modulo === "whatsapp" ? "block" : "none", width: "100%", maxWidth: 1320, margin: "0 auto" }}>
+              <ChatWhatsApp {...propsModulo} />
+            </div>
+          )}
+          {modulo !== "whatsapp" && (
+            <div key={modulo} className="animate-fade-in" style={{ width: "100%", maxWidth: 1320, margin: "0 auto" }}>
+              <ModuloActivo {...propsModulo} />
+            </div>
+          )}
         </div>
       </div>
 
@@ -734,9 +760,6 @@ export default function App() {
 
       {/* NOTIFICACIONES MODERNAS (SILEO) - PHYSICS BASED GOOEY TOASTS */}
       <Toaster position="top-center" theme="dark" />
-
-      {/* QUALIFI CRM BOT */}
-      {checkPlanLimit(db, "qualifi") && <QualifiBot db={db} />}
 
       <ConfirmModal
         open={showLogoutConfirm}

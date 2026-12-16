@@ -267,7 +267,7 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           {["todos", ...Object.keys(ESTADOS)].map(est => (
             <button key={est} onClick={() => setFiltroEstado(est)}
               style={{ padding: "7px 14px", borderRadius: 20, border: "none", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
-                background: filtroEstado === est ? T.teal : T.bg2, color: filtroEstado === est ? "#000" : T.whiteDim, transition: "all .2s" }}>
+                background: filtroEstado === est ? T.teal : T.bg2, color: filtroEstado === est ? T.btnText : T.whiteDim, transition: "all .2s" }}>
               {est === "todos" ? "Todos" : ESTADOS[est]?.label}
             </button>
           ))}

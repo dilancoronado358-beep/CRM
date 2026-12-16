@@ -29,15 +29,15 @@ const DEFAULT_PAGE = (id, titulo, slug) => ({
   id: id || uuid(),
   slug: slug || "landing-" + Date.now(),
   titulo: titulo || "Nueva Landing Page",
-  activo: false,
+  activo: true,
   blocks: ["hero", "features", "cta"],
   heroTitle: titulo || "Genera más negocios hoy",
   heroSub: "La plataforma líder para captar leads y convertirlos en clientes.",
-  heroCTA: "Ver Demo",
+  heroCTA: "Solicitar Demo",
   heroCTAUrl: "#form-section",
-  heroCTA2: "Ver Precios",
+  heroCTA2: "Conocer más",
   heroCTA2Url: "#pricing",
-  accentColor: "#6366f1",
+  accentColor: "#111111",
   videoUrl: "",
   ctaTitle: "Empieza hoy. Es gratis.",
   ctaSub: "Sin tarjeta de crédito · Configuración en 2 minutos",
@@ -658,63 +658,83 @@ export const Websites = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   );
 
   return (
-    <div style={{ display: "flex", height: "calc(100vh - 120px)", overflow: "hidden", background: T.bg0, fontFamily: "'Inter', sans-serif" }}>
-      {/* ── SIDEBAR (Site Builder) ── */}
+    <div style={{ display: "flex", height: "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, fontFamily: "'Inter', sans-serif" }}>
+      {/* ── SIDEBAR (Landing Builder) ── */}
       {!isFullScreen && (
-        <div style={{ width: isSidebarCollapsed ? 0 : 380, display: isSidebarCollapsed ? "none" : "flex", flexDirection: "column", background: T.bg1, borderRight: `1px solid ${T.borderHi}`, flexShrink: 0, zIndex: 10, boxShadow: "4px 0 24px rgba(0,0,0,0.2)" }}>
+        <div style={{ width: isSidebarCollapsed ? 0 : 340, display: isSidebarCollapsed ? "none" : "flex", flexDirection: "column", background: T.bg1, borderRight: `1px solid ${T.border}`, flexShrink: 0, zIndex: 10 }}>
         
         {/* Header */}
-        <div style={{ padding: "20px 24px", borderBottom: `1px solid ${T.borderHi}`, flexShrink: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
-            <div style={{ width: 32, height: 32, borderRadius: 10, background: "linear-gradient(135deg, #10b981, #059669)", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 16 }}>🚀</div>
+        <div style={{ padding: "14px 16px", borderBottom: `1px solid ${T.border}`, flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
             <div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: T.white, letterSpacing: "-0.02em" }}>Site Builder</div>
-              <div style={{ fontSize: 12, color: T.whiteDim }}>Landing pages de alta conversión</div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: T.white, letterSpacing: "-0.01em" }}>Landing Pages</div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim }}>Páginas públicas de captación</div>
             </div>
+            <Btn
+              variant="secundario"
+              size="sm"
+              onClick={() => { if (!checkPlanLimit(db, "landing_pages")) return toast.error(getPlanLimitError("landing pages")); nuevaPagina(); }}
+              style={{ height: 28, padding: "0 10px", fontSize: 11.5 }}
+            >
+              <Ico k="plus" size={12} /> Nueva
+            </Btn>
           </div>
           
-          <div style={{ marginTop: 20, marginBottom: 12 }}>
-            <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4, scrollbarWidth: "none" }}>
-              {pages.map((p) => (
-                <button key={p.id} onClick={() => setActivoId(p.id)} style={{ padding: "8px 16px", borderRadius: 12, border: `1px solid ${activoId === p.id ? "#10b981" : T.borderHi}`, background: activoId === p.id ? "rgba(16, 185, 129, 0.1)" : T.bg2, color: activoId === p.id ? "#34d399" : T.whiteDim, fontSize: 13, fontWeight: activoId === p.id ? 600 : 400, cursor: "pointer", whiteSpace: "nowrap", transition: "all 0.2s" }}>
-                  {p.titulo}
-                </button>
-              ))}
-              <button onClick={() => { if(!checkPlanLimit(db, "landing_pages")) return toast.error(getPlanLimitError("landing pages")); nuevaPagina(); }} style={{ padding: "8px 16px", borderRadius: 12, border: `1px dashed ${T.borderHi}`, background: "transparent", color: T.whiteDim, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
-                + Nueva
-              </button>
+          {pages.length > 0 && (
+            <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, marginBottom: 10 }}>
+              {pages.map((p) => {
+                const isSel = activoId === p.id;
+                return (
+                  <button key={p.id} onClick={() => setActivoId(p.id)} style={{ padding: "5px 10px", borderRadius: 5, border: `1px solid ${isSel ? T.teal : T.border}`, background: isSel ? T.teal : T.bg0, color: isSel ? T.btnText : T.whiteDim, fontSize: 11.5, fontWeight: isSel ? 600 : 500, cursor: "pointer", whiteSpace: "nowrap" }}>
+                    {p.titulo}
+                  </button>
+                );
+              })}
             </div>
-          </div>
+          )}
 
-          <div style={{ display: "flex", gap: 8 }}>
-            <Btn variant="secundario" size="sm" onClick={() => copyLink(activo)} style={{ flex: 1, borderRadius: 10 }}>🔗 Link</Btn>
-            <Btn size="sm" onClick={() => guardar()} style={{ flex: 1.5, background: "linear-gradient(135deg, #10b981, #059669)", color: "#fff", border: "none", borderRadius: 10 }} disabled={saving}>
-              {saving ? "Guardando..." : "Guardar Cambios"}
+          <div style={{ display: "flex", gap: 6 }}>
+            <Btn variant="secundario" size="sm" onClick={() => activo && copyLink(activo)} disabled={!activo} style={{ flex: 1, height: 30, fontSize: 11.5 }}>
+              <Ico k="link" size={12} /> Copiar enlace
             </Btn>
-            {activo && <button onClick={() => setIdToDelete(activo.id)} style={{ background: "transparent", border: `1px solid rgba(239, 68, 68, 0.2)`, color: "#ef4444", borderRadius: 10, padding: "0 12px", fontSize: 14, cursor: "pointer" }}>🗑</button>}
+            <Btn variant="primario" size="sm" onClick={() => guardar()} disabled={saving || !activo} style={{ flex: 1, height: 30, fontSize: 11.5 }}>
+              {saving ? "Guardando..." : "Guardar"}
+            </Btn>
+            {activo && (
+              <button onClick={() => setIdToDelete(activo.id)} title="Eliminar página" style={{ width: 30, height: 30, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.red, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}>
+                <Ico k="trash" size={12} />
+              </button>
+            )}
           </div>
         </div>
 
         {/* Tabs */}
         {activo && (
-          <div style={{ display: "flex", padding: "0 12px", borderBottom: `1px solid ${T.borderHi}`, flexShrink: 0 }}>
-            {[["sections", "🧩 Secciones"], ["edit", "📝 Datos Básicos"], ["design", "✨ Estilo"]].map(([k, lbl]) => (
-              <button key={k} onClick={() => setPanel(k)} style={{ flex: 1, padding: "16px 0", background: "transparent", border: "none", color: panel === k ? "#34d399" : T.whiteDim, fontWeight: panel === k ? 700 : 500, fontSize: 13, cursor: "pointer", borderBottom: `2px solid ${panel === k ? "#10b981" : "transparent"}`, transition: "all 0.2s" }}>
-                {lbl}
-              </button>
-            ))}
+          <div style={{ display: "flex", borderBottom: `1px solid ${T.border}`, background: T.bg0, flexShrink: 0 }}>
+            {[["sections", "Secciones"], ["edit", "Ajustes"], ["design", "Estilo"]].map(([k, lbl]) => {
+              const act = panel === k;
+              return (
+                <button key={k} onClick={() => setPanel(k)} style={{ flex: 1, padding: "10px 0", background: "transparent", border: "none", color: act ? T.white : T.whiteDim, fontWeight: act ? 600 : 500, fontSize: 12, cursor: "pointer", borderBottom: `2px solid ${act ? T.teal : "transparent"}` }}>
+                  {lbl}
+                </button>
+              );
+            })}
           </div>
         )}
 
         {/* Content */}
-        <div style={{ flex: 1, overflowY: "auto", padding: 20 }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: 14 }}>
           {!activo ? (
-            <div style={{ textAlign: "center", color: T.whiteDim, fontSize: 14, marginTop: 60 }}>Selecciona o crea una Landing Page</div>
+            <div style={{ textAlign: "center", padding: "48px 16px", color: T.whiteDim }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: T.white, marginBottom: 6 }}>Sin página seleccionada</div>
+              <div style={{ fontSize: 12, marginBottom: 14 }}>Crea una landing page corporativa para compartir con tus prospectos.</div>
+              <Btn variant="primario" size="sm" onClick={nuevaPagina}><Ico k="plus" size={12} /> Crear página</Btn>
+            </div>
           ) : (<>
 
             {/* SECCIONES */}
             {panel === "sections" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 
                 {/* Active Blocks */}
                 {(activo.blocks || []).map((blockId, idx) => {
@@ -725,18 +745,16 @@ export const Websites = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
                   return (
                     <div key={blockId} draggable onDragStart={(e) => onBlockDragStart(e, idx)} onDragEnter={() => setDragOverBlock(idx)} onDragEnd={onBlockDragEnd} onDragOver={(e) => e.preventDefault()}
-                      style={{ background: isDragOver ? "rgba(16, 185, 129, 0.1)" : T.bg2, border: `1px solid ${isExp ? "#10b981" : T.borderHi}`, borderRadius: 12, overflow: "hidden", transition: "all 0.2s" }}
+                      style={{ background: isDragOver ? T.bg2 : T.bg0, border: `1px solid ${isExp ? T.teal : T.border}`, borderRadius: 6, overflow: "hidden" }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px", cursor: "grab", background: isExp ? "rgba(16, 185, 129, 0.05)" : "transparent" }}>
-                        <div style={{ color: T.whiteDim, padding: 4, margin: "-4px" }}>⠿</div>
-                        <div style={{ width: 28, height: 28, borderRadius: 8, background: T.bg1, display: "flex", alignItems: "center", justifyContent: "center", color: T.white }}>
-                          <Ico k={def.icon} size={14} />
-                        </div>
-                        <div style={{ flex: 1, fontWeight: 600, color: T.white, fontSize: 13 }}>{def.title}</div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 11px", cursor: "grab" }}>
+                        <span style={{ color: T.whiteFade, fontSize: 12 }}>⠿</span>
+                        <Ico k={def.icon} size={13} style={{ color: T.whiteDim, flexShrink: 0 }} />
+                        <div style={{ flex: 1, fontWeight: 600, color: T.white, fontSize: 12.5 }}>{def.title}</div>
                         
                         <div style={{ display: "flex", gap: 4 }}>
-                          <button onClick={() => setExpandedBlock(isExp ? null : blockId)} style={{ background: isExp ? "#10b981" : T.bg0, color: isExp ? "#fff" : T.whiteDim, border: `1px solid ${isExp ? "#10b981" : T.borderHi}`, padding: "6px 12px", borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: "pointer" }}>{isExp ? "Cerrar" : "Editar"}</button>
-                          <button onClick={() => toggleBloque(blockId)} style={{ background: "transparent", border: `1px solid rgba(239, 68, 68, 0.3)`, color: "#ef4444", padding: "6px", borderRadius: 6, cursor: "pointer" }}>✕</button>
+                          <button onClick={() => setExpandedBlock(isExp ? null : blockId)} style={{ background: isExp ? T.teal : T.bg1, color: isExp ? T.btnText : T.white, border: `1px solid ${isExp ? T.teal : T.border}`, padding: "3px 9px", borderRadius: 5, fontSize: 11, fontWeight: 600, cursor: "pointer" }}>{isExp ? "Cerrar" : "Editar"}</button>
+                          <button onClick={() => toggleBloque(blockId)} style={{ background: "transparent", border: `1px solid ${T.border}`, color: T.whiteDim, width: 24, height: 24, borderRadius: 5, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}><Ico k="x" size={11} /></button>
                         </div>
                       </div>
                       
@@ -745,14 +763,14 @@ export const Websites = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   );
                 })}
 
-                <div style={{ borderTop: `1px solid ${T.borderHi}`, margin: "16px 0", paddingTop: 16 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 12 }}>Bloques Disponibles</div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div style={{ borderTop: `1px solid ${T.border}`, margin: "10px 0 0", paddingTop: 12 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>Agregar Bloques</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
                     {ALL_BLOCKS.filter((b) => !(activo.blocks || []).includes(b.id)).map((b) => (
-                      <div key={b.id} onClick={() => toggleBloque(b.id)} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px", background: "transparent", border: `1px dashed ${T.borderHi}`, borderRadius: 10, cursor: "pointer", transition: "all 0.2s" }}>
-                        <Ico k={b.icon} size={14} style={{ color: T.whiteDim }} />
-                        <div style={{ flex: 1, fontSize: 12, fontWeight: 600, color: T.whiteDim }}>{b.title}</div>
-                        <div style={{ color: "#10b981", fontWeight: 800 }}>+</div>
+                      <div key={b.id} onClick={() => toggleBloque(b.id)} style={{ display: "flex", alignItems: "center", gap: 7, padding: "7px 9px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, cursor: "pointer" }}>
+                        <Ico k={b.icon} size={12} style={{ color: T.whiteDim, flexShrink: 0 }} />
+                        <div style={{ flex: 1, fontSize: 11.5, fontWeight: 500, color: T.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{b.title}</div>
+                        <Ico k="plus" size={11} style={{ color: T.whiteDim }} />
                       </div>
                     ))}
                   </div>
@@ -762,14 +780,14 @@ export const Websites = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
             {/* EDIT BASICOS */}
             {panel === "edit" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <IE label="Nombre Interno de la Página" value={activo.titulo} onChange={(v) => updateActivo({ titulo: v })} />
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <IE label="Nombre de la Página" value={activo.titulo} onChange={(v) => updateActivo({ titulo: v })} />
                 <IE label="URL Slug" value={activo.slug} onChange={(v) => updateActivo({ slug: v.toLowerCase().replace(/[^a-z0-9-]/g, "") })} />
-                <div style={{ background: T.bg2, padding: 16, borderRadius: 12, border: `1px solid ${T.borderHi}`, marginTop: 12 }}>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: T.white, marginBottom: 4 }}>Estado de Publicación</div>
-                  <div style={{ fontSize: 12, color: T.whiteDim, marginBottom: 16 }}>Controla si tu página es visible para el público.</div>
-                  <button onClick={() => guardar({ ...activo, activo: !activo.activo })} style={{ width: "100%", padding: "12px", background: activo.activo ? "rgba(16, 185, 129, 0.1)" : "transparent", border: `1px solid ${activo.activo ? "#10b981" : T.borderHi}`, color: activo.activo ? "#10b981" : T.white, borderRadius: 8, fontWeight: 700, cursor: "pointer", fontSize: 13 }}>
-                    {activo.activo ? "🟢 PÁGINA PÚBLICA (LIVE)" : "⚪ BORRADOR OCULTO"}
+                <div style={{ background: T.bg0, padding: 12, borderRadius: 6, border: `1px solid ${T.border}`, marginTop: 4 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: T.white, marginBottom: 3 }}>Estado de Publicación</div>
+                  <div style={{ fontSize: 11.5, color: T.whiteDim, marginBottom: 10 }}>Controla si la página es visible en su enlace público.</div>
+                  <button onClick={() => guardar({ ...activo, activo: !activo.activo })} style={{ width: "100%", padding: "8px 12px", background: activo.activo ? T.teal : T.bg1, border: `1px solid ${activo.activo ? T.teal : T.borderHi}`, color: activo.activo ? T.btnText : T.white, borderRadius: 6, fontWeight: 600, cursor: "pointer", fontSize: 12 }}>
+                    {activo.activo ? "Publicada (Visible al público)" : "Borrador (Oculta)"}
                   </button>
                 </div>
               </div>
@@ -777,20 +795,20 @@ export const Websites = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
             {/* DESIGN */}
             {panel === "design" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: T.whiteDim, marginBottom: 8 }}>Color de Marca (Acento)</div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 12, background: T.bg2, padding: "8px 16px", borderRadius: 12, border: `1px solid ${T.borderHi}` }}>
-                    <input type="color" value={activo.accentColor || "#6366f1"} onChange={(e) => updateActivo({ accentColor: e.target.value })} style={{ width: 32, height: 32, border: "none", background: "transparent", cursor: "pointer", padding: 0 }} />
-                    <span style={{ fontSize: 14, fontWeight: 600, color: T.white, fontFamily: "monospace" }}>{activo.accentColor || "#6366f1"}</span>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: T.whiteDim, marginBottom: 6 }}>Color de Marca</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.bg0, padding: "6px 10px", borderRadius: 6, border: `1px solid ${T.border}` }}>
+                    <input type="color" value={activo.accentColor || "#111111"} onChange={(e) => updateActivo({ accentColor: e.target.value })} style={{ width: 24, height: 24, border: "none", background: "transparent", cursor: "pointer", padding: 0 }} />
+                    <span style={{ fontSize: 12.5, fontWeight: 600, color: T.white, fontFamily: "monospace" }}>{activo.accentColor || "#111111"}</span>
                   </div>
                 </div>
 
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: T.whiteDim, marginBottom: 8 }}>Paletas Sugeridas</div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 10 }}>
-                    {["#6366f1", "#8b5cf6", "#ec4899", "#ef4444", "#f97316", "#f59e0b", "#10b981", "#14b8a6", "#0ea5e9", "#111827"].map((c) => (
-                      <button key={c} onClick={() => updateActivo({ accentColor: c })} style={{ aspectRatio: "1", borderRadius: "50%", background: c, border: activo.accentColor === c ? "4px solid rgba(255,255,255,0.8)" : "2px solid transparent", cursor: "pointer", boxShadow: "0 4px 6px rgba(0,0,0,0.1)" }} />
+                  <div style={{ fontSize: 11, fontWeight: 600, color: T.whiteDim, marginBottom: 8 }}>Paleta Corporativa</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8 }}>
+                    {["#111111", "#27272A", "#1E293B", "#0F172A", "#334155", "#1D4ED8", "#0F766E", "#15803D", "#B45309", "#991B1B"].map((c) => (
+                      <button key={c} onClick={() => updateActivo({ accentColor: c })} style={{ height: 28, borderRadius: 6, background: c, border: activo.accentColor === c ? "2px solid #000" : `1px solid ${T.border}`, outline: activo.accentColor === c ? "2px solid #fff" : "none", outlineOffset: -3, cursor: "pointer" }} />
                     ))}
                   </div>
                 </div>
@@ -802,24 +820,29 @@ export const Websites = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       )}
 
       {/* ── CANVAS DE PREVISUALIZACIÓN ── */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#f3f4f6", overflow: "hidden" }}>
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F4F4F5", overflow: "hidden" }}>
         
         {/* Topbar del canvas */}
-        <div style={{ height: 60, background: T.bg1, borderBottom: `1px solid ${T.borderHi}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 24px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <button onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)} style={{ background: "transparent", border: "none", color: T.whiteDim, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", padding: 8, borderRadius: 8 }}>
-              <Ico k={isSidebarCollapsed ? "chevron-right" : "chevron-left"} size={20} />
+        <div style={{ height: 44, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 14px", flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)} title={isSidebarCollapsed ? "Mostrar panel" : "Ocultar panel"} style={{ background: T.bg0, border: `1px solid ${T.border}`, color: T.whiteDim, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", width: 28, height: 28, borderRadius: 5 }}>
+              <Ico k={isSidebarCollapsed ? "chevron-right" : "chevron-left"} size={14} />
             </button>
-            <div style={{ fontSize: 14, fontWeight: 600, color: T.white }}>Previsualización en Vivo</div>
-            {activo?.imageAsBg && activo?.imageUrl && <div style={{ fontSize: 11, background: "rgba(16,185,129,0.15)", color: "#34d399", padding: "4px 8px", borderRadius: 6, fontWeight: 700 }}>Modo Canvas Activo</div>}
+            <div style={{ fontSize: 12, fontWeight: 600, color: T.white }}>Vista Previa</div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button onClick={() => setIsFullScreen(!isFullScreen)} style={{ padding: "8px 16px", background: isFullScreen ? "rgba(16,185,129,0.15)" : T.bg2, border: `1px solid ${isFullScreen ? "#10b981" : T.borderHi}`, color: isFullScreen ? "#10b981" : T.white, borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: "pointer", transition: "all 0.2s" }}>
-              {isFullScreen ? "Salir de Pantalla Completa" : "Pantalla Completa"}
-            </button>
-            <div style={{ width: 1, height: 24, background: T.borderHi, margin: "0 8px" }} />
-            <button onClick={() => setPreviewMode("desktop")} style={{ padding: "8px 12px", background: previewMode === "desktop" ? T.bg3 : "transparent", border: "none", color: previewMode === "desktop" ? T.white : T.whiteDim, borderRadius: 8, cursor: "pointer" }}>💻</button>
-            <button onClick={() => setPreviewMode("mobile")} style={{ padding: "8px 12px", background: previewMode === "mobile" ? T.bg3 : "transparent", border: "none", color: previewMode === "mobile" ? T.white : T.whiteDim, borderRadius: 8, cursor: "pointer" }}>📱</button>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "flex", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: 2 }}>
+              <button onClick={() => setPreviewMode("desktop")} style={{ padding: "4px 9px", background: previewMode === "desktop" ? T.bg1 : "transparent", border: "none", color: previewMode === "desktop" ? T.white : T.whiteDim, borderRadius: 4, fontSize: 11.5, fontWeight: 600, cursor: "pointer" }}>Escritorio</button>
+              <button onClick={() => setPreviewMode("mobile")} style={{ padding: "4px 9px", background: previewMode === "mobile" ? T.bg1 : "transparent", border: "none", color: previewMode === "mobile" ? T.white : T.whiteDim, borderRadius: 4, fontSize: 11.5, fontWeight: 600, cursor: "pointer" }}>Móvil</button>
+            </div>
+            <Btn variant="secundario" size="sm" onClick={() => setIsFullScreen(!isFullScreen)} style={{ height: 28, fontSize: 11.5 }}>
+              {isFullScreen ? "Salir" : "Pantalla completa"}
+            </Btn>
+            {activo && (
+              <a href={`${BASE_URL}/#/sites/${activo.id}`} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+                <Btn variant="secundario" size="sm" style={{ height: 28, fontSize: 11.5 }}>Abrir</Btn>
+              </a>
+            )}
           </div>
         </div>
 

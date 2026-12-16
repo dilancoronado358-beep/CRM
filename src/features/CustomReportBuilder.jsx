@@ -153,7 +153,7 @@ export const CustomReportBuilder = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
             <div style={{ display: "flex", gap: 12, marginTop: 10 }}>
               <Btn variant="secundario" onClick={() => setShowEditor(false)} full>Cancelar</Btn>
-              <Btn onClick={guardar} full style={{ background: T.teal, color: "#000" }}>Guardar Configuración</Btn>
+              <Btn onClick={guardar} full style={{ background: T.teal, color: T.btnText }}>Guardar Configuración</Btn>
             </div>
           </div>
         </Modal>

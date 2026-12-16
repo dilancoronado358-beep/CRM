@@ -24,7 +24,7 @@ export const Av = ({ text = "?", color = T.teal, size = 36, fs }) => (
 );
 
 export const Chip = ({ label, color, bg }) => (
-  <span style={{ display: "inline-flex", alignItems: "center", padding: "2px 10px", borderRadius: 20, fontSize: 11, fontWeight: 700, color, background: bg || "rgba(255,255,255,0.05)", border: `1px solid ${color}`, whiteSpace: "nowrap", textTransform: "uppercase", letterSpacing: ".02em" }}>
+  <span style={{ display: "inline-flex", alignItems: "center", padding: "2px 8px", borderRadius: 6, fontSize: 11, fontWeight: 600, color, background: bg || "rgba(15,23,42,0.04)", border: `1px solid ${color}40`, whiteSpace: "nowrap", textTransform: "uppercase", letterSpacing: ".03em" }}>
     {label}
   </span>
 );
@@ -34,38 +34,38 @@ export const Btn = ({ children, variant = "primario", size = "md", onClick, disa
     primario: { bg: T.teal, color: T.btnText, border: T.teal, shadow: "var(--shadow-sm)" },
     secundario: { bg: T.bg1, color: T.whiteOff, border: T.borderHi, shadow: "var(--shadow-sm)" },
     fantasma: { bg: "transparent", color: T.whiteDim, border: "transparent" },
-    peligro: { bg: T.bg2, color: T.red, border: T.red },
-    exito: { bg: T.bg2, color: T.green, border: T.green },
-    turquesa: { bg: T.bg2, color: T.teal, border: T.teal },
+    peligro: { bg: T.bg1, color: T.red, border: T.red },
+    exito: { bg: T.bg1, color: T.green, border: T.green },
+    turquesa: { bg: T.bg1, color: T.teal, border: T.teal },
   };
-  const S = { sm: { padding: "5px 10px", fontSize: 11 }, md: { padding: "8px 14px", fontSize: 12.5 }, lg: { padding: "11px 22px", fontSize: 14 } };
+  const S = { sm: { padding: "4px 9px", fontSize: 11 }, md: { padding: "6px 12px", fontSize: 12 }, lg: { padding: "8px 16px", fontSize: 13 } };
   const v = V[variant] || V.primario; const s = S[size] || S.md;
   return (
     <button type={type} onClick={onClick} disabled={disabled}
       onMouseEnter={e => {
         if (disabled) return;
-        e.currentTarget.style.transform = "translateY(-1.5px)";
-        e.currentTarget.style.boxShadow = "var(--shadow-md)";
-        if (variant === "fantasma") e.currentTarget.style.background = "rgba(255,255,255,0.05)";
+        e.currentTarget.style.opacity = "0.92";
+        e.currentTarget.style.boxShadow = variant === "fantasma" ? "none" : "var(--shadow-md)";
+        if (variant === "fantasma") e.currentTarget.style.background = "rgba(148,163,184,0.12)";
       }}
       onMouseLeave={e => {
-        e.currentTarget.style.transform = "";
+        e.currentTarget.style.opacity = disabled ? 0.5 : 1;
         e.currentTarget.style.boxShadow = v.shadow || "none";
         if (variant === "fantasma") e.currentTarget.style.background = "transparent";
       }}
-      style={{ background: v.bg, color: v.color, border: `1px solid ${v.border}`, boxShadow: v.shadow, ...s, borderRadius: 8, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? .5 : 1, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 5, transition: "all .2s cubic-bezier(0.4, 0, 0.2, 1)", width: full ? "100%" : undefined, justifyContent: full ? "center" : undefined, ...style }}>
+      style={{ background: v.bg, color: v.color, border: `1px solid ${v.border}`, boxShadow: v.shadow, ...s, borderRadius: 6, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? .5 : 1, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 6, transition: "all .15s ease", width: full ? "100%" : undefined, justifyContent: full ? "center" : undefined, ...style }}>
       {children}
     </button>
   );
 };
 
 export const Inp = ({ value, onChange, placeholder, type = "text", style = {}, rows, readOnly, defaultValue, ...props }) => {
-  const base = { background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, color: T.white, fontSize: 13, outline: "none", width: "100%", boxSizing: "border-box", fontFamily: "inherit", transition: "all 0.2s" };
+  const base = { background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 6, color: T.white, fontSize: 13, outline: "none", width: "100%", boxSizing: "border-box", fontFamily: "inherit", transition: "border-color 0.15s ease, box-shadow 0.15s ease" };
   const sharedProps = { 
     value, onChange, placeholder, readOnly, defaultValue, 
     onFocus: (e) => {
       e.target.style.borderColor = T.teal;
-      e.target.style.boxShadow = "0 0 0 3px rgba(20, 184, 166, 0.1)"; 
+      e.target.style.boxShadow = "0 0 0 2px rgba(15, 118, 110, 0.12)"; 
       if (props.onFocus) props.onFocus(e);
     },
     onBlur: (e) => {
@@ -75,8 +75,8 @@ export const Inp = ({ value, onChange, placeholder, type = "text", style = {}, r
     },
     ...props 
   };
-  if (rows) return <textarea {...sharedProps} rows={rows} style={{ ...base, padding: "10px 12px", resize: "vertical", ...style }} />;
-  return <input type={type} {...sharedProps} style={{ ...base, padding: "10px 12px", ...style }} />;
+  if (rows) return <textarea {...sharedProps} rows={rows} style={{ ...base, padding: "7px 10px", fontSize: 12.5, resize: "vertical", ...style }} />;
+  return <input type={type} {...sharedProps} style={{ ...base, padding: "7px 10px", fontSize: 12.5, ...style }} />;
 };
 
 // ð¡ï¸ COMPONENTE ANTI-RERENDER: El arma definitiva contra la pérdida de texto.
@@ -164,8 +164,8 @@ export const Sel = ({ value, onChange, children, style = {}, innerStyle = {}, pl
     setOpen(!open);
   };
 
-  const options = React.Children.toArray(children).map(c => ({
-    val: c.props.value,
+  const options = React.Children.toArray(children).filter(Boolean).map(c => ({
+    val: c.props.value !== undefined ? c.props.value : c.props.children,
     lab: c.props.children
   }));
 
@@ -202,43 +202,39 @@ export const Sel = ({ value, onChange, children, style = {}, innerStyle = {}, pl
     }
   };
 
-  const txtColor = style.color || innerStyle.color || T.whiteOff;
+  const txtColor = style.color || innerStyle.color || T.white;
+  const { border: _b, borderRadius: _br, background: _bg, padding: _p, height: _h, fontWeight: _fw, fontSize: _fs, ...outerStyle } = style;
 
   return (
-    <div ref={ref} id={"sel-" + (value || "").toString().slice(0,8)} style={{ position: "relative", width: "100%", ...style }}>
+    <div ref={ref} id={"sel-" + (value || "").toString().slice(0,8)} style={{ position: "relative", width: "100%", ...outerStyle }}>
       <div onClick={handleToggle}
         style={{ 
-          background: "rgba(255,255,255,0.03)", 
-          border: `1.5px solid ${T.whiteFade}`, 
-          borderRadius: 14, 
-          padding: "0 18px", 
+          background: style.background || innerStyle.background || T.bg1, 
+          border: innerStyle.border || (open ? `1px solid ${T.teal}` : (style.border || `1px solid ${T.border}`)),
+          borderRadius: style.borderRadius || innerStyle.borderRadius || 6, 
+          padding: "0 10px", 
           display: "flex", 
           justifyContent: "space-between", 
           alignItems: "center", 
           cursor: "pointer", 
-          backdropFilter: "blur(16px)", 
-          transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
-          height: style.height || innerStyle.height || 48,
-          minHeight: 40,
+          transition: "border-color .15s, background .15s",
+          height: style.height || innerStyle.height || 34,
           ...innerStyle,
-          border: innerStyle.border || (open ? `1.5px solid ${T.teal}` : `1.5px solid ${T.whiteFade}`)
         }}
         onMouseEnter={e => {
-          if (!open) e.currentTarget.style.borderColor = T.tealSoft;
-          e.currentTarget.style.background = "rgba(255,255,255,0.06)";
+          if (!open) e.currentTarget.style.borderColor = T.borderHi;
         }}
         onMouseLeave={e => {
-          if (!open) e.currentTarget.style.borderColor = innerStyle.border ? innerStyle.border : T.whiteFade;
-          e.currentTarget.style.background = "rgba(255,255,255,0.03)";
+          if (!open) e.currentTarget.style.borderColor = T.border;
         }}
       >
-        <span style={{ fontSize: 13, color: txtColor, fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, marginRight: 8, letterSpacing: "-0.01em" }}>
+        <span style={{ fontSize: style.fontSize || 12.5, color: txtColor, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, marginRight: 8 }}>
           {currentLabel()}
         </span>
         <Ico k="chevron-down" size={12} style={{ 
           transform: open ? (openUp ? "rotate(0deg)" : "rotate(180deg)") : (openUp ? "rotate(180deg)" : "none"), 
-          transition: "all 0.4s cubic-bezier(0.19, 1, 0.22, 1)", 
-          color: open ? T.teal : T.whiteFade, 
+          transition: "transform .18s ease", 
+          color: open ? T.white : T.whiteDim, 
           flexShrink: 0 
         }} />
       </div>
@@ -250,44 +246,41 @@ export const Sel = ({ value, onChange, children, style = {}, innerStyle = {}, pl
             zIndex: 100000, 
             left: rect.left, 
             width: rect.width,
-            [openUp ? "bottom" : "top"]: openUp ? (window.innerHeight - rect.top + 8) : (rect.bottom + 8),
+            [openUp ? "bottom" : "top"]: openUp ? (window.innerHeight - rect.top + 4) : (rect.bottom + 4),
             background: T.bg1, 
             border: `1px solid ${T.borderHi}`, 
-            borderRadius: 18, 
-            boxShadow: "0 25px 60px rgba(0,0,0,0.5)", 
-            padding: 8, 
-            maxHeight: 280, 
-            overflowY: "auto", 
-            animation: openUp ? "fadeInUp .3s ease-out" : "slideIn .3s ease-out",
-            backdropFilter: "blur(30px)"
+            borderRadius: 8, 
+            boxShadow: "0 10px 28px rgba(0,0,0,0.12)", 
+            padding: 4, 
+            maxHeight: 240, 
+            overflowY: "auto"
           }}>
-          {options.map(o => (
-            <div key={o.val} onClick={() => handleSelect(o.val)}
-              style={{ 
-                padding: "12px 16px", 
-                borderRadius: 12, 
-                fontSize: 13, 
-                color: isSelected(o.val) ? T.teal : T.whiteOff, 
-                background: isSelected(o.val) ? "rgba(20, 184, 166, 0.1)" : "transparent", 
-                cursor: "pointer", 
-                transition: "all 0.2s", 
-                fontWeight: isSelected(o.val) ? 900 : 500, 
-                display: "flex", 
-                alignItems: "center", 
-                justifyContent: "space-between",
-                marginBottom: 2
-              }}
-              onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
-              onMouseLeave={e => { e.currentTarget.style.background = isSelected(o.val) ? "rgba(20, 184, 166, 0.1)" : "transparent"; }}
-            >
-              <span>{o.lab}</span>
-              {isSelected(o.val) && <Ico k="check" size={14} style={{ color: T.teal }} />}
-            </div>
-          ))}
-          <style dangerouslySetInnerHTML={{ __html: `
-            @keyframes fadeInUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-            @keyframes slideIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
-          `}} />
+          {options.map(o => {
+            const sel = isSelected(o.val);
+            return (
+              <div key={o.val} onClick={() => handleSelect(o.val)}
+                style={{ 
+                  padding: "7px 10px", 
+                  borderRadius: 5, 
+                  fontSize: 12.5, 
+                  color: sel ? T.white : T.whiteOff, 
+                  background: sel ? T.bg2 : "transparent", 
+                  cursor: "pointer", 
+                  transition: "background .12s", 
+                  fontWeight: sel ? 600 : 400, 
+                  display: "flex", 
+                  alignItems: "center", 
+                  justifyContent: "space-between",
+                  marginBottom: 1
+                }}
+                onMouseEnter={e => { e.currentTarget.style.background = T.bg2; }}
+                onMouseLeave={e => { e.currentTarget.style.background = sel ? T.bg2 : "transparent"; }}
+              >
+                <span>{o.lab}</span>
+                {sel && <Ico k="check" size={12} style={{ color: T.white }} />}
+              </div>
+            );
+          })}
         </div>,
         document.body
       )}
@@ -312,7 +305,7 @@ export const Modal = ({ open, onClose, title, children, width = 640 }) => {
   if (!open) return null;
   return createPortal(
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.7)", backdropFilter: "blur(12px)", zIndex: 90000, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .3s" }}>
-      <div onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 20, width: "100%", maxWidth: `min(${width}px, 94vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-premium)", animation: "slideIn .3s cubic-bezier(0.16, 1, 0.3, 1)" }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, width: "100%", maxWidth: `min(${width}px, 94vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-premium)", animation: "slideIn .2s ease-out" }}>
         <div style={{ padding: "20px 28px", borderBottom: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
           <span style={{ fontWeight: 800, fontSize: 18, color: T.white, letterSpacing: "-.02em" }}>{title}</span>
           <button onClick={onClose} style={{ background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, cursor: "pointer", padding: 8, borderRadius: 10, display: "flex", transition: "all .2s" }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; }} onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; }}><Ico k="x" size={20} /></button>
@@ -353,38 +346,34 @@ export const SidePanel = ({ open, onClose, title, children, width = "75%" }) => 
             position: "absolute", top: 0, right: 0, height: "100%", 
             width: `min(${width}, 100vw)`, 
             background: T.bg1, 
-            borderLeft: `1px solid ${T.white}10`, 
-            boxShadow: "-20px 0 60px rgba(0,0,0,0.5), inset 1px 0 0 rgba(255,255,255,0.05)",
+            borderLeft: `1px solid ${T.border}`, 
+            boxShadow: "-12px 0 36px rgba(15,23,42,0.14)",
             display: "flex", flexDirection: "column",
-            animation: `${open ? "slideFromRight" : "slideToRight"} .5s cubic-bezier(0.19, 1, 0.22, 1) forwards`
+            animation: `${open ? "slideFromRight" : "slideToRight"} .3s cubic-bezier(0.16, 1, 0.3, 1) forwards`
         }}
       >
         <div style={{ 
-            padding: "24px 32px", 
-            background: "rgba(255,255,255,0.01)", 
-            backdropFilter: "blur(30px)",
-            borderBottom: `1px solid ${T.white}08`, 
+            padding: "14px 20px", 
+            background: T.bg1, 
+            borderBottom: `1px solid ${T.border}`, 
             display: "flex", justifyContent: "space-between", alignItems: "center", 
             flexShrink: 0,
             zIndex: 10
         }}>
           <div>
-            <div style={{ fontSize: 10, fontWeight: 800, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".15em", marginBottom: 6, opacity: 0.6 }}>Pipeline Principal &nbsp; / &nbsp; Detalle</div>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div style={{ width: 8, height: 8, borderRadius: "50%", background: T.teal, boxShadow: `0 0 12px ${T.teal}` }} />
-              <span style={{ fontWeight: 900, fontSize: 24, color: T.white, letterSpacing: "-.03em" }}>{title}</span>
-            </div>
+            <div style={{ fontSize: 10.5, fontWeight: 500, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 2 }}>Pipeline Principal / Detalle</div>
+            <span style={{ fontWeight: 600, fontSize: 16, color: T.white, letterSpacing: "-.015em" }}>{title}</span>
           </div>
           <button onClick={onClose} style={{ 
-            background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, 
-            cursor: "pointer", padding: 10, borderRadius: 14, display: "flex", 
-            transition: "all .2s", boxShadow: "0 4px 12px rgba(0,0,0,0.1)" 
-          }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; e.currentTarget.style.transform = "rotate(90deg)"; }} 
-          onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; e.currentTarget.style.transform = "rotate(0deg)"; }}>
-            <Ico k="x" size={22} />
+            background: "transparent", border: `1px solid ${T.border}`, color: T.whiteDim, 
+            cursor: "pointer", padding: 6, borderRadius: 6, display: "flex", 
+            transition: "all .15s"
+          }} onMouseEnter={e => { e.currentTarget.style.background = T.bg2; e.currentTarget.style.color = T.white; }} 
+          onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteDim; }}>
+            <Ico k="x" size={16} />
           </button>
         </div>
-        <div className="custom-scrollbar" style={{ flex: 1, overflowY: "auto", padding: 0, background: T.bg2 }}>
+        <div className="custom-scrollbar" style={{ flex: 1, overflowY: "auto", padding: 0, background: T.bg0 }}>
           {children}
         </div>
         <style dangerouslySetInnerHTML={{ __html: `
@@ -404,23 +393,23 @@ export const SidePanel = ({ open, onClose, title, children, width = "75%" }) => 
 export const Tarjeta = ({ children, style = {}, onClick, brillo }) => (
   <div onClick={onClick} 
     onMouseEnter={e => { 
-      e.currentTarget.style.transform = onClick ? "translateY(-4px)" : "translateY(-2px)"; 
-      e.currentTarget.style.boxShadow = "var(--shadow-premium)"; 
-      e.currentTarget.style.borderColor = T.teal; 
+      if (!onClick) return;
+      e.currentTarget.style.boxShadow = "var(--shadow-md)"; 
+      e.currentTarget.style.borderColor = T.borderHi; 
     }}
     onMouseLeave={e => { 
-      e.currentTarget.style.transform = ""; 
-      e.currentTarget.style.boxShadow = brillo ? "0 4px 20px rgba(20, 184, 166, 0.1)" : "var(--shadow-sm)"; 
+      if (!onClick) return;
+      e.currentTarget.style.boxShadow = "var(--shadow-sm)"; 
       e.currentTarget.style.borderColor = T.border; 
     }}
     style={{ 
       background: T.bg1, 
       border: `1px solid ${T.border}`, 
-      borderRadius: 20, 
-      boxShadow: brillo ? "0 4px 20px rgba(20, 184, 166, 0.1)" : "var(--shadow-sm)", 
+      borderRadius: 10, 
+      boxShadow: "var(--shadow-sm)", 
       ...style, 
       cursor: onClick ? "pointer" : undefined, 
-      transition: "all 0.5s cubic-bezier(0.16, 1, 0.3, 1)", 
+      transition: "border-color 0.15s ease, box-shadow 0.15s ease", 
       position: "relative" 
     }}>
     {children}
@@ -428,21 +417,16 @@ export const Tarjeta = ({ children, style = {}, onClick, brillo }) => (
 );
 
 export const KPI = ({ label, value, sub, color = T.teal, icon, style = {} }) => (
-  <Tarjeta style={{ padding: "18px 16px", flex: 1, minWidth: 180, ...style }}>
-    {/* Patrón de fondo sutil */}
-    <div style={{ position: "absolute", inset: 0, opacity: 0.03, pointerEvents: "none", backgroundImage: `radial-gradient(${T.white} 1px, transparent 1px)`, backgroundSize: "16px 16px" }} />
-    
+  <Tarjeta style={{ padding: "14px 16px", flex: 1, minWidth: 160, ...style }}>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", position: "relative", zIndex: 1, gap: 8 }}>
       <div style={{ minWidth: 0, flex: 1 }}>
-        <div style={{ fontSize: 11, fontWeight: 800, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".1em", marginBottom: 8, lineHeight: 1.2 }}>{label}</div>
-        <div style={{ fontSize: "clamp(18px, 2vw, 24px)", fontWeight: 900, color: T.white, lineHeight: 1.1, marginBottom: 6, letterSpacing: "-.02em", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={value}>{value}</div>
-        {sub && <div style={{ fontSize: 12, color: color, fontWeight: 700, lineHeight: 1.2 }} title={sub}>{sub}</div>}
+        <div style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 6, lineHeight: 1.2 }}>{label}</div>
+        <div style={{ fontSize: "clamp(17px, 1.6vw, 20px)", fontWeight: 700, color: T.white, lineHeight: 1.15, marginBottom: 4, letterSpacing: "-.02em", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }} title={value}>{value}</div>
+        {sub && <div style={{ fontSize: 11.5, color: color, fontWeight: 600, lineHeight: 1.2 }} title={sub}>{sub}</div>}
       </div>
       {icon && (
-        <div style={{ position: "relative", flexShrink: 0 }}>
-          {/* Aura / Glow */}
-          <div style={{ position: "absolute", inset: -6, background: color, borderRadius: 10, opacity: 0.15, filter: "blur(10px)" }} />
-          <div style={{ width: 36, height: 36, borderRadius: 10, background: `linear-gradient(135deg, ${color}22, ${color}11)`, border: `1px solid ${color}33`, color, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", zIndex: 1 }}><Ico k={icon} size={18} /></div>
+        <div style={{ width: 30, height: 30, borderRadius: 6, background: T.bg2, border: `1px solid ${T.border}`, color, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <Ico k={icon} size={15} />
         </div>
       )}
     </div>
@@ -452,7 +436,7 @@ export const KPI = ({ label, value, sub, color = T.teal, icon, style = {} }) => 
 export const CabeceraTabla = ({ cols }) => (
   <thead>
     <tr>
-      {cols.map((c, i) => <th key={i} style={{ padding: "12px 16px", textAlign: "left", fontSize: 11, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", borderBottom: `1px solid ${T.border}`, whiteSpace: "nowrap", background: T.bg2 }}>{c}</th>)}
+      {cols.map((c, i) => <th key={i} style={{ padding: "9px 12px", textAlign: "left", fontSize: 10.5, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", borderBottom: `1px solid ${T.border}`, whiteSpace: "nowrap", background: T.bg2 }}>{c}</th>)}
     </tr>
   </thead>
 );
@@ -474,7 +458,7 @@ export const FilaTabla = ({ children, onClick }) => (
 );
 
 export const Celda = ({ children, style = {} }) => (
-  <td style={{ padding: "12px 16px", borderBottom: `1px solid ${T.border}`, fontSize: 13, color: T.whiteOff, ...style }}>{children}</td>
+  <td style={{ padding: "9px 12px", borderBottom: `1px solid ${T.border}`, fontSize: 12.5, color: T.whiteOff, ...style }}>{children}</td>
 );
 
 export const Barra = ({ value, color = T.teal, h = 5 }) => (
@@ -514,14 +498,14 @@ export const BuscadorBar = ({ value, onChange, placeholder = "Buscar..." }) => (
 );
 
 export const Vacio = ({ text = "Sin datos" }) => (
-  <div style={{ padding: "40px 20px", textAlign: "center", color: T.whiteDim, fontSize: 13, background: T.bg2, borderRadius: 12, border: `1px dashed ${T.borderHi}` }}>{text}</div>
+  <div style={{ padding: "32px 20px", textAlign: "center", color: T.whiteDim, fontSize: 12.5, fontWeight: 500, background: T.bg0, borderRadius: 8, border: `1px solid ${T.border}` }}>{text}</div>
 );
 
 export const EncabezadoSeccion = ({ title, sub, actions }) => (
-  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 24, gap: 12, flexWrap: "wrap" }}>
+  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, paddingBottom: 14, borderBottom: `1px solid ${T.border}`, gap: 12, flexWrap: "wrap" }}>
     <div>
-      <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: T.white, letterSpacing: "-.02em" }}>{title}</h2>
-      {sub && <p style={{ margin: "4px 0 0", fontSize: 13, color: T.whiteDim }}>{sub}</p>}
+      <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-.02em" }}>{title}</h2>
+      {sub && <p style={{ margin: "2px 0 0", fontSize: 12, color: T.whiteDim }}>{sub}</p>}
     </div>
     {actions && <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>{actions}</div>}
   </div>
@@ -568,18 +552,18 @@ export const MenuDatos = ({ onImport, onExport }) => {
         <Ico k="database" size={14} /> Datos <Ico k="chevron-down" size={12} style={{ opacity: 0.5, transform: open ? "rotate(180deg)" : "none", transition: "all 0.3s" }} />
       </Btn>
       {open && (
-        <div style={{ position: "absolute", top: "calc(100% + 8px)", right: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, zIndex: 10000, boxShadow: "var(--shadow-xl)", padding: 6, minWidth: 170, animation: "slideIn .2s forwards" }}>
+        <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, zIndex: 10000, boxShadow: "var(--shadow-lg)", padding: 4, minWidth: 168, animation: "slideIn .15s forwards" }}>
           <div onClick={() => { onImport(); setOpen(false); }}
-            style={{ padding: "10px 14px", borderRadius: 8, fontSize: 13, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 10 }}
-            onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.08)"}
+            style={{ padding: "8px 10px", borderRadius: 6, fontSize: 12.5, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}
+            onMouseEnter={e => e.currentTarget.style.background = T.bg2}
             onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-            <Ico k="upload" size={14} style={{ color: T.teal }} /> Importar Datos
+            <Ico k="upload" size={14} style={{ color: T.whiteDim }} /> Importar Datos
           </div>
           <div onClick={() => { onExport(); setOpen(false); }}
-            style={{ padding: "10px 14px", borderRadius: 8, fontSize: 13, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 10 }}
-            onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.08)"}
+            style={{ padding: "8px 10px", borderRadius: 6, fontSize: 12.5, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}
+            onMouseEnter={e => e.currentTarget.style.background = T.bg2}
             onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-            <Ico k="download" size={14} style={{ color: T.teal }} /> Exportar a Excel
+            <Ico k="download" size={14} style={{ color: T.whiteDim }} /> Exportar a Excel
           </div>
         </div>
       )}
@@ -606,30 +590,30 @@ export const MenuVistas = ({ value, onChange }) => {
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <Btn variant="secundario" onClick={() => setOpen(!open)} style={{ minWidth: 140, justifyContent: "space-between", borderRadius: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Ico k="board" size={14} style={{ color: T.teal }} />
+      <Btn variant="secundario" onClick={() => setOpen(!open)} style={{ minWidth: 124, justifyContent: "space-between", borderRadius: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+          <Ico k="board" size={13} style={{ color: T.whiteDim }} />
           <span>Vistas</span>
         </div>
-        <Ico k="chevron-down" size={12} style={{ opacity: 0.5, transform: open ? "rotate(180deg)" : "none", transition: "all 0.3s" }} />
+        <Ico k="chevron-down" size={11} style={{ opacity: 0.6, transform: open ? "rotate(180deg)" : "none", transition: "transform 0.2s" }} />
       </Btn>
       {open && (
-        <div style={{ position: "absolute", top: "calc(100% + 8px)", right: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, zIndex: 10000, boxShadow: "var(--shadow-xl)", padding: 6, minWidth: 200, animation: "slideIn .2s forwards" }}>
+        <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, zIndex: 10000, boxShadow: "var(--shadow-lg)", padding: 4, minWidth: 184, animation: "slideIn .15s forwards" }}>
           {options.map(o => (
             <div key={o.value} onClick={() => { onChange(o.value); setOpen(false); }}
               style={{ 
-                padding: "10px 14px", borderRadius: 8, fontSize: 13, 
+                padding: "8px 10px", borderRadius: 6, fontSize: 12.5, 
                 color: value === o.value ? T.white : T.whiteOff, 
-                background: value === o.value ? "rgba(255,255,255,0.05)" : "transparent",
-                cursor: "pointer", display: "flex", alignItems: "center", gap: 10,
-                fontWeight: value === o.value ? 700 : 500,
-                transition: "all 0.2s"
+                background: value === o.value ? T.bg2 : "transparent",
+                cursor: "pointer", display: "flex", alignItems: "center", gap: 8,
+                fontWeight: value === o.value ? 600 : 500,
+                transition: "background 0.15s"
               }}
-              onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.08)"}
-              onMouseLeave={e => e.currentTarget.style.background = value === o.value ? "rgba(255,255,255,0.05)" : "transparent"}>
-              <Ico k={o.icon} size={14} style={{ color: value === o.value ? T.teal : T.whiteFade }} /> 
+              onMouseEnter={e => e.currentTarget.style.background = T.bg2}
+              onMouseLeave={e => e.currentTarget.style.background = value === o.value ? T.bg2 : "transparent"}>
+              <Ico k={o.icon} size={13} style={{ color: value === o.value ? T.white : T.whiteDim }} /> 
               <span>{o.label}</span>
-              {value === o.value && <div style={{ marginLeft: "auto", width: 4, height: 4, borderRadius: "50%", background: T.teal }} />}
+              {value === o.value && <Ico k="check_plain" size={12} style={{ marginLeft: "auto", color: T.white }} />}
             </div>
           ))}
         </div>
