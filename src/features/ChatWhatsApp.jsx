@@ -593,6 +593,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
           socketRef.current?.emit('whatsapp_send_media', {
             accountId: selectedAccountId,
+            userId: db.usuario?.id,
             to: activeChatId,
             mediaData: base64Data,
             fileName: `nota_de_voz.${ext}`,
@@ -869,6 +870,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     if (socketRef.current) {
       const payload = {
         accountId: selectedAccountId,
+        userId: db.usuario?.id,
         chatId: activeChatId,
         id: activeChatId,
         chat_id: activeChatId,

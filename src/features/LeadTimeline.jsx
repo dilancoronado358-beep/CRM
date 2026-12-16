@@ -9,6 +9,7 @@ import axios from "axios";
 
 import { sb } from "../hooks/useSupaState";
 import { SharedEmailComposer } from "./SharedEmailComposer";
+import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 /**
  * LeadTimeline: El Corazón del CRM (Pilar 3: Smart Feed Unificado)
  * Centraliza WhatsApp, Email, Notas, Tareas y Auditoría en un feed premium.
@@ -236,7 +237,11 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
     const nuevoMsg = { type: "whatsapp", id: "local_" + Date.now(), body: waMsg, timestamp: Date.now() / 1000, fromMe: true };
     setItems(prev => [nuevoMsg, ...prev]);
 
+    const accWA = getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario)[0];
+    if (!accWA) return toast.error("No tienes un canal de WhatsApp disponible");
     socketRef.current.emit("whatsapp_send_message", { 
+      accountId: accWA.id,
+      userId: db.usuario?.id,
       to: cleanPhone.includes('@') ? cleanPhone : cleanPhone + "@c.us", 
       text: waMsg, dealId: deal?.id, clientId: nuevoMsg.id, org_id: db.usuario?.org_id
     });

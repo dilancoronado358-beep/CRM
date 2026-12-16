@@ -63,7 +63,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
           .from("whatsapp_messages")
           .select("*")
           .in("account_id", allowedIds)
-          .ilike("chat_id", `%${cleanPhone}%`)
+          .or(`chat_id.ilike.%${cleanPhone}%,contact_number.ilike.%${cleanPhone}%`)
           .order("timestamp", { ascending: true })
           .limit(100);
         if (db?.usuario?.org_id) q = q.eq("org_id", db.usuario.org_id);
@@ -161,6 +161,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       if (!cid || !selectedAccountId) return;
       socket.emit("whatsapp_get_chat", {
         accountId: selectedAccountId,
+        userId: db?.usuario?.id,
         chatId: cid,
         org_id: db?.usuario?.org_id
       });
@@ -197,11 +198,17 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
 
     socket.on("whatsapp_chats_list", ({ accountId, chats }) => {
       if (accountId !== selectedAccountId || !Array.isArray(chats)) return;
+      const last9 = cleanPhone.slice(-9);
       const match = chats.find(c => {
         const ser = String(c.id?._serialized || "");
         const usr = String(c.id?.user || ser.split("@")[0]).replace(/\D/g, "");
         const ph = String(c.phone || "").replace(/\D/g, "");
-        return (ph && ph === cleanPhone) || usr === cleanPhone || ser.startsWith(cleanPhone + "@");
+        const samePhone = (ph && (ph === cleanPhone || (last9.length === 9 && ph.endsWith(last9))))
+          || usr === cleanPhone
+          || (last9.length === 9 && usr.endsWith(last9))
+          || ser.startsWith(cleanPhone + "@");
+        const sameName = nombre && c.name && String(c.name).trim().toLowerCase() === String(nombre).trim().toLowerCase();
+        return samePhone || sameName;
       });
       if (match?.id?._serialized) {
         const exactId = match.id._serialized;
@@ -250,7 +257,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [cleanPhone, selectedAccountId, WA_SERVER_URL, db?.usuario?.org_id]);
+  }, [cleanPhone, nombre, selectedAccountId, WA_SERVER_URL, db?.usuario?.org_id, db?.usuario?.id]);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -261,6 +268,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     setLoading(true);
     socketRef.current.emit("whatsapp_get_chat", {
       accountId: selectedAccountId,
+      userId: db?.usuario?.id,
       chatId: resolvedChatIdRef.current,
       org_id: db?.usuario?.org_id
     });
@@ -325,6 +333,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       setMessages(prev => mergeMessages(prev, [tempMsg]));
       socketRef.current.emit("whatsapp_send_media", {
         accountId: selectedAccountId,
+        userId: db?.usuario?.id,
         to: targetChat,
         mediaData: stagedMedia.data,
         mimeType: stagedMedia.mimeType,
@@ -351,6 +360,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       setMessages(prev => mergeMessages(prev, [tempMsg]));
       socketRef.current.emit("whatsapp_send_message", {
         accountId: selectedAccountId,
+        userId: db?.usuario?.id,
         to: targetChat,
         text,
         clientId,
@@ -407,6 +417,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
           setMessages(prev => mergeMessages(prev, [tempMsg]));
           socketRef.current?.emit("whatsapp_send_media", {
             accountId: selectedAccountId,
+            userId: db?.usuario?.id,
             to: resolvedChatIdRef.current,
             mediaData: base64Data,
             mimeType: finalMime,
