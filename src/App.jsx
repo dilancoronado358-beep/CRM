@@ -761,6 +761,8 @@ export default function App() {
         top: isMobile ? 0 : undefined,
         left: isMobile ? 0 : undefined,
         bottom: isMobile ? 0 : undefined,
+        paddingTop: isMobile ? "env(safe-area-inset-top, 0px)" : undefined,
+        paddingBottom: isMobile ? "env(safe-area-inset-bottom, 0px)" : undefined,
         boxShadow: isMobile ? "0 16px 40px rgba(0,0,0,0.3)" : "none",
         animation: isMobile ? "slideInLeft .2s cubic-bezier(0.16, 1, 0.3, 1)" : undefined
       }}>
@@ -877,8 +879,16 @@ export default function App() {
       {/* CONTENIDO PRINCIPAL */}
       <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", background: T.bg0 }}>
 
-        {/* TOPBAR */}
-        <div style={{ height: 52, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: isMobile ? "0 10px" : "0 20px", gap: 8, flexShrink: 0 }}>
+        {/* TOPBAR (respeta safe-area superior de iPhone / Dynamic Island) */}
+        <div style={{
+          paddingTop: isMobile ? "env(safe-area-inset-top, 0px)" : 0,
+          background: T.bg1,
+          borderBottom: `1px solid ${T.border}`,
+          flexShrink: 0,
+          position: "relative",
+          zIndex: 40
+        }}>
+        <div style={{ height: 52, display: "flex", alignItems: "center", justifyContent: "space-between", padding: isMobile ? "0 10px" : "0 20px", gap: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
             {isMobile && (
               <button
@@ -998,6 +1008,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        </div>
 
         {/* BANNER DE PRUEBA / SUSCRIPCIÓN / RENOVACIÓN */}
         {orgActiva && orgAccess && (
@@ -1012,7 +1023,15 @@ export default function App() {
         )}
 
         {/* AREA DE TRABAJO */}
-        <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: isMobile ? (["whatsapp", "telegram", "instagram", "facebook", "email", "asistente"].includes(modulo) ? "8px" : "12px") : "18px 22px", position: "relative", background: T.bg0 }}>
+        <div style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          overflowX: "hidden",
+          padding: isMobile ? (["whatsapp", "telegram", "instagram", "facebook", "email", "asistente"].includes(modulo) ? "8px 8px calc(8px + env(safe-area-inset-bottom, 0px))" : "12px 12px calc(16px + env(safe-area-inset-bottom, 0px))") : "18px 22px",
+          position: "relative",
+          background: T.bg0
+        }}>
           {/* Mantener WhatsApp montado en segundo plano para cambiar de pestaña al instante sin recargar chats ni perder audios/fotos */}
           {MODULOS.some(m => m.id === "whatsapp") && (
             <div style={{ display: modulo === "whatsapp" ? "block" : "none", width: "100%", maxWidth: 1320, margin: "0 auto" }}>

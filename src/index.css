@@ -174,13 +174,13 @@ html, body, #root {
   }
 
   .crm-modal-backdrop {
-    padding: 10px !important;
+    padding: max(12px, env(safe-area-inset-top, 0px)) 10px max(12px, env(safe-area-inset-bottom, 0px)) !important;
     align-items: flex-end !important;
   }
 
   .crm-modal-box {
     max-width: 100% !important;
-    max-height: 92dvh !important;
+    max-height: calc(var(--app-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px) !important;
     border-radius: 12px 12px 8px 8px !important;
   }
 

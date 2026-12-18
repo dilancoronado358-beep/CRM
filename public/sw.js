@@ -1,5 +1,5 @@
 // Ensing CRM Service Worker — Network-First seguro para PWA (Android, iPhone y PC)
-const CACHE_NAME = 'ensing-crm-shell-v1';
+const CACHE_NAME = 'ensing-crm-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',

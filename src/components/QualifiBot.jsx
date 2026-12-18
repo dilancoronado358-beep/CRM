@@ -535,7 +535,7 @@ export function QualifiBot(props) {
   const isMobile = useIsMobile(820);
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 276px", gap: 14, height: isMobile ? "calc(var(--app-height, 100dvh) - 68px)" : "calc(100vh - 96px)", minHeight: isMobile ? 0 : 520 }}>
+    <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 276px", gap: 14, height: isMobile ? "calc(var(--app-height, 100dvh) - 68px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))" : "calc(100vh - 96px)", minHeight: isMobile ? 0 : 520 }}>
       {/* PANEL PRINCIPAL */}
       <div style={{ display: "flex", flexDirection: "column", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden", minHeight: 0 }}>
 
