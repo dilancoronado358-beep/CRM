@@ -1583,6 +1583,18 @@ io.on('connection', (socket) => {
     io.to('org_00000000-0000-0000-0000-000000000001').emit('crm_org_updated', payload);
   });
 
+  // Cierre de sesión global instantáneo en todos los dispositivos conectados del mismo usuario
+  socket.on('crm_force_logout', (payload) => {
+    if (!payload || (!payload.email && !payload.user_id)) return;
+    socket.broadcast.emit('crm_force_logout', {
+      email: payload.email || null,
+      user_id: payload.user_id || null,
+      org_id: payload.org_id || null,
+      ts: Date.now()
+    });
+    logFile(`🔒 [Auth] Cierre de sesión global difundido para ${payload.email || payload.user_id}`);
+  });
+
   // Escuchar actualizaciones de reglas de WhatsApp en tiempo real
   socket.on('whatsapp_update_rules', (data) => {
     if (data && data.rules) {

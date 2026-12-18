@@ -67,8 +67,8 @@ export const ConfirmModal = ({
             type="button"
             onClick={() => {
               const fn = onConfirm;
-              onClose?.();
               if (fn) fn();
+              onClose?.();
             }}
             style={{
               height: 34,

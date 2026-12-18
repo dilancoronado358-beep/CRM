@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useSupaState, sb } from "./hooks/useSupaState";
+import { useSupaState, sb, clearLocalAuthStorage, revokeSupabaseSession } from "./hooks/useSupaState";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { T, applyTheme, resolveThemeId } from "./theme";
 import { getApiUrl } from "./utils";
@@ -361,6 +361,24 @@ export default function App() {
     socket.on("crm_db_change", (payload) => {
       if (!payload || !payload.table) return;
       window.dispatchEvent(new CustomEvent("crm-remote-sync", { detail: payload }));
+    });
+
+    // Cierre de sesión global instantáneo en todos los dispositivos conectados del mismo usuario
+    socket.on("crm_force_logout", (payload) => {
+      if (!payload) return;
+      const currentUser = waAccessCtxRef.current?.usuario;
+      let storedUser = null;
+      try { storedUser = JSON.parse(localStorage.getItem("crm_usuario_activo") || "null"); } catch (_) {}
+      const me = currentUser || storedUser;
+      if (!me) return;
+      const sameEmail = payload.email && me.email && String(payload.email).toLowerCase() === String(me.email).toLowerCase();
+      const sameId = payload.user_id && me.id && String(payload.user_id) === String(me.id);
+      if (sameEmail || sameId) {
+        console.warn("🔒 Cerrando sesión por orden global desde otro dispositivo...");
+        clearLocalAuthStorage();
+        sb.auth.signOut({ scope: "local" }).catch(() => {});
+        window.location.href = window.location.origin + window.location.pathname;
+      }
     });
 
     socket.on("whatsapp_message", (msg) => {
@@ -833,21 +851,43 @@ export default function App() {
     } catch (_) {}
   };
 
-  const handleDirectLogout = () => {
+  const executeLogout = async (isGlobal = false) => {
     setLoggingOut(true);
-    Promise.race([
-      sb.auth.signOut({ scope: "local" }),
-      new Promise(r => setTimeout(r, 1500))
-    ]).finally(() => {
-      localStorage.removeItem("crm_usuario_activo");
-      localStorage.removeItem("crm_theme");
-      localStorage.removeItem("crm_owner_id");
-      Object.keys(localStorage).forEach(key => {
-        if (key.startsWith("sb-") && key.endsWith("-auth-token")) localStorage.removeItem(key);
-      });
-      sessionStorage.clear();
-      window.location.href = window.location.origin + window.location.pathname;
-    });
+    setShowLogoutConfirm(false);
+    const currentEmail = db.usuario?.email || null;
+    const currentUserId = db.usuario?.id || null;
+    const currentOrgId = db.usuario?.org_id || null;
+
+    try {
+      if (isGlobal && (currentEmail || currentUserId)) {
+        const logoutPayload = {
+          email: currentEmail,
+          user_id: currentUserId,
+          org_id: currentOrgId,
+          ts: Date.now()
+        };
+        // 1. Expulsar instantáneamente a cualquier otro PC/celular abierto (Socket.IO + Supabase Broadcast)
+        try { window.emitCrmSync?.("crm_force_logout", logoutPayload); } catch (_) {}
+        await Promise.race([
+          sendBroadcast("force_logout", logoutPayload).catch(() => {}),
+          new Promise(r => setTimeout(r, 900))
+        ]);
+      }
+
+      // 2. Revocar sesión en Supabase Auth (scope 'global' invalida todos los tokens en servidor)
+      await revokeSupabaseSession(isGlobal ? "global" : "local");
+    } catch (err) {
+      console.error("Error during logout:", err);
+    } finally {
+      clearLocalAuthStorage();
+      const targetUrl = window.location.origin + window.location.pathname;
+      window.location.replace(targetUrl);
+      setTimeout(() => { try { window.location.reload(); } catch (_) {} }, 250);
+    }
+  };
+
+  const handleDirectLogout = () => {
+    executeLogout(false);
   };
 
   // Bloqueo automático en tiempo real para organizaciones vencidas o desactivadas (nunca bloquea al dueño)
@@ -1231,32 +1271,13 @@ export default function App() {
         open={showLogoutConfirm}
         onClose={() => { setShowLogoutConfirm(false); setLogoutGlobal(false); }}
         onConfirm={() => {
-          setLoggingOut(true);
-          setShowLogoutConfirm(false);
-          
-          // Intentar cerrar sesión en Supabase (máximo 1.5 segundos)
-          Promise.race([
-            sb.auth.signOut({ scope: logoutGlobal ? 'global' : 'local' }),
-            new Promise(r => setTimeout(r, 1500))
-          ])
-          .catch(err => console.error("Error during logout:", err))
-          .finally(() => {
-            // Limpieza agresiva obligatoria
-            localStorage.removeItem("crm_usuario_activo");
-            localStorage.removeItem("crm_theme");
-            
-            Object.keys(localStorage).forEach(key => {
-              if (key.startsWith('sb-') && key.endsWith('-auth-token')) {
-                localStorage.removeItem(key);
-              }
-            });
-            
-            sessionStorage.clear();
-            window.location.href = window.location.origin + window.location.pathname; // Forzar recarga limpia
-          });
+          const globalFlag = Boolean(logoutGlobal);
+          executeLogout(globalFlag);
         }}
         title="¿Cerrar sesión?"
-        description="Esta acción cerrará tu sesión actual de forma segura."
+        description={logoutGlobal
+          ? "Se cerrará tu sesión aquí y en todos los demás navegadores y celulares donde esté abierta tu cuenta."
+          : "Esta acción cerrará tu sesión actual de forma segura."}
         confirmText="Confirmar Cierre"
         variant="danger"
         extraContent={

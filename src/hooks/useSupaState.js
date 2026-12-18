@@ -130,6 +130,76 @@ const unpackLandingRow = (row) => {
 // Todas las tablas de negocio están estrictamente aisladas por organización (excepto 'organizacion' que usa `id`)
 const TABLAS_CON_ORG = new Set(TABLAS_SUPA.filter(t => t !== "organizacion"));
 
+// Helper para limpiar completamente todas las credenciales locales al cerrar sesión
+export function clearLocalAuthStorage() {
+  try {
+    localStorage.removeItem("crm_usuario_activo");
+    localStorage.removeItem("crm_owner_id");
+    localStorage.removeItem("crm_theme");
+    localStorage.removeItem("keep_logged_in");
+    Object.keys(localStorage).forEach(key => {
+      if (key.startsWith("sb-") && key.endsWith("-auth-token")) {
+        localStorage.removeItem(key);
+      }
+    });
+    sessionStorage.clear();
+  } catch (_) {}
+}
+
+// Verifica contra Supabase Auth (/auth/v1/user) si la sesión sigue activa (detecta cierre global remoto)
+async function verifySessionWithServer(accessToken) {
+  if (!accessToken) return "unknown";
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const resp = await fetch(`${SUPA_URL}/auth/v1/user`, {
+      headers: {
+        "apikey": SUPA_KEY,
+        "Authorization": `Bearer ${accessToken}`
+      },
+      signal: ctrl.signal
+    });
+    if (resp.status === 401 || resp.status === 403) return "revoked";
+    if (resp.ok) return "valid";
+    return "unknown";
+  } catch (_) {
+    return "unknown"; // Error de red/timeout: no cerrar sesión por desconexión temporal
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Revoca la sesión directamente en Supabase Auth REST (scope: 'global' | 'local')
+export async function revokeSupabaseSession(scope = "local") {
+  const storageKey = "sb-wzjotqragegymyejudnm-auth-token";
+  let token = null;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const parsed = raw ? JSON.parse(raw) : null;
+    token = parsed?.access_token || null;
+  } catch (_) {}
+
+  const tasks = [];
+  if (token) {
+    tasks.push(
+      fetch(`${SUPA_URL}/auth/v1/logout?scope=${encodeURIComponent(scope)}`, {
+        method: "POST",
+        headers: {
+          "apikey": SUPA_KEY,
+          "Authorization": `Bearer ${token}`,
+          "Content-Type": "application/json"
+        }
+      }).catch(() => {})
+    );
+  }
+  tasks.push(sb.auth.signOut({ scope }).catch(() => {}));
+
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise(r => setTimeout(r, 3500))
+  ]);
+}
+
 // Helper a nivel de módulo (inmune al Web Lock de Supabase JS v2 y sin alterar el orden de hooks en HMR)
 async function getValidToken(forceRefresh = false) {
   const storageKey = "sb-wzjotqragegymyejudnm-auth-token";
@@ -161,6 +231,9 @@ async function getValidToken(forceRefresh = false) {
           sb.auth.setSession({ access_token: fresh.access_token, refresh_token: fresh.refresh_token }).catch(() => { });
           return fresh.access_token;
         }
+      } else if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+        // Refresh token revocado (ej. "Cerrar sesión en todos los dispositivos")
+        return "__REVOKED__";
       }
     }
     return sbStorage?.access_token || undefined;
@@ -660,7 +733,7 @@ export function useSupaState() {
           if (raw) uLocal = JSON.parse(raw);
         } catch (e) { console.warn("Error leyendo user local", e); }
 
-        // 1. Obtener sesión actual de forma instantánea (sin depender de Navigator Lock)
+        // 1. Obtener sesión actual y verificar que NO haya sido revocada globalmente
         let session = null;
         let sessionError = null;
         try {
@@ -668,7 +741,17 @@ export function useSupaState() {
           const parsedTok = rawTok ? JSON.parse(rawTok) : null;
           if (parsedTok?.user) {
             const freshToken = await getValidToken(false);
-            session = { ...parsedTok, access_token: freshToken || parsedTok.access_token };
+            if (freshToken === "__REVOKED__") {
+              sessionError = new Error("Sesión revocada en otro dispositivo");
+            } else {
+              const candidateToken = freshToken || parsedTok.access_token;
+              const status = await verifySessionWithServer(candidateToken);
+              if (status === "revoked") {
+                sessionError = new Error("Sesión cerrada en todos los dispositivos");
+              } else {
+                session = { ...parsedTok, access_token: candidateToken };
+              }
+            }
           } else {
             const resSess = await Promise.race([
               sb.auth.getSession(),
@@ -681,16 +764,13 @@ export function useSupaState() {
           console.warn("⚠️ getSession fallback:", lockErr.message);
         }
 
-        // ── CRITICAL: If the refresh token is invalid, sign out immediately ──
+        // ── CRITICAL: If the session was revoked globally or refresh token is invalid, sign out immediately ──
         if (sessionError) {
           console.warn("Supabase auth error:", sessionError.message);
-          // Any auth error: clear stale state and show login
-          console.warn("🔑 Error de sesión. Limpiando datos para ir al login...");
-          await sb.auth.signOut();
-          localStorage.removeItem("crm_usuario_activo");
-          localStorage.removeItem("crm_theme");
+          console.warn("🔑 Sesión inválida o cerrada en otro dispositivo. Limpiando datos para ir al login...");
+          clearLocalAuthStorage();
+          sb.auth.signOut({ scope: "local" }).catch(() => {});
           if (montado) {
-            // Clear db.usuario so App.jsx shows Login instead of hanging
             setDb((d) => ({ ...d, usuario: null }));
             setSession(null);
             setCargando(false);
@@ -1014,23 +1094,18 @@ export function useSupaState() {
         }
       })
       .on('broadcast', { event: 'force_logout' }, (data) => {
-        // La estructura de Supabase Broadcast suele poner el objeto enviado dentro de .payload o directamente en data
-        const payload = data.payload || data;
-        console.log("🚨 Recibida señal de FORCE_LOGOUT:", payload);
-
-        // EXTRA CRÍTICO: Verificar que el comando sea para ESTE usuario
-        // de lo contrario, ¡cerraríamos la sesión de todo el mundo en el CRM!
-        const miEmail = localStorage.getItem("crm_usuario_activo") ? JSON.parse(localStorage.getItem("crm_usuario_activo")).email : null;
-
-        if (payload.email && miEmail && payload.email.toLowerCase() === miEmail.toLowerCase()) {
-          console.warn("🔒 Cerrando sesión por comando global remoto...");
-          localStorage.removeItem("crm_usuario_activo");
-          localStorage.removeItem("crm_theme");
-          sessionStorage.clear();
-          // Desconectar explícitamente de Supabase Auth
-          sb.auth.signOut().then(() => {
-            window.location.reload();
-          });
+        const payload = data?.payload || data;
+        if (!payload) return;
+        if (payload._senderId && payload._senderId === clientSessionIdRef.current) return;
+        let me = null;
+        try { me = JSON.parse(localStorage.getItem("crm_usuario_activo") || "null"); } catch (_) {}
+        const sameEmail = payload.email && me?.email && String(payload.email).toLowerCase() === String(me.email).toLowerCase();
+        const sameId = payload.user_id && me?.id && String(payload.user_id) === String(me.id);
+        if (sameEmail || sameId) {
+          console.warn("🔒 Cerrando sesión por comando global remoto (broadcast)...");
+          clearLocalAuthStorage();
+          sb.auth.signOut({ scope: "local" }).catch(() => {});
+          window.location.href = window.location.origin + window.location.pathname;
         }
       })
       .subscribe();
@@ -1055,6 +1130,21 @@ export function useSupaState() {
         const p = msg?.payload || msg;
         if (p) applyRemoteDbChange(p);
       })
+      .on("broadcast", { event: "force_logout" }, (msg) => {
+        const payload = msg?.payload || msg;
+        if (!payload) return;
+        if (payload._senderId && payload._senderId === clientSessionIdRef.current) return;
+        let me = null;
+        try { me = JSON.parse(localStorage.getItem("crm_usuario_activo") || "null"); } catch (_) {}
+        const sameEmail = payload.email && me?.email && String(payload.email).toLowerCase() === String(me.email).toLowerCase();
+        const sameId = payload.user_id && me?.id && String(payload.user_id) === String(me.id);
+        if (sameEmail || sameId) {
+          console.warn("🔒 Cerrando sesión por comando global remoto (org broadcast)...");
+          clearLocalAuthStorage();
+          sb.auth.signOut({ scope: "local" }).catch(() => {});
+          window.location.href = window.location.origin + window.location.pathname;
+        }
+      })
       .subscribe();
     orgChannelRef.current = ch;
 
@@ -1065,11 +1155,28 @@ export function useSupaState() {
     window.addEventListener("crm-remote-sync", onRemoteSync);
 
     // 3. Respaldo silencioso sin parpadeo al volver a la pestaña/app, al reconectar socket o cada 25s
-    const triggerSilentSync = (force = false) => {
+    //    + verificación rápida de revocación de sesión global
+    const triggerSilentSync = async (force = false) => {
       if (typeof document !== "undefined" && document.hidden) return;
       const now = Date.now();
       if (!force && now - lastSilentSyncRef.current < 12000) return;
       lastSilentSyncRef.current = now;
+      const tk = await getValidToken(false);
+      if (tk === "__REVOKED__") {
+        clearLocalAuthStorage();
+        sb.auth.signOut({ scope: "local" }).catch(() => {});
+        window.location.href = window.location.origin + window.location.pathname;
+        return;
+      }
+      if (tk) {
+        const st = await verifySessionWithServer(tk);
+        if (st === "revoked") {
+          clearLocalAuthStorage();
+          sb.auth.signOut({ scope: "local" }).catch(() => {});
+          window.location.href = window.location.origin + window.location.pathname;
+          return;
+        }
+      }
       cargarDeSupa(activeOrg, activeUserId, { silent: true });
     };
 
@@ -1415,12 +1522,19 @@ export function useSupaState() {
   };
 
   const sendBroadcast = async (event, payload) => {
+    const stamped = { ...(payload || {}), _senderId: clientSessionIdRef.current };
+    const tasks = [];
     if (channelRef.current) {
-      return await channelRef.current.send({
-        type: 'broadcast',
-        event,
-        payload
-      });
+      tasks.push(channelRef.current.send({ type: 'broadcast', event, payload: stamped }).catch(() => {}));
+    }
+    if (orgChannelRef.current) {
+      tasks.push(orgChannelRef.current.send({ type: 'broadcast', event, payload: stamped }).catch(() => {}));
+    }
+    if (tasks.length > 0) {
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise(r => setTimeout(r, 1200))
+      ]);
     }
   };
 
