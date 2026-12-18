@@ -305,12 +305,23 @@ export default function App() {
   useEffect(() => {
     const socket = io(getApiUrl(db), { transports: ["websocket", "polling"] });
 
+    let hasConnectedOnce = false;
     const joinRoom = () => {
       const orgId = waAccessCtxRef.current?.usuario?.org_id;
       if (orgId) socket.emit("join_org", orgId);
+      if (hasConnectedOnce) {
+        window.dispatchEvent(new CustomEvent("crm-socket-reconnected"));
+      }
+      hasConnectedOnce = true;
     };
     socket.on("connect", joinRoom);
     if (socket.connected) joinRoom();
+
+    // Sincronización instantánea multiusuario de tablas del CRM dentro de la misma organización
+    socket.on("crm_db_change", (payload) => {
+      if (!payload || !payload.table) return;
+      window.dispatchEvent(new CustomEvent("crm-remote-sync", { detail: payload }));
+    });
 
     socket.on("whatsapp_message", (msg) => {
       if (!msg.fromMe) {

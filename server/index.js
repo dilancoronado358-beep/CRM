@@ -1541,9 +1541,27 @@ io.on('connection', (socket) => {
   // Unirse a la sala de la organización para recibir eventos segmentados
   socket.on('join_org', (orgId) => {
     if (orgId && orgId !== 'undefined' && orgId !== 'null') {
-      socket.join(`org_${orgId}`);
-      logFile(`👤 [Socket] Cliente unido a sala org_${orgId}`);
+      const cleanOrg = String(orgId).trim();
+      if (socket.data?.orgId && socket.data.orgId !== cleanOrg) {
+        socket.leave(`org_${socket.data.orgId}`);
+      }
+      socket.data = { ...(socket.data || {}), orgId: cleanOrg };
+      socket.join(`org_${cleanOrg}`);
+      logFile(`👤 [Socket] Cliente unido a sala org_${cleanOrg}`);
     }
+  });
+
+  // Sincronización instantánea multiusuario de cualquier tabla del CRM (estrictamente aislada a la misma organización)
+  socket.on('crm_db_change', (payload) => {
+    if (!payload || !payload.table || !payload.action) return;
+    const targetOrg = String(payload.org_id || payload.orgId || socket.data?.orgId || '').trim();
+    if (!targetOrg || targetOrg === 'undefined' || targetOrg === 'null') return;
+    // Enviar al resto de usuarios/dispositivos conectados de la MISMA organización
+    socket.to(`org_${targetOrg}`).emit('crm_db_change', {
+      ...payload,
+      org_id: targetOrg,
+      _ts: Date.now()
+    });
   });
 
   // Sincronización instantánea de roles, canales WhatsApp y estado de organizaciones en vivo (estrictamente por sala de org)

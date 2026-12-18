@@ -62,6 +62,70 @@ const TABLAS_FONDO = [
 
 
 const TABLAS_SUPA = [...TABLAS_CRITICAS, ...TABLAS_FONDO];
+const ALL_SYNC_TABLES = new Set([...TABLAS_SUPA, "whatsapp_plantillas"]);
+
+// Desempaquetar filas polimórficas almacenadas en landing_pages hacia su tabla lógica del CRM
+const unpackLandingRow = (row) => {
+  if (!row || typeof row !== "object") return { table: "landing_pages", record: row };
+  const cfg = (row.config && typeof row.config === "object") ? row.config : {};
+  const cnt = (row.contenido && typeof row.contenido === "object") ? row.contenido : {};
+  if (cfg.__type === "form") {
+    return {
+      table: "formularios_publicos",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        nombre: row.nombre || cfg.nombre || "Formulario",
+        campos: Array.isArray(cfg.campos) ? cfg.campos : (Array.isArray(cnt.campos) ? cnt.campos : []),
+        apariencia: cfg.apariencia || {}
+      }
+    };
+  }
+  if (cfg.__type === "automation") {
+    return {
+      table: "automatizaciones",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        nombre: row.nombre || cfg.nombre || "Regla",
+        activo: row.activa ?? cfg.activo ?? true
+      }
+    };
+  }
+  if (cfg.__type === "gasto") {
+    return {
+      table: "finanzas_gastos",
+      record: { ...cfg, id: row.id, org_id: row.org_id || cfg.org_id || cfg.__org_id }
+    };
+  }
+  if (cfg.__type === "wa_template") {
+    return {
+      table: "whatsapp_plantillas",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        titulo: row.nombre || cfg.titulo || "Plantilla",
+        mensaje: cfg.mensaje ?? cnt.mensaje ?? "",
+        activo: row.activa ?? cfg.activo ?? true
+      }
+    };
+  }
+  return {
+    table: "landing_pages",
+    record: {
+      ...cnt,
+      ...cfg,
+      id: row.id,
+      org_id: row.org_id || cfg.org_id || cfg.__org_id,
+      slug: row.slug || cfg.slug || row.id,
+      titulo: row.nombre || cfg.titulo || "Landing Page",
+      activo: row.activa ?? cfg.activo ?? true
+    }
+  };
+};
 
 // Todas las tablas de negocio están estrictamente aisladas por organización (excepto 'organizacion' que usa `id`)
 const TABLAS_CON_ORG = new Set(TABLAS_SUPA.filter(t => t !== "organizacion"));
@@ -157,8 +221,130 @@ export function useSupaState() {
   const [session, setSession] = useState(null);
   const [isRecoveryMode, setIsRecoveryMode] = useState(false);
   const channelRef = useRef(null);
+  const orgChannelRef = useRef(null);
+  const clientSessionIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`);
+  const silentSyncInFlightRef = useRef(false);
+  const lastSilentSyncRef = useRef(0);
   const userLoadedRef = useRef(null); // tracks which userId has been fully loaded
   const [intentoCarga, setIntentoCarga] = useState(0);
+
+  // Aplicar cambios en tiempo real recibidos desde otros usuarios/dispositivos de la misma organización
+  const applyRemoteDbChange = useCallback((payload) => {
+    if (!payload || !payload.table || !payload.action) return;
+    if (payload._senderId && payload._senderId === clientSessionIdRef.current) return;
+    const normTable = payload.table === "plantillasemail" ? "plantillasEmail" : payload.table;
+    if (!ALL_SYNC_TABLES.has(normTable)) return;
+
+    setDbRaw(prev => {
+      const activeOrg = prev.usuario?.org_id;
+      if (!activeOrg) return prev;
+      const isOwnerRt = String(activeOrg).toLowerCase() === OWNER_ORG_ID || Boolean(prev.usuario?.id && localStorage.getItem("crm_owner_id") === prev.usuario.id);
+
+      // Guard 1 (FAIL-CLOSED): Aislamiento estricto por organización
+      if (normTable !== "organizacion") {
+        if (payload.org_id && String(payload.org_id).toLowerCase() !== String(activeOrg).toLowerCase()) {
+          return prev;
+        }
+      }
+
+      // Guard 2: Correos y cuentas de correo son privados por usuario
+      if (["emails", "email_accounts"].includes(normTable)) {
+        if (payload.user_id && prev.usuario?.id && String(payload.user_id) !== String(prev.usuario.id)) {
+          return prev;
+        }
+      }
+
+      const lista = Array.isArray(prev[normTable]) ? prev[normTable] : [];
+
+      if (payload.action === "upsert") {
+        const rawRecs = Array.isArray(payload.records)
+          ? payload.records
+          : (payload.record ? [payload.record] : []);
+        if (rawRecs.length === 0) return prev;
+
+        const validRecs = rawRecs.filter(rec => {
+          if (!rec || !rec.id) return false;
+          if (normTable === "organizacion") {
+            return isOwnerRt || String(rec.id).toLowerCase() === String(activeOrg).toLowerCase();
+          }
+          if (["emails", "email_accounts"].includes(normTable)) {
+            if (rec.user_id && prev.usuario?.id && String(rec.user_id) !== String(prev.usuario.id)) return false;
+          }
+          return belongsToOrg(rec, activeOrg, normTable);
+        });
+        if (validRecs.length === 0) return prev;
+
+        let changed = false;
+        let nextLista = [...lista];
+        let userUpdate = {};
+
+        for (const rec of validRecs) {
+          const finalRec = normTable === "organizacion" ? hydrateOrg(rec) : rec;
+          const idx = nextLista.findIndex(r => r.id === finalRec.id);
+          if (idx >= 0) {
+            const merged = { ...nextLista[idx], ...finalRec };
+            if (JSON.stringify(nextLista[idx]) !== JSON.stringify(merged)) {
+              nextLista[idx] = merged;
+              changed = true;
+            }
+          } else {
+            nextLista = [finalRec, ...nextLista];
+            changed = true;
+          }
+
+          if (normTable === "usuariosApp" && prev.usuario && (
+            finalRec.id === prev.usuario.id ||
+            (finalRec.email && prev.usuario.email && finalRec.email.toLowerCase() === prev.usuario.email.toLowerCase())
+          )) {
+            const nextUser = { ...prev.usuario, ...finalRec };
+            if (JSON.stringify(prev.usuario) !== JSON.stringify(nextUser)) {
+              userUpdate = { usuario: nextUser };
+              changed = true;
+              try { localStorage.setItem("crm_usuario_activo", JSON.stringify(nextUser)); } catch (_) {}
+            }
+          }
+        }
+
+        if (!changed) return prev;
+        try {
+          const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+          if (!cache._org_id || String(cache._org_id).toLowerCase() === String(activeOrg).toLowerCase()) {
+            cache[normTable] = nextLista;
+            sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
+          }
+        } catch (_) {}
+        return { ...prev, [normTable]: nextLista, ...userUpdate };
+      }
+
+      if (payload.action === "delete" && payload.id !== undefined && payload.id !== null) {
+        if (!lista.some(r => r.id === payload.id)) return prev;
+        const filtrada = lista.filter(r => r.id !== payload.id);
+        try {
+          const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+          if (!cache._org_id || String(cache._org_id).toLowerCase() === String(activeOrg).toLowerCase()) {
+            cache[normTable] = filtrada;
+            sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
+          }
+        } catch (_) {}
+        return { ...prev, [normTable]: filtrada };
+      }
+
+      return prev;
+    });
+  }, []);
+
+  const broadcastDbChange = useCallback((payload) => {
+    if (!payload || !payload.table || !payload.action) return;
+    const stamped = { ...payload, _senderId: clientSessionIdRef.current };
+    try { window.emitCrmSync?.("crm_db_change", stamped); } catch (_) {}
+    try {
+      orgChannelRef.current?.send({
+        type: "broadcast",
+        event: "crm_db_change",
+        payload: stamped
+      });
+    } catch (_) {}
+  }, []);
 
   const setDb = useCallback((next) => {
     setDbRaw((prev) => {
@@ -182,9 +368,12 @@ export function useSupaState() {
 
 
   // ── Cargar datos desde Supabase con prioridad ─────────────────────────────
-  const cargarDeSupa = useCallback(async (orgIdForzado, userIdForzado) => {
+  const cargarDeSupa = useCallback(async (orgIdForzado, userIdForzado, opts = {}) => {
+    const silent = Boolean(opts && opts.silent);
+    if (silent && silentSyncInFlightRef.current) return;
+    if (silent) silentSyncInFlightRef.current = true;
     try {
-      setCargando(true);
+      if (!silent) setCargando(true);
       const orgIdDefecto = "00000000-0000-0000-0000-000000000001";
       const esUUID = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
@@ -211,8 +400,11 @@ export function useSupaState() {
       } catch (_) {}
 
       let token = await getValidToken(false);
+      if (token) {
+        try { sb.realtime.setAuth(token); } catch (_) {}
+      }
 
-      console.log(`[SUPA] Cargando datos aislados para Org: ${oi}`);
+      if (!silent) console.log(`[SUPA] Cargando datos aislados para Org: ${oi}`);
 
       const fetchTableRest = async (tabla, authToken) => {
         const realTable = tabla === "plantillasEmail" ? "plantillasemail" : tabla;
@@ -315,7 +507,20 @@ export function useSupaState() {
             usuarioActualizado = { ...d.usuario, ...fresh };
           }
         }
-        const nuevoEstado = { ...d, ...estadoInicial, ...(usuarioActualizado ? { usuario: usuarioActualizado } : {}) };
+        let changed = false;
+        const nextSlice = {};
+        for (const [k, v] of Object.entries(estadoInicial)) {
+          if (!silent || JSON.stringify(d[k]) !== JSON.stringify(v)) {
+            nextSlice[k] = v;
+            changed = true;
+          }
+        }
+        if (usuarioActualizado && JSON.stringify(d.usuario) !== JSON.stringify(usuarioActualizado)) {
+          nextSlice.usuario = usuarioActualizado;
+          changed = true;
+        }
+        if (silent && !changed) return d;
+        const nuevoEstado = { ...d, ...nextSlice };
         try {
           const prevCache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
           const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
@@ -326,11 +531,14 @@ export function useSupaState() {
         } catch (e) { }
         return nuevoEstado;
       });
-      setEstadoSupa("conectado");
-      setIsAppReady(true);
+      if (!silent) {
+        setEstadoSupa("conectado");
+        setIsAppReady(true);
+      }
 
       // 2. Cargar FONDO después (sin bloquear la UI)
       setTimeout(async () => {
+        try {
         const resFondo = await fetchData(TABLAS_FONDO);
         const estadoFondo = {};
         TABLAS_FONDO.forEach((tabla, i) => {
@@ -346,50 +554,17 @@ export function useSupaState() {
           const gsts = Array.isArray(estadoFondo.finanzas_gastos) ? [...estadoFondo.finanzas_gastos] : [];
           const watpls = [];
           estadoFondo.landing_pages.forEach(row => {
-            const cfg = (row.config && typeof row.config === "object") ? row.config : {};
-            const cnt = (row.contenido && typeof row.contenido === "object") ? row.contenido : {};
-            if (cfg.__type === "form") {
-              if (!fms.find(f => f.id === row.id)) {
-                fms.push({
-                  ...cfg,
-                  id: row.id,
-                  nombre: row.nombre || cfg.nombre || "Formulario",
-                  campos: Array.isArray(cfg.campos) ? cfg.campos : (Array.isArray(cnt.campos) ? cnt.campos : []),
-                  apariencia: cfg.apariencia || {}
-                });
-              }
-            } else if (cfg.__type === "automation") {
-              if (!auts.find(a => a.id === row.id)) {
-                auts.push({
-                  ...cfg,
-                  id: row.id,
-                  nombre: row.nombre || cfg.nombre || "Regla",
-                  activo: row.activa ?? cfg.activo ?? true
-                });
-              }
-            } else if (cfg.__type === "gasto") {
-              if (!gsts.find(g => g.id === row.id)) {
-                gsts.push({ ...cfg, id: row.id });
-              }
-            } else if (cfg.__type === "wa_template") {
-              if (!watpls.find(w => w.id === row.id)) {
-                watpls.push({
-                  ...cfg,
-                  id: row.id,
-                  titulo: row.nombre || cfg.titulo || "Plantilla",
-                  mensaje: cfg.mensaje ?? cnt.mensaje ?? "",
-                  activo: row.activa ?? cfg.activo ?? true
-                });
-              }
+            const { table: targetT, record: unpacked } = unpackLandingRow(row);
+            if (targetT === "formularios_publicos") {
+              if (!fms.find(f => f.id === unpacked.id)) fms.push(unpacked);
+            } else if (targetT === "automatizaciones") {
+              if (!auts.find(a => a.id === unpacked.id)) auts.push(unpacked);
+            } else if (targetT === "finanzas_gastos") {
+              if (!gsts.find(g => g.id === unpacked.id)) gsts.push(unpacked);
+            } else if (targetT === "whatsapp_plantillas") {
+              if (!watpls.find(w => w.id === unpacked.id)) watpls.push(unpacked);
             } else {
-              lps.push({
-                ...cnt,
-                ...cfg,
-                id: row.id,
-                slug: row.slug || cfg.slug || row.id,
-                titulo: row.nombre || cfg.titulo || "Landing Page",
-                activo: row.activa ?? cfg.activo ?? true
-              });
+              lps.push(unpacked);
             }
           });
           estadoFondo.landing_pages = lps;
@@ -399,7 +574,16 @@ export function useSupaState() {
           estadoFondo.whatsapp_plantillas = watpls;
         }
         setDb(d => {
-          const nuevoEstado = { ...d, ...estadoFondo };
+          let changed = false;
+          const nextSlice = {};
+          for (const [k, v] of Object.entries(estadoFondo)) {
+            if (!silent || JSON.stringify(d[k]) !== JSON.stringify(v)) {
+              nextSlice[k] = v;
+              changed = true;
+            }
+          }
+          if (silent && !changed) return d;
+          const nuevoEstado = { ...d, ...nextSlice };
           try {
             const prevCache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
             const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
@@ -410,15 +594,26 @@ export function useSupaState() {
           } catch (e) { }
           return nuevoEstado;
         });
-        setCargandoFondo(false);
-        console.log("✅ Carga de fondo completada.");
-      }, 300);
+        if (!silent) {
+          setCargandoFondo(false);
+          console.log("✅ Carga de fondo completada.");
+        }
+        } finally {
+          if (silent) {
+            silentSyncInFlightRef.current = false;
+            lastSilentSyncRef.current = Date.now();
+          }
+        }
+      }, silent ? 80 : 300);
 
     } catch (e) {
-      console.error("Error en cargarDeSupa:", e.message);
-      setEstadoSupa("error");
+      if (!silent) {
+        console.error("Error en cargarDeSupa:", e.message);
+        setEstadoSupa("error");
+      }
+      if (silent) silentSyncInFlightRef.current = false;
     } finally {
-      setCargando(false);
+      if (!silent) setCargando(false);
     }
   }, [setDb]);
 
@@ -779,73 +974,44 @@ export function useSupaState() {
       }
     });
 
-    // ── SUPABASE REALTIME SINC (Escuchar cambios en vivo) ──────────────────
+    // ── SUPABASE REALTIME SINC (Escuchar cambios en vivo desde Postgres) ────
     channelRef.current = sb
       .channel('schema-db-changes')
       .on('postgres_changes', { event: '*', schema: 'public' }, (payload) => {
-        const { eventType, table, new: record, old } = payload;
+        const { eventType, table: rawTable, new: record, old } = payload;
+        const table = rawTable === "plantillasemail" ? "plantillasEmail" : rawTable;
         if (!TABLAS_SUPA.includes(table)) return;
-        setDbRaw(prev => {
-          const lista = Array.isArray(prev[table]) ? prev[table] : [];
-          if (eventType === 'INSERT' || eventType === 'UPDATE') {
-            // Guard 1 (FAIL-CLOSED): Nunca aceptar registros de otra organización
-            const activeOrg = prev.usuario?.org_id;
-            if (!activeOrg) return prev;
-            if (table === "organizacion") {
-              const isOwnerRt = String(activeOrg).toLowerCase() === OWNER_ORG_ID || Boolean(prev.usuario?.id && localStorage.getItem("crm_owner_id") === prev.usuario.id);
-              if (!isOwnerRt && String(record.id || "").toLowerCase() !== String(activeOrg).toLowerCase()) {
-                return prev;
-              }
-            } else if (!belongsToOrg(record, activeOrg, table)) {
-              return prev;
-            }
-            // Guard 2: Correos y cuentas de correo son privados por usuario — ignorar si son de otro usuario
-            if (["email_accounts", "emails"].includes(table)) {
-              if (record.user_id && prev.usuario?.id && record.user_id !== prev.usuario.id) {
-                return prev;
-              }
-            }
-            const finalRecord = table === "organizacion" ? hydrateOrg(record) : record;
-            const idx = lista.findIndex(r => r.id === finalRecord.id);
-            if (idx >= 0 && JSON.stringify(lista[idx]) === JSON.stringify(finalRecord)) return prev;
-            const nuevaLista = idx >= 0
-              ? lista.map(r => r.id === finalRecord.id ? finalRecord : r)
-              : [finalRecord, ...lista];
 
-            // ACTUALIZACIÓN CRÍTICA: Si el registro que cambió es el del usuario actual, 
-            // actualizamos también el objeto db.usuario para que los permisos se reflejen en vivo.
-            let userUpdate = {};
-            if (table === "usuariosApp" && prev.usuario && (
-              record.id === prev.usuario.id ||
-              (record.email && prev.usuario.email && record.email.toLowerCase() === prev.usuario.email.toLowerCase())
-            )) {
-              userUpdate = { usuario: { ...prev.usuario, ...record } };
-              localStorage.setItem("crm_usuario_activo", JSON.stringify(userUpdate.usuario));
-            }
-
-            // Actualizar cache en sessionStorage para que F5 no borre estos datos
-            try {
-              const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
-              cache[table] = nuevaLista;
-              sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-            } catch (e) { }
-
-            return { ...prev, [table]: nuevaLista, ...userUpdate };
-
+        if ((eventType === 'INSERT' || eventType === 'UPDATE') && record) {
+          if (table === "landing_pages") {
+            const unpacked = unpackLandingRow(record);
+            applyRemoteDbChange({
+              action: "upsert",
+              table: unpacked.table,
+              org_id: unpacked.record?.org_id || record.org_id,
+              record: unpacked.record
+            });
+            return;
           }
-          if (eventType === 'DELETE') {
-            if (!lista.find(r => r.id === old.id)) return prev;
-            const filtrada = lista.filter(r => r.id !== old.id);
-            // Actualizar cache en sessionStorage para que F5 no muestre el elemento borrado
-            try {
-              const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
-              cache[table] = filtrada;
-              sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-            } catch (e) { }
-            return { ...prev, [table]: filtrada };
+          applyRemoteDbChange({
+            action: "upsert",
+            table,
+            org_id: record.org_id,
+            user_id: record.user_id,
+            record
+          });
+          return;
+        }
+
+        if (eventType === 'DELETE' && old?.id) {
+          if (table === "landing_pages") {
+            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas"].forEach(vt => {
+              applyRemoteDbChange({ action: "delete", table: vt, id: old.id });
+            });
+            return;
           }
-          return prev;
-        });
+          applyRemoteDbChange({ action: "delete", table, id: old.id });
+        }
       })
       .on('broadcast', { event: 'force_logout' }, (data) => {
         // La estructura de Supabase Broadcast suele poner el objeto enviado dentro de .payload o directamente en data
@@ -874,7 +1040,60 @@ export function useSupaState() {
       subscription.unsubscribe();
       if (channelRef.current) sb.removeChannel(channelRef.current);
     };
-  }, [cargarDeSupa, setDb]);
+  }, [cargarDeSupa, setDb, applyRemoteDbChange]);
+
+  // ── SINCRONIZACIÓN INSTANTÁNEA MULTIUSUARIO POR ORGANIZACIÓN (Socket.IO + Supabase Broadcast + Respaldo silencioso) ──
+  useEffect(() => {
+    const activeOrg = db.usuario?.org_id;
+    const activeUserId = db.usuario?.id;
+    if (!activeOrg) return;
+
+    // 1. Canal Supabase Broadcast dedicado exclusivamente a esta organización
+    const ch = sb
+      .channel(`crm-org-sync-${activeOrg}`, { config: { broadcast: { self: false } } })
+      .on("broadcast", { event: "crm_db_change" }, (msg) => {
+        const p = msg?.payload || msg;
+        if (p) applyRemoteDbChange(p);
+      })
+      .subscribe();
+    orgChannelRef.current = ch;
+
+    // 2. Listener de eventos instantáneos recibidos por Socket.IO desde App.jsx
+    const onRemoteSync = (e) => {
+      if (e?.detail) applyRemoteDbChange(e.detail);
+    };
+    window.addEventListener("crm-remote-sync", onRemoteSync);
+
+    // 3. Respaldo silencioso sin parpadeo al volver a la pestaña/app, al reconectar socket o cada 25s
+    const triggerSilentSync = (force = false) => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const now = Date.now();
+      if (!force && now - lastSilentSyncRef.current < 12000) return;
+      lastSilentSyncRef.current = now;
+      cargarDeSupa(activeOrg, activeUserId, { silent: true });
+    };
+
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) triggerSilentSync(false);
+    };
+    const onFocus = () => triggerSilentSync(false);
+    const onReconnect = () => triggerSilentSync(true);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("crm-socket-reconnected", onReconnect);
+    const pollTimer = setInterval(() => triggerSilentSync(false), 25000);
+
+    return () => {
+      window.removeEventListener("crm-remote-sync", onRemoteSync);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("crm-socket-reconnected", onReconnect);
+      clearInterval(pollTimer);
+      if (orgChannelRef.current === ch) orgChannelRef.current = null;
+      sb.removeChannel(ch);
+    };
+  }, [db.usuario?.org_id, db.usuario?.id, applyRemoteDbChange, cargarDeSupa]);
 
   // ── CRUD helper: guardar en Supabase y actualizar estado local ────────────
   const guardarEnSupa = async (tabla, registro) => {
@@ -1092,6 +1311,14 @@ export function useSupaState() {
         } catch (e) { }
         return { ...d, [tabla]: nueva };
       });
+      // Difundir instantáneamente a los demás usuarios conectados de la misma organización
+      broadcastDbChange({
+        action: "upsert",
+        table: tabla,
+        org_id: activeOrgId,
+        user_id: db.usuario?.id || null,
+        records: Array.isArray(registroParaEstado) ? registroParaEstado : [registroParaEstado]
+      });
       return { data: confirmado, error: null };
     } catch (e) {
       console.error(`❌ Fallo crítico guardarEnSupa (${tabla}):`, e);
@@ -1169,6 +1396,15 @@ export function useSupaState() {
           sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
         } catch (e) { }
         return { ...d, [tabla]: nuevaLista };
+      });
+      // Difundir eliminación instantáneamente a los demás usuarios conectados de la misma organización
+      const activeOrgId = isUUID(db.usuario?.org_id) ? db.usuario.org_id : OWNER_ORG_ID;
+      broadcastDbChange({
+        action: "delete",
+        table: tabla,
+        org_id: activeOrgId,
+        user_id: db.usuario?.id || null,
+        id
       });
       return { error: null };
     } catch (e) {
