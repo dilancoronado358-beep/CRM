@@ -541,30 +541,41 @@ export const IndSupa = ({ estado }) => {
 
 export const MenuDatos = ({ onImport, onExport }) => {
   const [open, setOpen] = useState(false);
+  const [alignLeft, setAlignLeft] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
     const clickAfuera = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
     document.addEventListener("click", clickAfuera);
     return () => document.removeEventListener("click", clickAfuera);
   }, []);
+  const toggleMenu = () => {
+    if (!open && ref.current) {
+      const rect = ref.current.getBoundingClientRect();
+      const menuW = 180;
+      const wouldClipLeft = rect.right - menuW < 12;
+      const fitsRight = rect.left + menuW <= window.innerWidth - 12;
+      setAlignLeft(wouldClipLeft || (rect.left < 160 && fitsRight));
+    }
+    setOpen(prev => !prev);
+  };
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <Btn variant="secundario" onClick={() => setOpen(!open)}>
+      <Btn variant="secundario" onClick={toggleMenu}>
         <Ico k="database" size={14} /> Datos <Ico k="chevron-down" size={12} style={{ opacity: 0.5, transform: open ? "rotate(180deg)" : "none", transition: "all 0.3s" }} />
       </Btn>
       {open && (
-        <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, zIndex: 10000, boxShadow: "var(--shadow-lg)", padding: 4, minWidth: 168, animation: "slideIn .15s forwards" }}>
+        <div style={{ position: "absolute", top: "calc(100% + 6px)", ...(alignLeft ? { left: 0 } : { right: 0 }), maxWidth: "calc(100vw - 24px)", background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, zIndex: 10000, boxShadow: "var(--shadow-lg)", padding: 4, minWidth: 176, animation: "slideIn .15s forwards" }}>
           <div onClick={() => { onImport(); setOpen(false); }}
-            style={{ padding: "8px 10px", borderRadius: 6, fontSize: 12.5, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}
+            style={{ padding: "8px 10px", borderRadius: 6, fontSize: 12.5, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap" }}
             onMouseEnter={e => e.currentTarget.style.background = T.bg2}
             onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-            <Ico k="upload" size={14} style={{ color: T.whiteDim }} /> Importar Datos
+            <Ico k="upload" size={14} style={{ color: T.whiteDim, flexShrink: 0 }} /> Importar Datos
           </div>
           <div onClick={() => { onExport(); setOpen(false); }}
-            style={{ padding: "8px 10px", borderRadius: 6, fontSize: 12.5, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}
+            style={{ padding: "8px 10px", borderRadius: 6, fontSize: 12.5, color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 8, whiteSpace: "nowrap" }}
             onMouseEnter={e => e.currentTarget.style.background = T.bg2}
             onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-            <Ico k="download" size={14} style={{ color: T.whiteDim }} /> Exportar a Excel
+            <Ico k="download" size={14} style={{ color: T.whiteDim, flexShrink: 0 }} /> Exportar a Excel
           </div>
         </div>
       )}
@@ -574,6 +585,7 @@ export const MenuDatos = ({ onImport, onExport }) => {
 
 export const MenuVistas = ({ value, onChange, canConfigure = true }) => {
   const [open, setOpen] = useState(false);
+  const [alignLeft, setAlignLeft] = useState(true);
   const ref = useRef(null);
   useEffect(() => {
     const cl = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
@@ -587,11 +599,20 @@ export const MenuVistas = ({ value, onChange, canConfigure = true }) => {
     ...(canConfigure ? [{ value: "configurar", label: "Configurar Pipeline", icon: "cog" }] : [])
   ];
 
-  const current = options.find(o => o.value === value) || options[0];
+  const toggleMenu = () => {
+    if (!open && ref.current) {
+      const rect = ref.current.getBoundingClientRect();
+      const menuW = 204;
+      const wouldClipLeft = rect.right - menuW < 12;
+      const fitsRight = rect.left + menuW <= window.innerWidth - 12;
+      setAlignLeft(wouldClipLeft || (rect.left < 180 && fitsRight));
+    }
+    setOpen(prev => !prev);
+  };
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <Btn variant="secundario" onClick={() => setOpen(!open)} style={{ minWidth: 124, justifyContent: "space-between", borderRadius: 6 }}>
+      <Btn variant="secundario" onClick={toggleMenu} style={{ minWidth: 116, justifyContent: "space-between", borderRadius: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
           <Ico k="board" size={13} style={{ color: T.whiteDim }} />
           <span>Vistas</span>
@@ -599,22 +620,23 @@ export const MenuVistas = ({ value, onChange, canConfigure = true }) => {
         <Ico k="chevron-down" size={11} style={{ opacity: 0.6, transform: open ? "rotate(180deg)" : "none", transition: "transform 0.2s" }} />
       </Btn>
       {open && (
-        <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, zIndex: 10000, boxShadow: "var(--shadow-lg)", padding: 4, minWidth: 184, animation: "slideIn .15s forwards" }}>
+        <div style={{ position: "absolute", top: "calc(100% + 6px)", ...(alignLeft ? { left: 0 } : { right: 0 }), maxWidth: "calc(100vw - 24px)", background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, zIndex: 10000, boxShadow: "var(--shadow-lg)", padding: 4, minWidth: 200, animation: "slideIn .15s forwards" }}>
           {options.map(o => (
             <div key={o.value} onClick={() => { onChange(o.value); setOpen(false); }}
               style={{ 
-                padding: "8px 10px", borderRadius: 6, fontSize: 12.5, 
+                padding: "9px 11px", borderRadius: 6, fontSize: 12.5, 
                 color: value === o.value ? T.white : T.whiteOff, 
                 background: value === o.value ? T.bg2 : "transparent",
                 cursor: "pointer", display: "flex", alignItems: "center", gap: 8,
                 fontWeight: value === o.value ? 600 : 500,
-                transition: "background 0.15s"
+                transition: "background 0.15s",
+                whiteSpace: "nowrap"
               }}
               onMouseEnter={e => e.currentTarget.style.background = T.bg2}
               onMouseLeave={e => e.currentTarget.style.background = value === o.value ? T.bg2 : "transparent"}>
-              <Ico k={o.icon} size={13} style={{ color: value === o.value ? T.white : T.whiteDim }} /> 
+              <Ico k={o.icon} size={13} style={{ color: value === o.value ? T.white : T.whiteDim, flexShrink: 0 }} /> 
               <span>{o.label}</span>
-              {value === o.value && <Ico k="check_plain" size={12} style={{ marginLeft: "auto", color: T.white }} />}
+              {value === o.value && <Ico k="check_plain" size={12} style={{ marginLeft: "auto", color: T.white, flexShrink: 0 }} />}
             </div>
           ))}
         </div>

@@ -32,7 +32,11 @@ const pushLog = (entry) => {
  * EVALUADOR DE CONDICIONES
  */
 export const matchCondition = (fieldValue, operator, targetValue) => {
-  const fv = String(fieldValue ?? "").trim().toLowerCase();
+  const isArr = Array.isArray(fieldValue);
+  const normalizedVal = isArr
+    ? fieldValue.map(item => (item && typeof item === "object" ? (item.nombre || item.name || JSON.stringify(item)) : String(item))).join(", ")
+    : String(fieldValue ?? "");
+  const fv = normalizedVal.trim().toLowerCase();
   const tv = String(targetValue ?? "").trim().toLowerCase();
 
   switch (operator) {
@@ -40,10 +44,10 @@ export const matchCondition = (fieldValue, operator, targetValue) => {
     case "!=": return fv !== tv;
     case "contiene": return fv.includes(tv);
     case "no_contiene": return !fv.includes(tv);
-    case ">": return Number(fieldValue) > Number(targetValue);
-    case "<": return Number(fieldValue) < Number(targetValue);
-    case "set": return fieldValue !== undefined && fieldValue !== null && String(fieldValue).trim() !== "";
-    case "not_set": return fieldValue === undefined || fieldValue === null || String(fieldValue).trim() === "";
+    case ">": return Number(isArr ? fieldValue.length : fieldValue) > Number(targetValue);
+    case "<": return Number(isArr ? fieldValue.length : fieldValue) < Number(targetValue);
+    case "set": return isArr ? fieldValue.length > 0 : (fieldValue !== undefined && fieldValue !== null && String(fieldValue).trim() !== "");
+    case "not_set": return isArr ? fieldValue.length === 0 : (fieldValue === undefined || fieldValue === null || String(fieldValue).trim() === "");
     default: return true;
   }
 };
@@ -62,11 +66,13 @@ export const replaceVars = (text, deal = {}, contacto = null, empresa = null, cu
     .replace(/{empresa}/g, empresa?.nombre || contacto?.empresa || "")
     .replace(/{monto}/g, String(deal.valor ?? 0))
     .replace(/{valor}/g, String(deal.valor ?? 0))
-    .replace(/{responsable}/g, deal.responsable || "");
+    .replace(/{responsable}/g, deal.responsable || "")
+    .replace(/{notas}/g, deal.notas || "")
+    .replace(/{fecha_cierre}/g, deal.fecha_cierre || "");
 
   // Reemplazar variables de campos personalizados por ID o nombre ({cf_id} o {NOMBRE DEL CAMPO})
   const cfVals = deal.custom_fields || {};
-  (customFieldsDef || []).forEach(cf => {
+  (customFieldsDef || []).filter(cf => cf && cf.entidad !== "deal_std").forEach(cf => {
     if (!cf?.id) return;
     const valStr = String(cfVals[cf.id] ?? "");
     out = out.split(`{${cf.id}}`).join(valStr);
@@ -99,6 +105,10 @@ const evaluateRuleCondition = (c, deal, contacto, empresa, ctx = {}) => {
     return fromOk && toOk;
   }
   const val = getFieldValue(deal, contacto, empresa, c.fieldId, ctx);
+  if (c.fieldId === "valor" && (c.op === "set" || c.op === "not_set")) {
+    const hasAmount = Number(val) > 0;
+    return c.op === "set" ? hasAmount : !hasAmount;
+  }
   return matchCondition(val, c.op, c.val);
 };
 
@@ -446,9 +456,9 @@ export const executeFieldRules = async (db, deal, prevDeal = null, helpers = {})
     if (conds.some(c => c.fieldId === "cambio_etapa")) return false;
 
     const disp = r.config?.disparador;
-    const hasCustomCond = conds.some(c => customFieldIds.has(c.fieldId));
+    const hasFieldCond = conds.some(c => c.fieldId !== "cambio_etapa" && c.fieldId !== "etapa_id" && c.fieldId !== "etapa_anterior");
     if (disp === "cambio_etapa") return false;
-    if (disp !== "campo_completado" && disp !== "ambos" && !hasCustomCond) return false;
+    if (disp !== "campo_completado" && disp !== "ambos" && !hasFieldCond) return false;
     if (conds.length === 0) return false;
 
     // Verificar transición: las condiciones deben cumplirse AHORA y NO haberse cumplido ANTES

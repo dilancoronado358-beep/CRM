@@ -1,12 +1,58 @@
 const CFG_PREFIX = "__cfg__:";
 
 /**
+ * Campos integrados (estándar) del Lead que pueden configurarse con aparición progresiva por etapa.
+ * El Título del negocio siempre permanece visible para identificar el lead.
+ */
+export const STANDARD_LEAD_FIELDS = [
+  { key: "valor", label: "Valor proyectado ($)", seccion: "detalles", seccionLabel: "Información Central", tipo: "dinero" },
+  { key: "prob", label: "Probabilidad de cierre (%)", seccion: "detalles", seccionLabel: "Información Central", tipo: "numero" },
+  { key: "creado", label: "Fecha de creación", seccion: "detalles", seccionLabel: "Información Central", tipo: "fecha" },
+  { key: "fecha_cierre", label: "Cierre estimado", seccion: "detalles", seccionLabel: "Información Central", tipo: "fecha" },
+  { key: "etiquetas", label: "Etiquetas", seccion: "detalles", seccionLabel: "Información Central", tipo: "cadena" },
+  { key: "contacto_id", label: "Contacto principal", seccion: "relaciones", seccionLabel: "Relaciones & Responsable", tipo: "relacion" },
+  { key: "empresa_id", label: "Empresa asociada", seccion: "relaciones", seccionLabel: "Relaciones & Responsable", tipo: "relacion" },
+  { key: "responsable", label: "Responsable asignado", seccion: "relaciones", seccionLabel: "Relaciones & Responsable", tipo: "relacion" },
+  { key: "notas", label: "Notas estratégicas", seccion: "notas", seccionLabel: "Notas Estratégicas", tipo: "texto" },
+  { key: "archivos", label: "Documentos adjuntos", seccion: "documentos", seccionLabel: "Documentos Adjuntos", tipo: "archivo" }
+];
+
+/**
  * Solo Administradores y Managers pueden configurar campos de leads, etapas/pipelines y automatizaciones.
  * Los usuarios con rol 'ventas' / 'user' pueden llenar los campos conforme aparecen en cada etapa, pero no configurarlos.
  */
 export function canConfigureLeadSettings(usuario) {
   const role = String(usuario?.role || "").toLowerCase().trim();
   return ["admin", "administrador", "manager", "gerente", "superadmin"].includes(role);
+}
+
+/**
+ * ID único por organización para guardar reglas de visibilidad de un campo estándar
+ * dentro de la tabla existente `campos_personalizados` (sin requerir SQL).
+ */
+export function getStandardFieldRowId(orgId, key) {
+  const cleanOrg = String(orgId || "default").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "default";
+  return `std_${cleanOrg}_${key}`;
+}
+
+/**
+ * Filtra únicamente los campos personalizados creados por el usuario (excluye filas de configuración de campos estándar).
+ */
+export function getCustomOnlyFields(allFields = []) {
+  return (allFields || []).filter(cf => cf && cf.entidad !== "deal_std");
+}
+
+/**
+ * Encuentra la fila de configuración de visibilidad de un campo estándar del lead.
+ */
+export function findStandardFieldRow(allFields = [], key) {
+  if (!Array.isArray(allFields) || !key) return null;
+  return allFields.find(cf => {
+    if (!cf || cf.entidad !== "deal_std") return false;
+    const cfg = getFieldStageConfig(cf);
+    if (cfg?.std_key === key) return true;
+    return typeof cf.id === "string" && cf.id.endsWith(`_${key}`);
+  }) || null;
 }
 
 /**
@@ -30,7 +76,8 @@ export function getFieldStageConfig(cf) {
     pipeline_id: "",
     etapa_id: "",
     etapa_ids: [],
-    requerido: false
+    requerido: false,
+    std_key: ""
   };
   if (!cf) return defaults;
 
@@ -73,17 +120,18 @@ export function packFieldOptions(cleanOptions, stageConfig) {
     pipeline_id: stageConfig?.pipeline_id || "",
     etapa_id: stageConfig?.etapa_id || "",
     etapa_ids: Array.isArray(stageConfig?.etapa_ids) ? stageConfig.etapa_ids.filter(Boolean) : [],
-    requerido: Boolean(stageConfig?.requerido)
+    requerido: Boolean(stageConfig?.requerido),
+    ...(stageConfig?.std_key ? { std_key: stageConfig.std_key } : {})
   };
 
-  if (cfg.modo === "siempre" && !cfg.requerido) {
+  if (cfg.modo === "siempre" && !cfg.requerido && !cfg.std_key) {
     return clean;
   }
   return [...clean, CFG_PREFIX + JSON.stringify(cfg)];
 }
 
 /**
- * Determina si un campo personalizado debe mostrarse en el lead dada su etapa y pipeline actuales.
+ * Determina si un campo debe mostrarse en el lead dada su etapa y pipeline actuales.
  */
 export function isFieldVisibleInStage(cf, pipeline, etapaId) {
   const cfg = getFieldStageConfig(cf);
@@ -110,6 +158,17 @@ export function isFieldVisibleInStage(cf, pipeline, etapaId) {
   }
 
   return true;
+}
+
+export function isStandardFieldVisibleInStage(allFields, key, pipeline, etapaId) {
+  const row = findStandardFieldRow(allFields, key);
+  if (!row) return true;
+  return isFieldVisibleInStage(row, pipeline, etapaId);
+}
+
+export function getStandardFieldStageConfig(allFields, key) {
+  const row = findStandardFieldRow(allFields, key);
+  return getFieldStageConfig(row);
 }
 
 /**
@@ -139,8 +198,15 @@ export function getFieldVisibilityLabel(cf, pipelines = []) {
   return "Todas las etapas";
 }
 
+export function getStandardFieldVisibilityLabel(allFields, key, pipelines = []) {
+  const row = findStandardFieldRow(allFields, key);
+  if (!row) return "Todas las etapas";
+  return getFieldVisibilityLabel(row, pipelines);
+}
+
 export function isFieldValueFilled(val) {
   if (val === undefined || val === null) return false;
+  if (Array.isArray(val)) return val.length > 0;
   if (typeof val === "boolean") return true;
   return String(val).trim() !== "";
 }

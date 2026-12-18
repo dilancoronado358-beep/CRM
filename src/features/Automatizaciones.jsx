@@ -4,7 +4,14 @@ import { uuid } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, EncabezadoSeccion, Ico } from "../components/ui";
 import { sileo } from "../utils/sileo";
 import { executeSingleRule, getAutomationLogs, clearAutomationLogs } from "../automationRunner";
-import { canConfigureLeadSettings, getFieldOptions, getFieldVisibilityLabel } from "../utils/customFields";
+import {
+  canConfigureLeadSettings,
+  getCustomOnlyFields,
+  getFieldOptions,
+  getFieldVisibilityLabel,
+  STANDARD_LEAD_FIELDS,
+  getStandardFieldStageConfig
+} from "../utils/customFields";
 
 // ─── CATEGORÍAS REALES Y FUNCIONALES ─────────────────────────────────────────
 const CATEGORIES = [
@@ -91,7 +98,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
     });
   };
 
-  const customDealFields = (db.campos_personalizados || [])
+  const customDealFields = getCustomOnlyFields(db.campos_personalizados)
     .filter(f => !f.entidad || f.entidad === "deal")
     .sort((a, b) => (a.orden || 0) - (b.orden || 0));
 
@@ -101,7 +108,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
     { id: "etapa_id", label: "Etapa destino (entra a)", type: "stage" },
     ...customDealFields.map(f => ({
       id: f.id,
-      label: `Campo Lead: ${f.nombre}`,
+      label: `Campo personalizado: ${f.nombre}`,
       rawName: f.nombre,
       type: f.tipo || "cadena",
       isCustom: true,
@@ -109,14 +116,19 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
       visLabel: getFieldVisibilityLabel(f, db.pipelines)
     })),
     { id: "titulo", label: "Título del negocio", type: "text" },
-    { id: "valor", label: "Monto ($)", type: "number" },
-    { id: "prob", label: "Probabilidad (%)", type: "number" },
-    { id: "responsable", label: "Responsable", type: "text" },
-    { id: "fecha_cierre", label: "Fecha de cierre", type: "date" },
+    { id: "valor", label: "Valor proyectado ($)", type: "number" },
+    { id: "prob", label: "Probabilidad de cierre (%)", type: "number" },
+    { id: "fecha_cierre", label: "Cierre estimado", type: "date" },
+    { id: "etiquetas", label: "Etiquetas", type: "text" },
+    { id: "contacto_id", label: "Contacto principal", type: "text" },
+    { id: "empresa_id", label: "Empresa asociada", type: "text" },
+    { id: "responsable", label: "Responsable asignado", type: "text" },
+    { id: "notas", label: "Notas estratégicas", type: "text" },
+    { id: "archivos", label: "Documentos adjuntos", type: "archivo" },
     { id: "cliente_nombre", label: "Nombre del contacto", type: "text" },
     { id: "cliente_email", label: "Email del contacto", type: "text" },
     { id: "cliente_tel", label: "Teléfono del contacto", type: "text" },
-    { id: "empresa_nombre", label: "Empresa", type: "text" }
+    { id: "empresa_nombre", label: "Empresa (nombre)", type: "text" }
   ];
   const crmFields = conditionFields.filter(f => f.type !== "stage_transition" && f.id !== "etapa_anterior" && f.id !== "etapa_id");
 
@@ -247,18 +259,32 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
   const addFieldFilledCondition = () => {
     if (!editRule) return;
     const curr = editRule.config?.condiciones || [];
-    const targetCf = customDealFields.find(cf => !curr.some(c => c.fieldId === cf.id)) || customDealFields[0];
-    if (!targetCf) {
-      sileo.info("Crea primero un campo personalizado en Pipeline → Campos.");
-      return;
+    const targetCf = customDealFields.find(cf => !curr.some(c => c.fieldId === cf.id));
+    let newCond = null;
+    if (targetCf) {
+      newCond = {
+        id: uuid(),
+        fieldId: targetCf.id,
+        label: `Campo personalizado: ${targetCf.nombre}`,
+        op: "set",
+        val: ""
+      };
+    } else {
+      const stagedStd = STANDARD_LEAD_FIELDS.find(sf => {
+        const cfg = getStandardFieldStageConfig(db.campos_personalizados, sf.key);
+        return cfg.modo !== "siempre" && !curr.some(c => c.fieldId === sf.key);
+      });
+      const fallbackStd = stagedStd
+        || STANDARD_LEAD_FIELDS.find(sf => !curr.some(c => c.fieldId === sf.key))
+        || STANDARD_LEAD_FIELDS[0];
+      newCond = {
+        id: uuid(),
+        fieldId: fallbackStd.key,
+        label: fallbackStd.label,
+        op: "set",
+        val: ""
+      };
     }
-    const newCond = {
-      id: uuid(),
-      fieldId: targetCf.id,
-      label: `Campo Lead: ${targetCf.nombre}`,
-      op: "set",
-      val: ""
-    };
     setEditRule({
       ...editRule,
       config: {
@@ -579,11 +605,9 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                 <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>Opcional: filtra cuándo debe ejecutarse esta regla.</div>
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                {customDealFields.length > 0 && (
-                  <Btn variant="primario" size="sm" onClick={addFieldFilledCondition} style={{ height: 28, fontSize: 11.5 }}>
-                    <Ico k="check" size={11} /> Campo lleno
-                  </Btn>
-                )}
+                <Btn variant="primario" size="sm" onClick={addFieldFilledCondition} style={{ height: 28, fontSize: 11.5 }}>
+                  <Ico k="check" size={11} /> Campo lleno
+                </Btn>
                 <Btn variant="secundario" size="sm" onClick={addInlineCondition} style={{ height: 28, fontSize: 11.5 }}>
                   <Ico k="plus" size={11} /> Condición
                 </Btn>
