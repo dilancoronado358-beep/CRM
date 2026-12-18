@@ -2685,12 +2685,12 @@ async function refreshAccessToken(accountId) {
         client_secret: process.env.AZURE_CLIENT_SECRET,
         refresh_token: acc.refresh_token,
         grant_type: 'refresh_token',
-        scope: 'offline_access Mail.Read Calendars.Read'
+        scope: 'offline_access Mail.Read Mail.Send Calendars.Read User.Read'
       };
     }
 
     const res = await axios.post(url, new URLSearchParams(body));
-    const { access_token, expires_in } = res.data;
+    const { access_token, expires_in, refresh_token: newRefreshToken } = res.data;
 
     if (!access_token) {
       logFile(`❌ [Refresh] No se recibió access_token para ${accountId}`);
@@ -2701,6 +2701,9 @@ async function refreshAccessToken(accountId) {
       access_token,
       expires_at: new Date(Date.now() + (expires_in * 1000)).toISOString()
     };
+    if (newRefreshToken) {
+      updates.refresh_token = newRefreshToken;
+    }
     await supabase.from('email_accounts').update(updates).eq('id', accountId);
     logFile(`✅ [Refresh] Token renovado con éxito para ${accountId}`);
     return access_token;
@@ -3071,29 +3074,34 @@ app.post('/api/email/send', async (req, res) => {
 
     if (acc.provider === 'azure') {
       let token = acc.access_token;
-      if (acc.expires_at && new Date(acc.expires_at) <= new Date()) {
+      if (!token || !acc.expires_at || new Date(acc.expires_at).getTime() <= Date.now() + 120000) {
         token = await refreshAccessToken(accountId);
       }
 
       logFile(`📡 [Graph API] Enviando email vía Microsoft Graph para ${acc.email}...`);
 
+      const hasHtml = Boolean(html) || /<[a-z][\s\S]*>/i.test(String(body || ''));
+      const extractAddr = (s) => {
+        const m = String(s || '').match(/<([^>]+)>/);
+        return (m ? m[1] : String(s || '')).trim();
+      };
       const emailPayload = {
         message: {
           subject: subject,
           body: {
-            contentType: html ? "html" : "text",
-            content: html || body.replace(/\n/g, '<br>')
+            contentType: hasHtml ? "HTML" : "Text",
+            content: hasHtml ? (html || String(body || '')) : String(body || '')
           },
-          toRecipients: to.split(',').map(e => ({ emailAddress: { address: e.trim() } }))
+          toRecipients: String(to || '').split(',').map(extractAddr).filter(Boolean).map(address => ({ emailAddress: { address } }))
         },
-        saveToSentItems: "true"
+        saveToSentItems: true
       };
 
       if (cc) {
-        emailPayload.message.ccRecipients = cc.split(',').map(e => ({ emailAddress: { address: e.trim() } }));
+        emailPayload.message.ccRecipients = String(cc).split(',').map(extractAddr).filter(Boolean).map(address => ({ emailAddress: { address } }));
       }
       if (bcc) {
-        emailPayload.message.bccRecipients = bcc.split(',').map(e => ({ emailAddress: { address: e.trim() } }));
+        emailPayload.message.bccRecipients = String(bcc).split(',').map(extractAddr).filter(Boolean).map(address => ({ emailAddress: { address } }));
       }
 
       if (attachments && attachments.length > 0) {
@@ -3187,9 +3195,87 @@ app.post('/api/email/send', async (req, res) => {
       logFile(`⚠️ [API] Email enviado pero falló persistencia: ${insErr.message}`);
     }
 
-    res.json({ success: true, messageId: messageId });
+    res.json({ success: true, id: deterministicId, messageId: messageId });
   } catch (e) {
     logFile(`❌ [API Error] Envío de email fallido: ${e.message}`);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Entregar token OAuth fresco de Microsoft Graph para envío directo desde el navegador del usuario
+// (Evita bloqueo 550 5.7.708 AS(7230) de Microsoft contra IPs de VPS/datacenter)
+app.post('/api/email/azure-token', async (req, res) => {
+  const { accountId, userId, forceRefresh } = req.body || {};
+  if (!accountId) return res.status(400).json({ error: "Falta accountId" });
+  try {
+    const { data: acc, error } = await supabase.from('email_accounts').select('*').eq('id', accountId).single();
+    if (error || !acc) return res.status(404).json({ error: "Cuenta de correo no encontrada." });
+    if (acc.provider !== 'azure') return res.status(400).json({ error: "La cuenta no es de Outlook / Microsoft 365." });
+    if (userId && acc.user_id && String(acc.user_id) !== String(userId)) {
+      return res.status(403).json({ error: "No autorizado para usar esta cuenta de correo." });
+    }
+
+    let token = acc.access_token;
+    const expMs = acc.expires_at ? new Date(acc.expires_at).getTime() : 0;
+    if (forceRefresh || !token || !expMs || expMs <= Date.now() + 120000) {
+      token = await refreshAccessToken(accountId);
+    }
+    if (!token) {
+      return res.status(401).json({ error: "Tu sesión de Outlook expiró. Reconecta tu cuenta en Configuración." });
+    }
+    res.json({ access_token: token, email: acc.email, provider: 'azure' });
+  } catch (e) {
+    logFile(`❌ [Azure Token Error] ${accountId}: ${e.message}`);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Registrar en Supabase un correo enviado directamente vía Microsoft Graph desde el navegador
+app.post('/api/email/record-sent', async (req, res) => {
+  const { accountId, userId, to, subject, body, html, attachments, dealId, contactoId, messageId } = req.body || {};
+  if (!accountId) return res.status(400).json({ error: "Falta accountId" });
+  try {
+    const { data: acc, error } = await supabase.from('email_accounts').select('*').eq('id', accountId).single();
+    if (error || !acc) return res.status(404).json({ error: "Cuenta de correo no encontrada." });
+    if (userId && acc.user_id && String(acc.user_id) !== String(userId)) {
+      return res.status(403).json({ error: "No autorizado para esta cuenta." });
+    }
+    if (!acc.org_id && acc.user_id) {
+      const { data: u } = await supabase.from('usuariosApp').select('org_id').eq('id', acc.user_id).single();
+      if (u) acc.org_id = u.org_id;
+    }
+
+    const finalMsgId = messageId || ("msg_graph_" + Date.now());
+    const deterministicId = "em_" + Buffer.from(String(finalMsgId)).toString('hex').slice(0, 32);
+
+    const { error: insErr } = await supabase.from('emails').upsert({
+      id: deterministicId,
+      account_id: accountId,
+      user_id: acc.user_id,
+      org_id: acc.org_id,
+      carpeta: 'enviados',
+      de: acc.email,
+      para: to || "",
+      asunto: subject || "(Sin asunto)",
+      cuerpo: body || "",
+      html: html || String(body || "").replace(/\n/g, '<br>'),
+      fecha: new Date().toISOString(),
+      leido: true,
+      mensaje_id: finalMsgId,
+      adjuntos: attachments || [],
+      deal_id: dealId || null,
+      contacto_id: contactoId || null
+    }, { onConflict: 'id' });
+
+    if (insErr) {
+      logFile(`⚠️ [Record Sent] Falló persistencia: ${insErr.message}`);
+      return res.status(500).json({ error: insErr.message });
+    }
+
+    logFile(`✅ [Graph Browser] Correo registrado en CRM: ${finalMsgId}`);
+    res.json({ success: true, id: deterministicId, messageId: finalMsgId });
+  } catch (e) {
+    logFile(`❌ [Record Sent Error]: ${e.message}`);
     res.status(500).json({ error: e.message });
   }
 });

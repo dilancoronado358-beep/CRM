@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef, memo } from "react";
 import { T } from "../theme";
-import { uid, fdtm, fdate, getApiUrl } from "../utils";
+import { uid, uuid, fdtm, fdate, getApiUrl } from "../utils";
 import { Av, Chip, Btn, Inp, Sel, Campo, Modal, Tarjeta, Vacio, Ico } from "../components/ui";
 import axios from "axios";
 import { sileo as toast } from "../utils/sileo";
 import { sb } from "../hooks/useSupaState";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { sendCrmEmail } from "../utils/emailSender";
 
 const VisualEditor = ({ html, onChange, style, onSelectionChange }) => {
   const ref = useRef(null);
@@ -175,11 +176,11 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     if (!acc) { toast.error("Por favor, configura tu cuenta de correo."); return; }
 
     setSimulandoEnvio(true);
-    setLogEnvio(["[SMTP] Handshake..."]);
+    setLogEnvio([acc.provider === "azure" ? "[Outlook] Conectando directamente..." : "[SMTP] Handshake..."]);
     try {
-      const API_URL = getApiUrl(db);
-      const res = await axios.post(`${API_URL}/api/email/send`, {
-        accountId: acc.id,
+      const res = await sendCrmEmail({
+        db,
+        account: acc,
         to: f.para,
         cc: f.cc,
         bcc: f.bcc,
@@ -194,7 +195,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
         setSimulandoEnvio(false);
         setLogEnvio([]);
         const nuevo = {
-          id: uuid(), // Use real UUID
+          id: res.data?.id || uuid(),
           de: acc.email,
           para: f.para,
           asunto: f.asunto || "Sin asunto",
@@ -207,15 +208,21 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           leido: true,
           adjuntos: adjuntosLocal,
           account_id: acc.id,
-          user_id: db.usuario?.id
+          user_id: db.usuario?.id,
+          mensaje_id: res.data?.messageId || null
         };
-        setDb(prev => ({ ...prev, emails: [nuevo, ...prev.emails] }));
-        const resSupa = await guardarEnSupa("emails", nuevo);
-        if (resSupa.error) toast.error("Error al guardar: " + resSupa.error.message);
+        setDb(prev => ({
+          ...prev,
+          emails: [nuevo, ...(prev.emails || []).filter(e => e.id !== nuevo.id)]
+        }));
+        if (!res.data?.id) {
+          const resSupa = await guardarEnSupa("emails", nuevo);
+          if (resSupa.error) toast.error("Error al guardar: " + resSupa.error.message);
+        }
 
         setF({ para: "", asunto: "", cuerpo: "", cc: "", bcc: "", plantillaId: "" });
         setAdjuntosLocal([]);
-      }, 800);
+      }, 600);
     } catch (e) {
       toast.error("Error al enviar: " + (e.response?.data?.error || e.message));
       setSimulandoEnvio(false);
@@ -402,9 +409,9 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     const acc = db.email_accounts?.find(a => a.id === selectedAccountId) || db.email_accounts?.[0];
     if (!acc) return;
     try {
-      const API_URL = getApiUrl(db);
-      const res = await axios.post(`${API_URL}/api/email/send`, {
-        accountId: acc.id,
+      const res = await sendCrmEmail({
+        db,
+        account: acc,
         to: emailFocus.de,
         cc: replyCC,
         bcc: replyBCC,
@@ -416,7 +423,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
       });
       toast.success("✅ Respuesta enviada.");
       const nuevaRpta = {
-        id: "em_reply_" + Date.now(),
+        id: res.data?.id || ("em_reply_" + Date.now()),
         de: acc.email,
         para: emailFocus.de,
         asunto: `Re: ${emailFocus.asunto}`,
@@ -434,15 +441,20 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
         thread_id: emailFocus.thread_id,
         mensaje_id: res.data?.messageId || null
       };
-      setDb(prev => ({ ...prev, emails: [nuevaRpta, ...prev.emails] }));
-      const rs = await guardarEnSupa("emails", nuevaRpta);
-      if (rs.error) toast.error("Error guardando respuesta: " + rs.error.message);
+      setDb(prev => ({
+        ...prev,
+        emails: [nuevaRpta, ...(prev.emails || []).filter(e => e.id !== nuevaRpta.id)]
+      }));
+      if (!res.data?.id) {
+        const rs = await guardarEnSupa("emails", nuevaRpta);
+        if (rs.error) toast.error("Error guardando respuesta: " + rs.error.message);
+      }
 
       setRespuestaRapida("");
       setReplyCC(""); setReplyBCC("");
       setShowCCReply(false); setShowBCCReply(false);
       setAdjuntosLocal([]);
-    } catch (e) { toast.error("Error enviando respuesta."); }
+    } catch (e) { toast.error("Error enviando respuesta: " + (e.response?.data?.error || e.message)); }
   };
 
   return (

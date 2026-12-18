@@ -10,6 +10,7 @@ import axios from "axios";
 import { sb } from "../hooks/useSupaState";
 import { SharedEmailComposer } from "./SharedEmailComposer";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
+import { sendCrmEmail } from "../utils/emailSender";
 /**
  * LeadTimeline: El Corazón del CRM (Pilar 3: Smart Feed Unificado)
  * Centraliza WhatsApp, Email, Notas, Tareas y Auditoría en un feed premium.
@@ -262,20 +263,22 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
 
   const handleSendEmailRich = async (data) => {
     const accId = emailAccountId || db.email_accounts?.[0]?.id;
+    const accObj = (db.email_accounts || []).find(a => a.id === accId);
     if (!accId) return toast.error("No hay cuenta vinculada");
 
     setEnviandoEmail(true);
     try {
-      const API_URL = getApiUrl(db);
-      await axios.post(`${API_URL}/api/email/send`, {
-        accountId: accId, 
-        to: data.to, 
-        cc: data.cc, 
+      await sendCrmEmail({
+        db,
+        account: accObj,
+        accountId: accId,
+        to: data.to,
+        cc: data.cc,
         bcc: data.bcc,
-        subject: data.subject || "(Sin asunto)", 
+        subject: data.subject || "(Sin asunto)",
         body: data.body,
-        attachments: data.attachments, 
-        dealId: deal?.id, 
+        attachments: data.attachments,
+        dealId: deal?.id,
         contactoId: contacto?.id
       });
       toast.success("Correo enviado ✅");
