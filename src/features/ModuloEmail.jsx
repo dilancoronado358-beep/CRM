@@ -22,7 +22,7 @@ const VisualEditor = ({ html, onChange, style, onSelectionChange }) => {
   };
 
   return (
-    <div 
+    <div
       ref={ref}
       contentEditable
       onFocus={() => setIsFocused(true)}
@@ -32,16 +32,16 @@ const VisualEditor = ({ html, onChange, style, onSelectionChange }) => {
       }}
       onKeyUp={handleSelection}
       onMouseUp={handleSelection}
-      style={{ 
-        outline: "none", 
-        minHeight: "100%", 
-        padding: "32px", 
-        background: "#fff", 
-        color: "#1e293b", 
-        fontSize: 14, 
-        lineHeight: 1.6, 
+      style={{
+        outline: "none",
+        minHeight: "100%",
+        padding: "32px",
+        background: "#fff",
+        color: "#1e293b",
+        fontSize: 14,
+        lineHeight: 1.6,
         cursor: "text",
-        ...style 
+        ...style
       }}
     />
   );
@@ -193,26 +193,26 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
         setShowRedactar(false);
         setSimulandoEnvio(false);
         setLogEnvio([]);
-        const nuevo = { 
+        const nuevo = {
           id: uuid(), // Use real UUID
-          de: acc.email, 
-          para: f.para, 
-          asunto: f.asunto || "Sin asunto", 
-          cuerpo: f.cuerpo, 
-          fecha: new Date().toISOString(), 
+          de: acc.email,
+          para: f.para,
+          asunto: f.asunto || "Sin asunto",
+          cuerpo: f.cuerpo,
+          fecha: new Date().toISOString(),
           creado: new Date().toISOString(),
-          creado_at: new Date().toISOString(), 
+          creado_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
-          carpeta: 'enviados', 
-          leido: true, 
-          adjuntos: adjuntosLocal, 
-          account_id: acc.id, 
-          user_id: db.usuario?.id 
+          carpeta: 'enviados',
+          leido: true,
+          adjuntos: adjuntosLocal,
+          account_id: acc.id,
+          user_id: db.usuario?.id
         };
         setDb(prev => ({ ...prev, emails: [nuevo, ...prev.emails] }));
         const resSupa = await guardarEnSupa("emails", nuevo);
         if (resSupa.error) toast.error("Error al guardar: " + resSupa.error.message);
-        
+
         setF({ para: "", asunto: "", cuerpo: "", cc: "", bcc: "", plantillaId: "" });
         setAdjuntosLocal([]);
       }, 800);
@@ -277,13 +277,13 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     if (!emailFocus) return;
     const emailStr = emailFocus.de;
     let con = db.contactos.find(c => c.email === emailStr);
-    
+
     if (!con) {
       con = { id: "c" + uid(), nombre: emailStr.split("@")[0], email: emailStr, creado: new Date().toISOString() };
       setDb(d => ({ ...d, contactos: [...(db.contactos || []), con] }));
       await guardarEnSupa("contactos", con);
     }
-    
+
     const nd = {
       id: "d" + uid(),
       titulo: cf.titulo || emailFocus.asunto,
@@ -295,15 +295,15 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
       creado: new Date().toISOString().slice(0, 10),
       custom_fields: {}
     };
-    
+
     setDb(d => ({ ...d, deals: [nd, ...(db.deals || [])] }));
     await guardarEnSupa("deals", nd);
-    
+
     // Vincular email al deal
-    const updatedEmail = { 
-      ...emailFocus, 
-      deal_id: nd.id, 
-      user_id: db.usuario?.id, 
+    const updatedEmail = {
+      ...emailFocus,
+      deal_id: nd.id,
+      user_id: db.usuario?.id,
       account_id: emailFocus.account_id || selectedAccountId || (db.email_accounts?.[0]?.id),
       creado_at: emailFocus.creado_at || new Date().toISOString(),
       created_at: emailFocus.created_at || new Date().toISOString(),
@@ -312,11 +312,11 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     setDb(d => ({ ...d, emails: (d.emails || []).map(e => e.id === emailFocus.id ? updatedEmail : e) }));
     const rEmail = await guardarEnSupa("emails", updatedEmail);
     if (rEmail.error) toast.error("Error vinculando email: " + rEmail.error.message);
-    
+
     // Log actividad
     const act = { id: "act" + uid(), deal_id: nd.id, tipo: "email", nota: `Convertido desde email: ${emailFocus.asunto}`, fecha: new Date().toISOString(), usuario_id: db.usuario?.id };
     await guardarEnSupa("actividades", act);
-    
+
     toast.success("🛰️ ¡Convertido a Negociación con éxito!");
     setShowConv(false);
   };
@@ -344,10 +344,15 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     }
   };
 
-  const msgs = selectedAccountId
+  const hasConnectedEmail = Boolean((db.email_accounts || []).length > 0 && selectedAccountId);
+  const unreadInboxCount = hasConnectedEmail
+    ? (db.emails || []).filter(e => e.carpeta === "entrada" && !e.leido && e.account_id === selectedAccountId).length
+    : 0;
+
+  const msgs = hasConnectedEmail
     ? (db.emails || [])
-        .filter(e => e.carpeta === carpeta && e.account_id === selectedAccountId)
-        .sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
+      .filter(e => e.carpeta === carpeta && e.account_id === selectedAccountId)
+      .sort((a, b) => new Date(b.fecha) - new Date(a.fecha))
     : [];
 
   const sidebarItems = [
@@ -365,7 +370,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
       const file = files[i];
       const safeName = `att_${Date.now()}_${file.name.replace(/[^a-z0-9.]/gi, '_')}`;
       try {
-        const { data, error } = await sb.storage.from('email-attachments').upload(safeName, file, { 
+        const { data, error } = await sb.storage.from('email-attachments').upload(safeName, file, {
           upsert: true,
           contentType: file.type || 'application/octet-stream'
         });
@@ -382,9 +387,9 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
         }
         const { data: { publicUrl } } = sb.storage.from('email-attachments').getPublicUrl(safeName);
         nuevosAdjuntos.push({ name: file.name, url: publicUrl, type: file.type, size: file.size });
-      } catch (err) { 
+      } catch (err) {
         console.error('Error subiendo archivo:', err);
-        toast.error(`Error Subiendo ${file.name}: ${err.message || err.error || 'Error desconocido'}`); 
+        toast.error(`Error Subiendo ${file.name}: ${err.message || err.error || 'Error desconocido'}`);
       }
     }
     setAdjuntosLocal(nuevosAdjuntos);
@@ -410,15 +415,15 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
         attachments: adjuntosLocal
       });
       toast.success("✅ Respuesta enviada.");
-      const nuevaRpta = { 
-        id: "em_reply_" + Date.now(), 
-        de: acc.email, 
-        para: emailFocus.de, 
-        asunto: `Re: ${emailFocus.asunto}`, 
-        cuerpo: respuestaRapida, 
-        fecha: new Date().toISOString(), 
-        carpeta: 'enviados', 
-        leido: true, 
+      const nuevaRpta = {
+        id: "em_reply_" + Date.now(),
+        de: acc.email,
+        para: emailFocus.de,
+        asunto: `Re: ${emailFocus.asunto}`,
+        cuerpo: respuestaRapida,
+        fecha: new Date().toISOString(),
+        carpeta: 'enviados',
+        leido: true,
         adjuntos: adjuntosLocal,
         deal_id: emailFocus.deal_id,
         account_id: acc.id,
@@ -432,7 +437,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
       setDb(prev => ({ ...prev, emails: [nuevaRpta, ...prev.emails] }));
       const rs = await guardarEnSupa("emails", nuevaRpta);
       if (rs.error) toast.error("Error guardando respuesta: " + rs.error.message);
-      
+
       setRespuestaRapida("");
       setReplyCC(""); setReplyBCC("");
       setShowCCReply(false); setShowBCCReply(false);
@@ -464,7 +469,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           <div className="crm-no-scrollbar" style={{ display: "flex", gap: 6, overflowX: "auto" }}>
             {sidebarItems.map(item => {
               const act = carpeta === item.id;
-              const count = item.id === "entrada" ? db.emails.filter(e => e.carpeta === "entrada" && !e.leido).length : 0;
+              const count = item.id === "entrada" ? unreadInboxCount : 0;
               return (
                 <button key={item.id} type="button" onClick={() => { setCarpeta(item.id); setEmailFocus(null); }}
                   style={{ padding: "5px 10px", borderRadius: 6, display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", background: act ? T.teal : T.bg1, border: `1px solid ${act ? T.teal : T.border}`, color: act ? T.btnText : T.whiteOff, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", flexShrink: 0 }}
@@ -478,52 +483,44 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           </div>
         </div>
       ) : (
-      <div style={{ width: 224, background: T.bg0, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", padding: "16px 12px", flexShrink: 0 }}>
-        <button onClick={() => setShowRedactar(true)}
-          style={{ width: "100%", height: 36, background: T.teal, border: "none", borderRadius: 6, color: T.btnText, fontWeight: 600, fontSize: 12.5, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, cursor: "pointer", transition: "opacity 0.15s ease", marginBottom: 16 }}
-          onMouseEnter={e => { e.currentTarget.style.opacity = "0.9"; }}
-          onMouseLeave={e => { e.currentTarget.style.opacity = "1"; }}
-        >
-          <Ico k="edit" size={14} /> Redactar correo
-        </button>
+        <div style={{ width: 224, background: T.bg0, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", padding: "16px 12px", flexShrink: 0 }}>
+          <button onClick={() => setShowRedactar(true)}
+            style={{ width: "100%", height: 36, background: T.teal, border: "none", borderRadius: 6, color: T.btnText, fontWeight: 600, fontSize: 12.5, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, cursor: "pointer", transition: "opacity 0.15s ease", marginBottom: 16 }}
+            onMouseEnter={e => { e.currentTarget.style.opacity = "0.9"; }}
+            onMouseLeave={e => { e.currentTarget.style.opacity = "1"; }}
+          >
+            <Ico k="edit" size={14} /> Redactar correo
+          </button>
 
-        {db.email_accounts && db.email_accounts.length > 0 && (
-          <div style={{ marginBottom: 16 }}>
-            <div style={{ fontSize: 10, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 6, paddingLeft: 2 }}>Cuenta Activa</div>
-            <Sel value={selectedAccountId} onChange={e => { setSelectedAccountId(e.target.value); setEmailFocus(null); }} style={{ width: "100%", height: 34, borderRadius: 6, fontSize: 12, background: T.bg1 }}>
-              {db.email_accounts.map(acc => (
-                <option key={acc.id} value={acc.id}>{acc.email}</option>
-              ))}
-            </Sel>
+          {db.email_accounts && db.email_accounts.length > 0 && (
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ fontSize: 10, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 6, paddingLeft: 2 }}>Cuenta Activa</div>
+              <Sel value={selectedAccountId} onChange={e => { setSelectedAccountId(e.target.value); setEmailFocus(null); }} style={{ width: "100%", height: 34, borderRadius: 6, fontSize: 12, background: T.bg1 }}>
+                {db.email_accounts.map(acc => (
+                  <option key={acc.id} value={acc.id}>{acc.email}</option>
+                ))}
+              </Sel>
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            {sidebarItems.map(item => {
+              const act = carpeta === item.id;
+              const count = item.id === "entrada" ? unreadInboxCount : 0;
+              return (
+                <div key={item.id} onClick={() => { setCarpeta(item.id); setEmailFocus(null); }}
+                  style={{ height: 34, padding: "0 10px", borderRadius: 6, display: "flex", alignItems: "center", gap: 9, cursor: "pointer", background: act ? T.bg1 : "transparent", border: act ? `1px solid ${T.border}` : "1px solid transparent", color: act ? T.white : T.whiteOff, transition: "all 0.15s" }}
+                  onMouseEnter={e => { if (!act) e.currentTarget.style.background = T.bg2; }}
+                  onMouseLeave={e => { if (!act) e.currentTarget.style.background = "transparent"; }}
+                >
+                  <Ico k={item.icon} size={14} style={{ color: act ? T.white : T.whiteDim }} />
+                  <span style={{ fontSize: 12.5, fontWeight: act ? 600 : 500, flex: 1 }}>{t(item.label)}</span>
+                  {count > 0 && <span style={{ background: T.teal, color: T.btnText, borderRadius: 99, padding: "1px 7px", fontSize: 10, fontWeight: 600 }}>{count}</span>}
+                </div>
+              );
+            })}
           </div>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          {sidebarItems.map(item => {
-            const act = carpeta === item.id;
-            const count = item.id === "entrada" ? db.emails.filter(e => e.carpeta === "entrada" && !e.leido).length : 0;
-            return (
-              <div key={item.id} onClick={() => { setCarpeta(item.id); setEmailFocus(null); }}
-                style={{ height: 34, padding: "0 10px", borderRadius: 6, display: "flex", alignItems: "center", gap: 9, cursor: "pointer", background: act ? T.bg1 : "transparent", border: act ? `1px solid ${T.border}` : "1px solid transparent", color: act ? T.white : T.whiteOff, transition: "all 0.15s" }}
-                onMouseEnter={e => { if (!act) e.currentTarget.style.background = T.bg2; }}
-                onMouseLeave={e => { if (!act) e.currentTarget.style.background = "transparent"; }}
-              >
-                <Ico k={item.icon} size={14} style={{ color: act ? T.white : T.whiteDim }} />
-                <span style={{ fontSize: 12.5, fontWeight: act ? 600 : 500, flex: 1 }}>{t(item.label)}</span>
-                {count > 0 && <span style={{ background: T.teal, color: T.btnText, borderRadius: 99, padding: "1px 7px", fontSize: 10, fontWeight: 600 }}>{count}</span>}
-              </div>
-            );
-          })}
         </div>
-
-        <div style={{ marginTop: "auto", background: T.bg1, borderRadius: 8, padding: "10px 12px", border: `1px solid ${T.border}` }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
-            <div style={{ width: 6, height: 6, borderRadius: "50%", background: T.green }} />
-            <span style={{ fontSize: 11, fontWeight: 600, color: T.white }}>Servicio Activo</span>
-          </div>
-          <div style={{ fontSize: 10.5, color: T.whiteDim, lineHeight: 1.35 }}>IMAP/SMTP sincronizado</div>
-        </div>
-      </div>
       )}
 
       {/* 2. LISTA DE MENSAJES */}
@@ -542,7 +539,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           <div onClick={seleccionarTodo} style={{ width: 15, height: 15, border: `1.5px solid ${selectedIds.length === msgs.length && msgs.length > 0 ? T.teal : T.borderHi}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", marginRight: 14, background: selectedIds.length === msgs.length && msgs.length > 0 ? T.teal : T.bg1 }}>
             {selectedIds.length === msgs.length && msgs.length > 0 && <Ico k="check_plain" size={10} style={{ color: T.btnText }} />}
           </div>
-          
+
           {selectedIds.length > 0 ? (
             <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: T.white }}>{selectedIds.length} seleccionados</span>
@@ -564,10 +561,10 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
             const isSel = emailFocus?.id === e.id;
             const isChecked = selectedIds.includes(e.id);
             const deStr = (carpeta === "entrada" ? e.de : e.para) || "Sin remitente";
-            
+
             return (
               <div key={e.id} onClick={() => { setEmailFocus(e); marcarLeido(e.id); }}
-                style={{ 
+                style={{
                   display: "flex",
                   alignItems: isMobile ? "flex-start" : "center",
                   padding: isMobile ? "10px 12px" : "0 18px",
@@ -586,7 +583,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
               >
                 {/* CHECKBOX & UNREAD DOT */}
                 <div style={{ display: "flex", gap: 8, marginRight: isMobile ? 10 : 14, marginTop: isMobile ? 3 : 0, color: T.whiteFade, alignItems: "center", flexShrink: 0 }}>
-                  <div onClick={(ev) => { ev.stopPropagation(); toggleSeleccion(e.id); }} 
+                  <div onClick={(ev) => { ev.stopPropagation(); toggleSeleccion(e.id); }}
                     style={{ width: 15, height: 15, border: `1.5px solid ${isChecked ? T.teal : T.borderHi}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", background: isChecked ? T.teal : T.bg1, transition: "all 0.15s" }}>
                     {isChecked && <Ico k="check_plain" size={10} style={{ color: T.btnText }} />}
                   </div>
@@ -641,81 +638,81 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "82dvh" : "90vh", background: "transparent" }}>
             <div style={{ padding: isMobile ? "0 8px 12px" : "0 24px 16px", borderBottom: `1px solid ${T.whiteFade}05`, background: "transparent" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10, marginBottom: isMobile ? 12 : 20 }}>
-              <h2 style={{ margin: 0, fontSize: isMobile ? 17 : 22, fontWeight: 700, color: T.white, letterSpacing: "-0.02em", lineHeight: 1.25, flex: "1 1 200px" }}>{emailFocus.asunto}</h2>
-              <div style={{ display: "flex", gap: 8, paddingLeft: isMobile ? 0 : 24, flexWrap: "wrap" }}>
-                <button onClick={() => setShowConv(true)} 
-                  style={{ height: 32, padding: "0 12px", borderRadius: 8, background: T.tealSoft, border: `1px solid ${T.teal}40`, color: T.teal, cursor: "pointer", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", gap: 6, transition: "all 0.2s" }}
-                  onMouseEnter={e => { e.currentTarget.style.background = T.tealSoft.replace('0.1', '0.15'); e.currentTarget.style.transform = "scale(1.02)"; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = T.tealSoft; e.currentTarget.style.transform = "none"; }}>
-                  <Ico k="lightning" size={14} /> CONVERTIR A LEAD
-                </button>
-                <button onClick={() => setEmailFocus(null)} 
-                  style={{ width: 32, height: 32, borderRadius: 8, background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}
-                  onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; }}>
-                  <Ico k="x" size={16} />
-                </button>
-                <button onClick={() => { eliminarDeSupa("emails", emailFocus.id); setEmailFocus(null); }} 
-                  style={{ width: 32, height: 32, borderRadius: 8, background: T.redS, border: "none", color: T.red, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}
-                  onMouseEnter={e => { e.currentTarget.style.background = T.redS.replace('0.12', '0.18'); e.currentTarget.style.transform = "scale(1.05)"; }}
-                  onMouseLeave={e => { e.currentTarget.style.background = T.redS; e.currentTarget.style.transform = "none"; }}>
-                  <Ico k="trash" size={16} />
-                </button>
+                <h2 style={{ margin: 0, fontSize: isMobile ? 17 : 22, fontWeight: 700, color: T.white, letterSpacing: "-0.02em", lineHeight: 1.25, flex: "1 1 200px" }}>{emailFocus.asunto}</h2>
+                <div style={{ display: "flex", gap: 8, paddingLeft: isMobile ? 0 : 24, flexWrap: "wrap" }}>
+                  <button onClick={() => setShowConv(true)}
+                    style={{ height: 32, padding: "0 12px", borderRadius: 8, background: T.tealSoft, border: `1px solid ${T.teal}40`, color: T.teal, cursor: "pointer", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", gap: 6, transition: "all 0.2s" }}
+                    onMouseEnter={e => { e.currentTarget.style.background = T.tealSoft.replace('0.1', '0.15'); e.currentTarget.style.transform = "scale(1.02)"; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = T.tealSoft; e.currentTarget.style.transform = "none"; }}>
+                    <Ico k="lightning" size={14} /> CONVERTIR A LEAD
+                  </button>
+                  <button onClick={() => setEmailFocus(null)}
+                    style={{ width: 32, height: 32, borderRadius: 8, background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}
+                    onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; }}>
+                    <Ico k="x" size={16} />
+                  </button>
+                  <button onClick={() => { eliminarDeSupa("emails", emailFocus.id); setEmailFocus(null); }}
+                    style={{ width: 32, height: 32, borderRadius: 8, background: T.redS, border: "none", color: T.red, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}
+                    onMouseEnter={e => { e.currentTarget.style.background = T.redS.replace('0.12', '0.18'); e.currentTarget.style.transform = "scale(1.05)"; }}
+                    onMouseLeave={e => { e.currentTarget.style.background = T.redS; e.currentTarget.style.transform = "none"; }}>
+                    <Ico k="trash" size={16} />
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+                <Av text={carpeta === "entrada" ? emailFocus.de : emailFocus.para} color={T.teal} size={48} fs={16} />
+                <div style={{ flex: 1 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span style={{ fontSize: 16, fontWeight: 800, color: T.white }}>{carpeta === "entrada" ? emailFocus.de : "Tú"}</span>
+                    <span style={{ fontSize: 12, color: T.whiteDim }}>{fdtm(emailFocus.fecha)}</span>
+                  </div>
+                  <div style={{ fontSize: 13, color: T.whiteDim }}>Para: <span style={{ color: T.whiteFade }}>{carpeta === "entrada" ? "Mí" : emailFocus.para}</span></div>
+                </div>
               </div>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-              <Av text={carpeta === "entrada" ? emailFocus.de : emailFocus.para} color={T.teal} size={48} fs={16} />
-              <div style={{ flex: 1 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontSize: 16, fontWeight: 800, color: T.white }}>{carpeta === "entrada" ? emailFocus.de : "Tú"}</span>
-                  <span style={{ fontSize: 12, color: T.whiteDim }}>{fdtm(emailFocus.fecha)}</span>
-                </div>
-                <div style={{ fontSize: 13, color: T.whiteDim }}>Para: <span style={{ color: T.whiteFade }}>{carpeta === "entrada" ? "Mí" : emailFocus.para}</span></div>
+
+            <div style={{ flex: 1, padding: "0 24px 12px", minHeight: 0, overflow: "hidden" }}>
+              <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 20, padding: 6, border: `1px solid ${T.whiteFade}08`, height: "100%" }}>
+                <HtmlEmail html={emailFocus.html} cuerpo={emailFocus.cuerpo} />
+
+                {/* Adjuntos en el lector */}
+                {emailFocus.adjuntos && (
+                  <div style={{ marginTop: 24, padding: "16px 0", borderTop: `1px solid ${T.whiteFade}05`, display: "flex", gap: 12 }}>
+                    {emailFocus.adjuntos.map((at, i) => (
+                      <a key={i} href={at.url} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", gap: 8, background: "rgba(255,255,255,0.05)", padding: "8px 12px", borderRadius: 10, color: T.white, textDecoration: "none", fontSize: 12, fontWeight: 700 }}>
+                        <Ico k="paperclip" size={14} /> {at.name}
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* FOOTER: RESPUESTA RÁPIDA (PREMIUM) */}
+            <div style={{ padding: "20px 24px", borderTop: `1px solid ${T.whiteFade}08`, background: "rgba(255,255,255,0.01)" }}>
+              <div
+                onClick={() => {
+                  setF({
+                    para: emailFocus.de.includes('<') ? emailFocus.de.match(/<([^>]+)>/)?.[1] || emailFocus.de : emailFocus.de,
+                    cc: "",
+                    bcc: "",
+                    asunto: (emailFocus.asunto || "").startsWith("Re:") ? emailFocus.asunto : "Re: " + (emailFocus.asunto || "(Sin asunto)"),
+                    cuerpo: "",
+                    tipo: "texto",
+                    plantillaId: ""
+                  });
+                  setShowRedactar(true);
+                }}
+                style={{ background: "rgba(0,0,0,0.2)", border: `1px solid ${T.whiteFade}10`, borderRadius: 16, padding: "16px 24px", cursor: "text", color: T.whiteDim, fontSize: 14, display: "flex", alignItems: "center", gap: 12, transition: "all 0.2s" }}
+                onMouseEnter={e => { e.currentTarget.style.background = "rgba(0,0,0,0.3)"; e.currentTarget.style.border = `1px solid ${T.whiteFade}20`; }}
+                onMouseLeave={e => { e.currentTarget.style.background = "rgba(0,0,0,0.2)"; e.currentTarget.style.border = `1px solid ${T.whiteFade}10`; }}
+              >
+                <Ico k="reply" size={18} style={{ color: T.teal }} />
+                <span>Haz clic aquí para responder usando el <strong>Editor Completo (Plantillas, IA, Adjuntos)...</strong></span>
               </div>
             </div>
           </div>
-
-          <div style={{ flex: 1, padding: "0 24px 12px", minHeight: 0, overflow: "hidden" }}>
-            <div style={{ background: "rgba(255,255,255,0.02)", borderRadius: 20, padding: 6, border: `1px solid ${T.whiteFade}08`, height: "100%" }}>
-              <HtmlEmail html={emailFocus.html} cuerpo={emailFocus.cuerpo} />
-
-              {/* Adjuntos en el lector */}
-              {emailFocus.adjuntos && (
-                <div style={{ marginTop: 24, padding: "16px 0", borderTop: `1px solid ${T.whiteFade}05`, display: "flex", gap: 12 }}>
-                  {emailFocus.adjuntos.map((at, i) => (
-                    <a key={i} href={at.url} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", gap: 8, background: "rgba(255,255,255,0.05)", padding: "8px 12px", borderRadius: 10, color: T.white, textDecoration: "none", fontSize: 12, fontWeight: 700 }}>
-                      <Ico k="paperclip" size={14} /> {at.name}
-                    </a>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* FOOTER: RESPUESTA RÁPIDA (PREMIUM) */}
-        <div style={{ padding: "20px 24px", borderTop: `1px solid ${T.whiteFade}08`, background: "rgba(255,255,255,0.01)" }}>
-          <div 
-            onClick={() => {
-              setF({ 
-                para: emailFocus.de.includes('<') ? emailFocus.de.match(/<([^>]+)>/)?.[1] || emailFocus.de : emailFocus.de, 
-                cc: "", 
-                bcc: "", 
-                asunto: (emailFocus.asunto || "").startsWith("Re:") ? emailFocus.asunto : "Re: " + (emailFocus.asunto || "(Sin asunto)"), 
-                cuerpo: "",
-                tipo: "texto",
-                plantillaId: ""
-              });
-              setShowRedactar(true);
-            }}
-            style={{ background: "rgba(0,0,0,0.2)", border: `1px solid ${T.whiteFade}10`, borderRadius: 16, padding: "16px 24px", cursor: "text", color: T.whiteDim, fontSize: 14, display: "flex", alignItems: "center", gap: 12, transition: "all 0.2s" }}
-            onMouseEnter={e => { e.currentTarget.style.background = "rgba(0,0,0,0.3)"; e.currentTarget.style.border = `1px solid ${T.whiteFade}20`; }}
-            onMouseLeave={e => { e.currentTarget.style.background = "rgba(0,0,0,0.2)"; e.currentTarget.style.border = `1px solid ${T.whiteFade}10`; }}
-          >
-            <Ico k="reply" size={18} style={{ color: T.teal }} />
-            <span>Haz clic aquí para responder usando el <strong>Editor Completo (Plantillas, IA, Adjuntos)...</strong></span>
-          </div>
-        </div>
-        </div>
         )}
       </Modal>
 
@@ -743,7 +740,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
                   {(db.plantillasEmail || []).filter(p => p).map(p => <option key={p.id} value={p.id}>{p.nombre || p.titulo || p.asunto}</option>)}
                 </Sel>
               </div>
-              <button 
+              <button
                 onClick={() => document.getElementById('compose-attach').click()}
                 style={{ background: "rgba(255,255,255,0.05)", border: "none", borderRadius: 8, padding: "6px 12px", color: T.white, fontSize: 11, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}
               >
@@ -755,73 +752,73 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
               ✨ Redactar con IA
             </button>
             {f.cuerpo.trim() && (
-               <button onClick={() => setShowPreviewCompose(true)} style={{ background: "rgba(255,255,255,0.05)", border: `1px solid ${T.teal}40`, borderRadius: 8, padding: "6px 14px", color: T.teal, fontSize: 11, fontWeight: 800, cursor: "pointer", transition: "all 0.2s", marginLeft: 8 }} onMouseEnter={e => e.currentTarget.style.transform = "scale(1.05)"} onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}>
-                 <Ico k="eye" size={14} style={{ marginRight: 4 }} /> Vista Previa
-               </button>
+              <button onClick={() => setShowPreviewCompose(true)} style={{ background: "rgba(255,255,255,0.05)", border: `1px solid ${T.teal}40`, borderRadius: 8, padding: "6px 14px", color: T.teal, fontSize: 11, fontWeight: 800, cursor: "pointer", transition: "all 0.2s", marginLeft: 8 }} onMouseEnter={e => e.currentTarget.style.transform = "scale(1.05)"} onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}>
+                <Ico k="eye" size={14} style={{ marginRight: 4 }} /> Vista Previa
+              </button>
             )}
           </div>
 
           <div style={{ borderRadius: 16, overflow: "hidden", border: `1px solid ${T.whiteFade}10`, position: "relative" }}>
-             {/* TOOLBAR MODERNA */}
-             <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px", background: "rgba(255,255,255,0.03)", borderBottom: `1.5px solid ${T.whiteFade}08`, backdropFilter: "blur(10px)", flexWrap: "wrap" }}>
-               <div style={{ display: "flex", background: "rgba(0,0,0,0.2)", borderRadius: 8, padding: 2, gap: 1 }}>
-                 <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "texto" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "texto" ? T.teal : "transparent", color: f.tipo === "texto" ? T.btnText : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>VISUAL</button>
-                 <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "html" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "html" ? T.teal : "transparent", color: f.tipo === "html" ? T.btnText : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>CODE</button>
-               </div>
+            {/* TOOLBAR MODERNA */}
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px", background: "rgba(255,255,255,0.03)", borderBottom: `1.5px solid ${T.whiteFade}08`, backdropFilter: "blur(10px)", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", background: "rgba(0,0,0,0.2)", borderRadius: 8, padding: 2, gap: 1 }}>
+                <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "texto" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "texto" ? T.teal : "transparent", color: f.tipo === "texto" ? T.btnText : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>VISUAL</button>
+                <button onMouseDown={e => e.preventDefault()} onClick={() => setF({ ...f, tipo: "html" })} style={{ padding: "4px 8px", borderRadius: 6, border: "none", background: f.tipo === "html" ? T.teal : "transparent", color: f.tipo === "html" ? T.btnText : T.whiteDim, fontSize: 10, fontWeight: 800, cursor: "pointer" }}>CODE</button>
+              </div>
 
-               <div style={{ width: 1, height: 16, background: T.whiteFade }} />
+              <div style={{ width: 1, height: 16, background: T.whiteFade }} />
 
-               <div style={{ display: "flex", gap: 2 }}>
-                 {[
-                   { k: "bold", cmd: "bold" },
-                   { k: "italic", cmd: "italic" },
-                   { k: "underline", cmd: "underline" },
-                 ].map(b => (
-                   <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? T.btnText : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
-                 ))}
-               </div>
+              <div style={{ display: "flex", gap: 2 }}>
+                {[
+                  { k: "bold", cmd: "bold" },
+                  { k: "italic", cmd: "italic" },
+                  { k: "underline", cmd: "underline" },
+                ].map(b => (
+                  <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? T.btnText : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
+                ))}
+              </div>
 
-               <div style={{ width: 1, height: 16, background: T.whiteFade }} />
+              <div style={{ width: 1, height: 16, background: T.whiteFade }} />
 
-               <div style={{ display: "flex", gap: 2 }}>
-                 {[
-                   { k: "align-left", cmd: "justifyLeft" },
-                   { k: "align-center", cmd: "justifyCenter" },
-                   { k: "align-right", cmd: "justifyRight" },
-                 ].map(b => (
-                   <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? T.btnText : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
-                 ))}
-               </div>
-               
-               <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
-                  {[
-                    { k: "link", cmd: "createLink", prompt: "URL:" },
-                    { k: "image", cmd: "insertImage", prompt: "URL (Imagen):" },
-                    { k: "table", cmd: "insertHTML", val: `<table style="width:100%; border-collapse: collapse; margin: 12px 0; border: 1px solid #e2e8f0;"><tr><td style="border: 1px solid #e2e8f0; padding: 8px;">Col 1</td><td style="border: 1px solid #e2e8f0; padding: 8px;">Col 2</td></tr></table><p><br></p>` },
-                    { k: "code", cmd: "insertHTML", val: `<pre style="background: #1e293b; color: #f8fafc; padding: 12px; border-radius: 6px; font-size: 12px; margin: 12px 0;"><code>// Código</code></pre><p><br></p>` },
-                    { k: "quote", cmd: "insertHTML", val: `<blockquote style="border-left: 3px solid #06b6d4; padding-left: 12px; margin: 12px 0; color: #64748b; font-style: italic;">"Cita"</blockquote><p><br></p>` },
-                  ].map(b => (
-                    <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { let v = b.val || null; if (b.prompt) v = prompt(b.prompt); if (v || !b.prompt) { document.execCommand(b.cmd, false, v); checkStyles(); } } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: "transparent", color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.05)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k={b.k} size={13} /></button>
-                  ))}
-                  <div style={{ width: 1, height: 16, background: T.whiteFade, margin: "0 4px" }} />
-                  <button onMouseDown={e => e.preventDefault()} onClick={redactarIA} style={{ background: T.tealSoft, color: T.teal, border: "none", borderRadius: 6, height: 28, padding: "0 10px", fontSize: 10, fontWeight: 800, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}><Ico k="lightning" size={12} /> IA</button>
-               </div>
-             </div>
+              <div style={{ display: "flex", gap: 2 }}>
+                {[
+                  { k: "align-left", cmd: "justifyLeft" },
+                  { k: "align-center", cmd: "justifyCenter" },
+                  { k: "align-right", cmd: "justifyRight" },
+                ].map(b => (
+                  <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { document.execCommand(b.cmd, false, null); checkStyles(); } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: activeStyles[b.k] ? T.teal : "transparent", color: activeStyles[b.k] ? T.btnText : T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "rgba(255,255,255,0.05)"; }} onMouseLeave={e => { if (!activeStyles[b.k]) e.currentTarget.style.background = "transparent"; }}><Ico k={b.k} size={13} /></button>
+                ))}
+              </div>
 
-             <div style={{ position: "relative" }}>
-               {f.tipo === "html" ? (
-                 <textarea value={f.cuerpo} onChange={s("cuerpo")} 
-                   style={{ width: "100%", height: "60vh", background: "rgba(0,0,0,0.2)", border: "none", color: T.whiteOff, padding: 20, fontSize: 13, outline: "none", resize: "none", lineHeight: 1.6, fontFamily: "monospace" }} 
-                   placeholder="Código HTML del mensaje..." 
-                 />
-               ) : (
-                 <div style={{ width: "100%", height: "60vh", background: "#fff", overflowY: "auto" }}>
-                   <VisualEditor html={f.cuerpo} onChange={(html) => setF({ ...f, cuerpo: html })} onSelectionChange={checkStyles} style={{ fontSize: 14 }} />
-                 </div>
-               )}
-               {adjuntosSubiendo && <div style={{ position: "absolute", bottom: 12, right: 12, fontSize: 10, color: T.teal, fontWeight: 700 }}>Subiendo archivos...</div>}
-             </div>
-           </div>
+              <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
+                {[
+                  { k: "link", cmd: "createLink", prompt: "URL:" },
+                  { k: "image", cmd: "insertImage", prompt: "URL (Imagen):" },
+                  { k: "table", cmd: "insertHTML", val: `<table style="width:100%; border-collapse: collapse; margin: 12px 0; border: 1px solid #e2e8f0;"><tr><td style="border: 1px solid #e2e8f0; padding: 8px;">Col 1</td><td style="border: 1px solid #e2e8f0; padding: 8px;">Col 2</td></tr></table><p><br></p>` },
+                  { k: "code", cmd: "insertHTML", val: `<pre style="background: #1e293b; color: #f8fafc; padding: 12px; border-radius: 6px; font-size: 12px; margin: 12px 0;"><code>// Código</code></pre><p><br></p>` },
+                  { k: "quote", cmd: "insertHTML", val: `<blockquote style="border-left: 3px solid #06b6d4; padding-left: 12px; margin: 12px 0; color: #64748b; font-style: italic;">"Cita"</blockquote><p><br></p>` },
+                ].map(b => (
+                  <button key={b.k} onMouseDown={e => e.preventDefault()} onClick={() => { if (f.tipo === "texto") { let v = b.val || null; if (b.prompt) v = prompt(b.prompt); if (v || !b.prompt) { document.execCommand(b.cmd, false, v); checkStyles(); } } }} style={{ width: 28, height: 28, borderRadius: 6, border: "none", background: "transparent", color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }} onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.05)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k={b.k} size={13} /></button>
+                ))}
+                <div style={{ width: 1, height: 16, background: T.whiteFade, margin: "0 4px" }} />
+                <button onMouseDown={e => e.preventDefault()} onClick={redactarIA} style={{ background: T.tealSoft, color: T.teal, border: "none", borderRadius: 6, height: 28, padding: "0 10px", fontSize: 10, fontWeight: 800, cursor: "pointer", display: "flex", alignItems: "center", gap: 4 }}><Ico k="lightning" size={12} /> IA</button>
+              </div>
+            </div>
+
+            <div style={{ position: "relative" }}>
+              {f.tipo === "html" ? (
+                <textarea value={f.cuerpo} onChange={s("cuerpo")}
+                  style={{ width: "100%", height: "60vh", background: "rgba(0,0,0,0.2)", border: "none", color: T.whiteOff, padding: 20, fontSize: 13, outline: "none", resize: "none", lineHeight: 1.6, fontFamily: "monospace" }}
+                  placeholder="Código HTML del mensaje..."
+                />
+              ) : (
+                <div style={{ width: "100%", height: "60vh", background: "#fff", overflowY: "auto" }}>
+                  <VisualEditor html={f.cuerpo} onChange={(html) => setF({ ...f, cuerpo: html })} onSelectionChange={checkStyles} style={{ fontSize: 14 }} />
+                </div>
+              )}
+              {adjuntosSubiendo && <div style={{ position: "absolute", bottom: 12, right: 12, fontSize: 10, color: T.teal, fontWeight: 700 }}>Subiendo archivos...</div>}
+            </div>
+          </div>
 
           {adjuntosLocal.length > 0 && (
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
@@ -888,11 +885,11 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
       <Modal open={showPreviewCompose} onClose={() => setShowPreviewCompose(false)} title="Vista Previa del Mensaje" width={800}>
         <div style={{ background: "#fff", borderRadius: 12, padding: 0, overflow: "hidden", border: `1px solid ${T.border}` }}>
           {f.tipo === "html" ? (
-             <iframe
-               title="Preview Compose"
-               srcDoc={f.cuerpo}
-               style={{ width: "100%", height: "500px", border: "none" }}
-             />
+            <iframe
+              title="Preview Compose"
+              srcDoc={f.cuerpo}
+              style={{ width: "100%", height: "500px", border: "none" }}
+            />
           ) : (
             <div style={{ padding: 40, color: "#1e293b", whiteSpace: "pre-wrap", minHeight: 300, fontFamily: "sans-serif" }}>
               {f.cuerpo}
