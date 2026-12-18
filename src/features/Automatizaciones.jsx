@@ -288,7 +288,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
         </div>
 
         {/* CUERPO EN 2 COLUMNAS */}
-        <div style={{ display: "grid", gridTemplateColumns: "1.15fr 1fr", gap: 14, alignItems: "start" }}>
+        <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.15fr 1fr", gap: 14, alignItems: "start" }}>
           {/* COLUMNA IZQUIERDA: ACCIÓN */}
           <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "16px 18px", display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingBottom: 10, borderBottom: `1px solid ${T.border}` }}>
@@ -310,7 +310,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
               <Campo label="Nombre de la regla">
                 <Inp value={editRule.nombre} onChange={e => setEditRule({ ...editRule, nombre: e.target.value })} />
               </Campo>
@@ -895,8 +895,8 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
 
       {/* CATÁLOGO DE REGLAS FUNCIONALES */}
       <Modal open={showAdd} onClose={() => setShowAdd(false)} title="Agregar Automatización" width={760}>
-        <div style={{ display: "flex", height: 420, margin: "-16px -20px" }}>
-          <div style={{ width: 220, background: T.bg0, borderRight: `1px solid ${T.border}`, padding: "12px 0", overflowY: "auto", flexShrink: 0 }}>
+        <div className="crm-split-mobile" style={{ display: "flex", height: 420, margin: "-16px -20px" }}>
+          <div className="crm-split-mobile-side" style={{ width: 220, background: T.bg0, borderRight: `1px solid ${T.border}`, padding: "12px 0", overflowY: "auto", flexShrink: 0 }}>
             <div style={{ padding: "0 12px 12px" }}>
               <Inp value={q} onChange={e => setQ(e.target.value)} placeholder="Filtrar acción..." />
             </div>

@@ -302,14 +302,15 @@ export const Campo = ({ label, children, col = 1, style = {} }) => (
 
 export const Modal = ({ open, onClose, title, children, width = 640, zIndex = 90000 }) => {
   if (!open) return null;
+  const widthCss = typeof width === "number" ? `${width}px` : width;
   return createPortal(
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.7)", backdropFilter: "blur(12px)", zIndex, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .3s" }}>
-      <div onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, width: "100%", maxWidth: `min(${width}px, 94vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-premium)", animation: "slideIn .2s ease-out" }}>
-        <div style={{ padding: "20px 28px", borderBottom: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", flexShrink: 0 }}>
-          <span style={{ fontWeight: 800, fontSize: 18, color: T.white, letterSpacing: "-.02em" }}>{title}</span>
-          <button onClick={onClose} style={{ background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, cursor: "pointer", padding: 8, borderRadius: 10, display: "flex", transition: "all .2s" }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; }} onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; }}><Ico k="x" size={20} /></button>
+    <div className="crm-modal-backdrop" onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.7)", backdropFilter: "blur(12px)", zIndex, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .3s" }}>
+      <div className="crm-modal-box" onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, width: "100%", maxWidth: `min(${widthCss}, 96vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-premium)", animation: "slideIn .2s ease-out" }}>
+        <div className="crm-modal-header" style={{ padding: "18px 24px", borderBottom: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexShrink: 0 }}>
+          <span style={{ fontWeight: 700, fontSize: 16, color: T.white, letterSpacing: "-.02em", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{title}</span>
+          <button onClick={onClose} style={{ background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, cursor: "pointer", padding: 6, borderRadius: 8, display: "flex", flexShrink: 0, transition: "all .2s" }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; }} onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; }}><Ico k="x" size={18} /></button>
         </div>
-        <div style={{ padding: 28, overflowY: "auto", flex: 1 }}>{children}</div>
+        <div className="crm-modal-body" style={{ padding: 24, overflowY: "auto", flex: 1 }}>{children}</div>
       </div>
     </div>,
     document.body
@@ -389,8 +390,9 @@ export const SidePanel = ({ open, onClose, title, children, width = "75%" }) => 
   );
 };
 
-export const Tarjeta = ({ children, style = {}, onClick, brillo }) => (
-  <div onClick={onClick} 
+export const Tarjeta = ({ children, style = {}, onClick, brillo, className = "" }) => (
+  <div onClick={onClick}
+    className={`crm-card ${className}`.trim()}
     onMouseEnter={e => { 
       if (!onClick) return;
       e.currentTarget.style.boxShadow = "var(--shadow-md)"; 
@@ -416,7 +418,7 @@ export const Tarjeta = ({ children, style = {}, onClick, brillo }) => (
 );
 
 export const KPI = ({ label, value, sub, color = T.teal, icon, style = {} }) => (
-  <Tarjeta style={{ padding: "14px 16px", flex: 1, minWidth: 160, ...style }}>
+  <Tarjeta style={{ padding: "14px 16px", flex: 1, minWidth: 138, ...style }}>
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", position: "relative", zIndex: 1, gap: 8 }}>
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 6, lineHeight: 1.2 }}>{label}</div>
@@ -511,10 +513,10 @@ export const EncabezadoSeccion = ({ title, sub, actions }) => (
 );
 
 export const ControlSegmentado = ({ options, value, onChange }) => (
-  <div style={{ display: "flex", background: T.bg3, borderRadius: 8, padding: 3, gap: 2 }}>
+  <div className="crm-no-scrollbar" style={{ display: "flex", background: T.bg3, borderRadius: 8, padding: 3, gap: 2, maxWidth: "100%", overflowX: "auto" }}>
     {options.map(o => (
       <button key={o.value} onClick={() => onChange(o.value)}
-        style={{ background: value === o.value ? T.bg1 : "transparent", color: value === o.value ? T.white : T.whiteDim, border: "none", boxShadow: value === o.value ? "0 1px 2px rgba(0,0,0,0.05)" : "none", borderRadius: 6, padding: "6px 14px", fontSize: 12, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, fontFamily: "inherit", transition: "all .15s" }}>
+        style={{ background: value === o.value ? T.bg1 : "transparent", color: value === o.value ? T.white : T.whiteDim, border: "none", boxShadow: value === o.value ? "0 1px 2px rgba(0,0,0,0.05)" : "none", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 5, fontFamily: "inherit", transition: "all .15s", whiteSpace: "nowrap", flexShrink: 0 }}>
         {o.icon && <Ico k={o.icon} size={14} style={{ color: value === o.value ? T.teal : "inherit" }} />}{o.label}
       </button>
     ))}

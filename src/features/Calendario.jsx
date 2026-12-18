@@ -105,8 +105,8 @@ export const Calendario = ({ db }) => {
     <div>
       <EncabezadoSeccion title="Calendario Global" sub="Actividades, tareas y cierres de deals proyectados"
         actions={
-          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-            <span style={{ fontSize: 16, fontWeight: 800, color: T.teal, textTransform: "capitalize", minWidth: 150, textAlign: "right", marginRight: 16 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontSize: 15, fontWeight: 800, color: T.teal, textTransform: "capitalize", marginRight: 6 }}>
               {format(currentDate, dateFormat, { locale: es })}
             </span>
             <div style={{ display: "flex", background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, overflow: "hidden" }}>
@@ -129,16 +129,18 @@ export const Calendario = ({ db }) => {
         }
       />
 
-      <Tarjeta style={{ padding: 0, overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", background: T.bg2, borderBottom: `1px solid ${T.border}` }}>
-          {days.map(d => (
-            <div key={d} style={{ padding: "12px 0", textAlign: "center", fontSize: 12, fontWeight: 800, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", borderRight: `1px solid ${T.borderHi}` }}>
-              {d}
-            </div>
-          ))}
-        </div>
-        <div style={{ display: "flex", flexDirection: "column" }}>
-          {dayRows}
+      <Tarjeta className="crm-scroll-x" style={{ padding: 0 }}>
+        <div style={{ minWidth: 640 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", background: T.bg2, borderBottom: `1px solid ${T.border}` }}>
+            {days.map(d => (
+              <div key={d} style={{ padding: "12px 0", textAlign: "center", fontSize: 12, fontWeight: 800, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", borderRight: `1px solid ${T.borderHi}` }}>
+                {d}
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column" }}>
+            {dayRows}
+          </div>
         </div>
       </Tarjeta>
     </div>

@@ -10,6 +10,7 @@ import { OrganizacionesAdmin } from "./OrganizacionesAdmin";
 import { RenewalModal } from "../components/SubscriptionGuard";
 import { evaluateOrgAccess, addDaysISO, PLANTILLAS_MENSAJE, DEFAULT_SUSCRIPCION, formatFechaES } from "../utils/suscripcion";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 // Importamos el cliente de web sockets para comunicarse con el bot local
 import { io } from "socket.io-client";
@@ -40,6 +41,7 @@ const StyledQRCode = ({ raw_qr }) => {
 
 export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estadoSupa, esAdminGlobal, recargar }) => {
   const API_URL = getApiUrl(db);
+  const isMobile = useIsMobile(900);
 
   const [tab, setTab] = useState(localStorage.getItem("config_active_tab") || "perfil");
   const socketRef = useRef(null);
@@ -166,6 +168,11 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     meta_verify_token: ""
   });
   const [metaStep, setMetaStep] = useState(1);
+  const [verifyingMeta, setVerifyingMeta] = useState(false);
+  const [metaEditAcc, setMetaEditAcc] = useState(null);
+  const [fMetaEdit, setFMetaEdit] = useState({ meta_token: "", meta_phone_id: "", meta_verify_token: "" });
+  const [metaTestPhone, setMetaTestPhone] = useState("");
+  const [sendingMetaTest, setSendingMetaTest] = useState(false);
 
   useEffect(() => {
     const finalUrl = (fWaUrl && !fWaUrl.includes("ngrok")) ? fWaUrl : getApiUrl(db);
@@ -188,20 +195,29 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     registerChannels();
 
     socket.on('whatsapp_qr', ({ accountId, qr, raw_qr }) => {
-      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, raw_qr, ready: false } }));
+      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, raw_qr, ready: false, error: "" } }));
     });
 
-    socket.on('whatsapp_ready', ({ accountId, numero }) => {
-      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", raw_qr: "", ready: true } }));
-      sileo.success("✅ WhatsApp vinculado: " + (numero || accountId));
+    socket.on('whatsapp_ready', ({ accountId, numero, provider }) => {
+      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", raw_qr: "", ready: true, error: "", provider } }));
       setDb(prev => ({
         ...prev,
         whatsapp_accounts: (prev.whatsapp_accounts || []).map(a => a.id === accountId ? { ...a, estado: 'conectado', numero: numero || a.numero } : a)
       }));
     });
 
-    socket.on('whatsapp_disconnected', ({ accountId }) => {
-      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], ready: false, qr: "" } }));
+    socket.on('whatsapp_status', ({ accountId, ready, error, numero, provider }) => {
+      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], ready: Boolean(ready), error: error || "", provider } }));
+      if (ready && numero) {
+        setDb(prev => ({
+          ...prev,
+          whatsapp_accounts: (prev.whatsapp_accounts || []).map(a => a.id === accountId ? { ...a, estado: 'conectado', numero } : a)
+        }));
+      }
+    });
+
+    socket.on('whatsapp_disconnected', ({ accountId, error }) => {
+      setWaInstancesStatus(prev => ({ ...prev, [accountId]: { ...prev[accountId], ready: false, qr: "", error: error || "" } }));
     });
 
     // Pedir estado de todas las cuentas conocidas al montar
@@ -249,7 +265,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   };
 
   const agregarCuentaWA = async () => {
-    if (!fWAAccount.nombre) return sileo.error("Nombre del canal requerido");
+    if (!fWAAccount.nombre.trim()) return sileo.error("Nombre del canal requerido");
 
     // Evitar duplicados: verificar si ya existe un canal con el mismo nombre
     const nombreLower = fWAAccount.nombre.trim().toLowerCase();
@@ -258,6 +274,41 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     );
     if (yaExiste) return sileo.error(`Ya existe un canal llamado "${fWAAccount.nombre}". Usa un nombre diferente.`);
 
+    let verifiedPhoneId = fWAAccount.meta_phone_id.trim();
+    let verifiedNumero = null;
+    let verifiedName = "";
+    let autoResolvedWaba = false;
+
+    if (fWAAccount.provider === 'meta') {
+      if (!fWAAccount.meta_token.trim() || !verifiedPhoneId || !fWAAccount.meta_verify_token.trim()) {
+        return sileo.error("Completa Access Token, Phone Number ID y Verify Token.");
+      }
+      setVerifyingMeta(true);
+      try {
+        const res = await fetch(`${getApiUrl(db)}/api/whatsapp/meta/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            meta_token: fWAAccount.meta_token.trim(),
+            meta_phone_id: verifiedPhoneId
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Meta rechazó las credenciales proporcionadas.");
+        }
+        verifiedPhoneId = data.phoneId;
+        verifiedNumero = data.displayPhoneNumber || null;
+        verifiedName = data.verifiedName || "";
+        autoResolvedWaba = Boolean(data.autoResolvedFromWaba);
+      } catch (err) {
+        sileo.error(err.message || "No se pudo verificar la conexión con Meta API.");
+        setVerifyingMeta(false);
+        return;
+      }
+      setVerifyingMeta(false);
+    }
+
     const nueva = {
       id: uuid(),
       org_id: db.usuario?.org_id,
@@ -265,9 +316,10 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
       nombre: fWAAccount.nombre.trim(),
       acceso: fWAAccount.acceso,
       provider: fWAAccount.provider,
-      meta_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_token : null,
-      meta_phone_id: fWAAccount.provider === 'meta' ? fWAAccount.meta_phone_id : null,
-      meta_verify_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_verify_token : null,
+      meta_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_token.trim() : null,
+      meta_phone_id: fWAAccount.provider === 'meta' ? verifiedPhoneId : null,
+      meta_verify_token: fWAAccount.provider === 'meta' ? fWAAccount.meta_verify_token.trim() : null,
+      numero: verifiedNumero,
       activo: true,
       estado: fWAAccount.provider === 'meta' ? 'conectado' : 'desconectado'
     };
@@ -275,18 +327,106 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
     const { data: confirmado, error } = await guardarEnSupa("whatsapp_accounts", nueva);
 
     if (!error) {
-      window.emitCrmSync?.("crm_wa_account_updated", { action: "upsert", org_id: nueva.org_id, account: confirmado || nueva });
+      const accSaved = confirmado || nueva;
+      window.emitCrmSync?.("crm_wa_account_updated", { action: "upsert", org_id: nueva.org_id, account: accSaved });
       setShowWAModal(false);
       if (fWAAccount.provider === 'meta') {
-        sileo.success("✅ Canal Meta Creado. ¡Ya está conectado!");
+        socketRef.current?.emit('init_whatsapp_account', { accountId: accSaved.id, orgId: db.usuario?.org_id, force: true });
+        setWaInstancesStatus(prev => ({ ...prev, [accSaved.id]: { ready: true, error: "", provider: "meta" } }));
+        sileo.success(
+          `Meta Cloud API verificado y conectado (${verifiedNumero || verifiedPhoneId}${verifiedName ? ` · ${verifiedName}` : ""})${autoResolvedWaba ? ". Phone Number ID resuelto automáticamente." : "."}`
+        );
       } else {
-        sileo.success("✅ Canal creado. Ahora puedes vincularlo.");
+        sileo.success("Canal creado. Ahora puedes vincularlo con código QR.");
       }
       setFWAAccount({ nombre: "", acceso: "todos", provider: "wwebjs", meta_token: "", meta_phone_id: "", meta_verify_token: "" });
       setMetaStep(1);
     } else {
       console.error("Error guardando cuenta WA:", error);
       sileo.error(`Error: ${error?.message || "No se pudo guardar el canal"}`);
+    }
+  };
+
+  const abrirEditorMeta = (acc) => {
+    setMetaEditAcc(acc);
+    setFMetaEdit({
+      meta_token: acc.meta_token || "",
+      meta_phone_id: acc.meta_phone_id || "",
+      meta_verify_token: acc.meta_verify_token || ""
+    });
+    setMetaTestPhone("");
+  };
+
+  const guardarYVerificarMetaEdit = async () => {
+    if (!metaEditAcc) return;
+    if (!fMetaEdit.meta_token.trim() || !fMetaEdit.meta_phone_id.trim()) {
+      return sileo.error("Ingresa el Access Token y el Phone Number ID.");
+    }
+    setVerifyingMeta(true);
+    try {
+      const res = await fetch(`${getApiUrl(db)}/api/whatsapp/meta/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: metaEditAcc.id,
+          meta_token: fMetaEdit.meta_token.trim(),
+          meta_phone_id: fMetaEdit.meta_phone_id.trim(),
+          meta_verify_token: fMetaEdit.meta_verify_token.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Meta rechazó las credenciales.");
+
+      const updated = {
+        ...metaEditAcc,
+        meta_token: fMetaEdit.meta_token.trim(),
+        meta_phone_id: data.phoneId,
+        meta_verify_token: fMetaEdit.meta_verify_token.trim() || metaEditAcc.meta_verify_token,
+        numero: data.displayPhoneNumber || metaEditAcc.numero,
+        estado: "conectado"
+      };
+      setDb(prev => ({
+        ...prev,
+        whatsapp_accounts: (prev.whatsapp_accounts || []).map(a => a.id === updated.id ? updated : a)
+      }));
+      setMetaEditAcc(updated);
+      setFMetaEdit(f => ({ ...f, meta_phone_id: data.phoneId }));
+      setWaInstancesStatus(prev => ({ ...prev, [updated.id]: { ready: true, error: "", provider: "meta" } }));
+      window.emitCrmSync?.("crm_wa_account_updated", { action: "upsert", org_id: updated.org_id || db.usuario?.org_id, account: updated });
+      sileo.success(`Conectado con Meta Cloud API (${data.displayPhoneNumber || data.phoneId}${data.verifiedName ? ` · ${data.verifiedName}` : ""}).`);
+    } catch (err) {
+      setWaInstancesStatus(prev => ({ ...prev, [metaEditAcc.id]: { ready: false, error: err.message, provider: "meta" } }));
+      sileo.error(err.message);
+    } finally {
+      setVerifyingMeta(false);
+    }
+  };
+
+  const enviarPruebaMetaTemplate = async () => {
+    if (!metaEditAcc) return;
+    const cleanPhone = metaTestPhone.replace(/\D/g, "");
+    if (!cleanPhone || cleanPhone.length < 8) {
+      return sileo.error("Ingresa un número de WhatsApp con código de país (ej. 593969930639).");
+    }
+    setSendingMetaTest(true);
+    try {
+      const res = await fetch(`${getApiUrl(db)}/api/whatsapp/meta/test-template`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: metaEditAcc.id,
+          to: cleanPhone,
+          templateName: "hello_world",
+          languageCode: "en_US"
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "Meta no permitió el envío de prueba.");
+      sileo.success(`Plantilla hello_world enviada a +${cleanPhone}. Revisa tu WhatsApp.`);
+    } catch (err) {
+      sileo.error(err.message);
+    } finally {
+      setSendingMetaTest(false);
     }
   };
 
@@ -970,24 +1110,44 @@ BEGIN
 END $$;`;
 
   return (
-    <div style={{ display: "flex", gap: 32, alignItems: "flex-start", minHeight: "80vh" }}>
+    <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", gap: isMobile ? 12 : 32, alignItems: isMobile ? "stretch" : "flex-start", minHeight: isMobile ? "auto" : "80vh" }}>
 
-      <div style={{ width: 240, display: "flex", flexDirection: "column", gap: 4, flexShrink: 0, position: "sticky", top: 0 }}>
-        <EncabezadoSeccion title="Ajustes CRM" sub="Administración Global" />
-        {TABS.map(opt => {
-          const act = tab === opt.id;
-          return (
-            <button key={opt.id} onClick={() => setTab(opt.id)}
-              style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 14px", borderRadius: 8, border: "none", background: act ? T.tealSoft : "transparent", color: act ? T.teal : T.whiteDim, fontWeight: act ? 700 : 500, cursor: "pointer", transition: "all .2s", fontFamily: "inherit", textAlign: "left" }}>
-              <Ico k={opt.icon} size={16} />
-              {opt.label}
-              {act && <div style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: T.teal, boxShadow: `0 0 10px ${T.teal}` }} />}
-            </button>
-          );
-        })}
+      <div style={isMobile
+        ? { width: "100%", display: "flex", flexDirection: "column", gap: 6, flexShrink: 0 }
+        : { width: 240, display: "flex", flexDirection: "column", gap: 4, flexShrink: 0, position: "sticky", top: 0 }
+      }>
+        {!isMobile && <EncabezadoSeccion title="Ajustes CRM" sub="Administración Global" />}
+        <div className={isMobile ? "crm-no-scrollbar" : ""} style={isMobile
+          ? { display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, WebkitOverflowScrolling: "touch" }
+          : { display: "flex", flexDirection: "column", gap: 4 }
+        }>
+          {TABS.map(opt => {
+            const act = tab === opt.id;
+            return (
+              <button key={opt.id} onClick={() => setTab(opt.id)}
+                style={{
+                  display: "flex", alignItems: "center", gap: isMobile ? 7 : 12,
+                  padding: isMobile ? "8px 12px" : "11px 14px",
+                  borderRadius: 8,
+                  border: isMobile ? `1px solid ${act ? T.teal : T.border}` : "none",
+                  background: act ? (isMobile ? T.teal : T.tealSoft) : (isMobile ? T.bg1 : "transparent"),
+                  color: act ? (isMobile ? T.btnText : T.teal) : T.whiteDim,
+                  fontWeight: act ? 700 : 500,
+                  fontSize: isMobile ? 12 : 13,
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
+                  cursor: "pointer", transition: "all .2s", fontFamily: "inherit", textAlign: "left"
+                }}>
+                <Ico k={opt.icon} size={isMobile ? 14 : 16} />
+                {opt.label}
+                {!isMobile && act && <div style={{ marginLeft: "auto", width: 6, height: 6, borderRadius: "50%", background: T.teal, boxShadow: `0 0 10px ${T.teal}` }} />}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div style={{ flex: 1, maxWidth: 900, animation: "fadeIn .3s" }}>
+      <div style={{ flex: 1, minWidth: 0, width: "100%", maxWidth: 900, animation: "fadeIn .3s" }}>
         {tab === "apariencia" && (
           <Tarjeta style={{ padding: 28 }}>
             <div style={{ fontSize: 16, fontWeight: 700, color: T.white, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}>
@@ -1064,7 +1224,7 @@ END $$;`;
 
           return (
             <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-              <div style={{ padding: "22px 24px", borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
+              <div style={{ padding: isMobile ? "16px" : "22px 24px", borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 16 }}>
                 <div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
                     <span style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".06em" }}>Plan Actual</span>
@@ -1097,7 +1257,7 @@ END $$;`;
                 <div style={{ fontSize: 14, fontWeight: 700, color: T.white, marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
                   <Ico k="chart" size={16} style={{ color: T.teal }} /> Uso Actual de Recursos
                 </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 32px" }}>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0 32px" }}>
                   <UsageBar label="Usuarios" actual={usage.usuarios?.actual || 0} limite={usage.usuarios?.limite || 10} icon="users" />
                   <UsageBar label="Canales WhatsApp" actual={usage.whatsapp?.actual || 0} limite={usage.whatsapp?.limite || 2} icon="phone" />
                   <UsageBar label="Contactos" actual={usage.contactos?.actual || 0} limite={usage.contactos?.limite || 500} icon="user" />
@@ -1110,7 +1270,7 @@ END $$;`;
               <div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: T.white, marginBottom: 4 }}>Planes Disponibles</div>
                 <div style={{ fontSize: 12, color: T.whiteDim, marginBottom: 14 }}>Actualiza o renueva tu plan para ampliar los recursos de tu organización.</div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 14 }}>
+                <div className="crm-grid-3-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 14 }}>
                   {ORDEN_PLANES.map((pid, idx) => {
                     const meta = PLAN_META[pid];
                     const esCurrent = pid === planActualId;
@@ -1154,8 +1314,8 @@ END $$;`;
         })()}
 
         {tab === "wa_channels" && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 24, alignItems: "center" }}>
+          <Tarjeta style={{ padding: isMobile ? 16 : 32 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 20, alignItems: "center", flexWrap: "wrap", gap: 10 }}>
               <div style={{ fontSize: 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}>
                 <Ico k="phone" size={24} style={{ color: "#25D366" }} /> Canales de WhatsApp Multi-User
               </div>
@@ -1197,11 +1357,20 @@ END $$;`;
                       window.emitCrmSync?.("crm_wa_account_updated", { action: "upsert", org_id: updated.org_id || db.usuario?.org_id, account: updated });
                       sileo.success(nuevoAcceso === 'todos' ? "Canal cambiado a Público (Todos)" : "Canal cambiado a Personal (Solo tú y admins)");
                     };
+                    const isMeta = acc.provider === 'meta';
+                    const isOnline = isMeta ? (status.ready === true || (status.ready !== false && acc.estado === 'conectado' && !status.error)) : (status.ready || acc.estado === 'conectado');
                     return (
                       <tr key={acc.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
                         <Celda>
-                          <div style={{ fontWeight: 700, color: T.white }}>{acc.nombre}</div>
-                          <div style={{ fontSize: 11, color: T.whiteDim }}>{acc.numero || "Número no vinculado"}</div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span style={{ fontWeight: 700, color: T.white }}>{acc.nombre}</span>
+                            <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 4, background: T.bg2, border: `1px solid ${T.border}`, color: T.whiteDim }}>
+                              {isMeta ? "Meta Cloud API" : "WhatsApp QR"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 2 }}>
+                            {acc.numero || (isMeta ? `Phone ID: ${acc.meta_phone_id || "Sin configurar"}` : "Número no vinculado")}
+                          </div>
                         </Celda>
                         <Celda>
                           <button
@@ -1218,14 +1387,16 @@ END $$;`;
                           </button>
                         </Celda>
                         <Celda>
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <div style={{ width: 8, height: 8, borderRadius: "50%", background: status.ready || acc.estado === 'conectado' ? T.green : T.red, boxShadow: status.ready || acc.estado === 'conectado' ? `0 0 10px ${T.green}` : "none" }} />
-                            <span style={{ fontSize: 12, color: T.white }}>{status.ready || acc.estado === 'conectado' ? 'Conectado' : 'Desconectado'}</span>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }} title={status.error || ""}>
+                            <div style={{ width: 8, height: 8, borderRadius: "50%", background: isOnline ? T.green : T.red, boxShadow: isOnline ? `0 0 8px ${T.green}` : "none" }} />
+                            <span style={{ fontSize: 12, color: status.error ? T.red : T.white }}>
+                              {isOnline ? 'Conectado' : status.error ? 'Error de token / ID' : 'Desconectado'}
+                            </span>
                           </div>
                         </Celda>
                         <Celda align="right">
-                          <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", alignItems: "center" }}>
-                            {status.qr && !status.ready && acc.estado !== 'conectado' && (
+                          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", alignItems: "center" }}>
+                            {!isMeta && status.qr && !status.ready && acc.estado !== 'conectado' && (
                               <div
                                 style={{ background: "#FFF", padding: 6, borderRadius: 10, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.2)", transition: "all .2s" }}
                                 onMouseEnter={e => e.currentTarget.style.transform = "scale(1.1)"}
@@ -1235,7 +1406,11 @@ END $$;`;
                                 <img src={status.qr} style={{ width: 44, height: 44, display: "block" }} title="Ampliar QR" />
                               </div>
                             )}
-                            {puedeGestionar && (!status.ready ? (
+                            {puedeGestionar && (isMeta ? (
+                              <Btn size="sm" variant="secundario" onClick={() => abrirEditorMeta(acc)} style={{ fontSize: 11.5, padding: "5px 10px" }}>
+                                Configurar / Probar
+                              </Btn>
+                            ) : !status.ready ? (
                               <Btn size="sm" variant="fantasma" onClick={() => vincularWA(acc.id)} style={{ color: T.teal, fontWeight: 800 }}>
                                 {status.qr ? 'Ver QR' : 'Vincular'}
                               </Btn>
@@ -1277,7 +1452,7 @@ END $$;`;
         {tab === "recordatorios" && (
           <Tarjeta style={{ padding: 32 }}>
             <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><Ico k="bell" size={24} style={{ color: T.amber }} /> Recordatorios Inteligentes</div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 32 }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 32 }}>
               <div style={{ padding: 24, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 12 }}>
                 <div style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 4 }}>Deal Sin Actividad</div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -1302,10 +1477,10 @@ END $$;`;
         )}
 
         {tab === "perfil" && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Ico k="user" size={24} style={{ color: T.teal }} /> Preferencias de Cuenta</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
-              <div style={{ display: "flex", gap: 24, padding: 24, background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, alignItems: "center" }}>
+          <Tarjeta style={{ padding: isMobile ? 16 : 32 }}>
+            <div style={{ fontSize: isMobile ? 17 : 20, fontWeight: 800, color: T.white, marginBottom: 20, display: "flex", alignItems: "center", gap: 10 }}><Ico k="user" size={22} style={{ color: T.teal }} /> Preferencias de Cuenta</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+              <div style={{ display: "flex", gap: 18, padding: isMobile ? 16 : 24, background: T.bg2, borderRadius: 16, border: `1px solid ${T.borderHi}`, alignItems: "center", flexWrap: "wrap" }}>
                 <input type="file" ref={profilePicRef} accept="image/*" style={{ display: "none" }} onChange={handleProfilePicChange} />
                 <div style={{ position: "relative", cursor: "pointer" }} onClick={() => profilePicRef.current?.click()}>
                   {db.usuario?.profilePic ? <img src={db.usuario.profilePic} style={{ width: 100, height: 100, borderRadius: "50%", objectFit: "cover", border: `3px solid ${T.teal}` }} /> : <div style={{ width: 100, height: 100, borderRadius: "50%", background: T.tealSoft, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 32, fontWeight: 800, color: T.teal }}>{fPerfil.name?.[0]}</div>}
@@ -1316,15 +1491,15 @@ END $$;`;
                   <div style={{ fontSize: 13, color: T.whiteDim, marginTop: 4 }}>Haz clic para actualizar tu foto de perfil. Máximo 5MB.</div>
                 </div>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
+              <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
                 <Campo label="Nombre Completo"><Inp value={fPerfil.name} onChange={e => setFPerfil({ ...fPerfil, name: e.target.value })} style={{ fontSize: 15 }} /></Campo>
                 <Campo label="Email"><Inp value={fPerfil.email} disabled style={{ fontSize: 15 }} /></Campo>
               </div>
               <Btn onClick={guardarPerfil}>Guardar Perfil</Btn>
 
-              <div style={{ marginTop: 10, paddingTop: 32, borderTop: `1px solid ${T.borderHi}` }}>
-                <div style={{ fontWeight: 800, color: T.white, marginBottom: 20, fontSize: 18 }}>Seguridad de Acceso</div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
+              <div style={{ marginTop: 10, paddingTop: 24, borderTop: `1px solid ${T.borderHi}` }}>
+                <div style={{ fontWeight: 800, color: T.white, marginBottom: 16, fontSize: 18 }}>Seguridad de Acceso</div>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
                   <Campo label="Nueva Contraseña"><Inp type="password" value={fPassword.nueva} onChange={e => setFPassword({ ...fPassword, nueva: e.target.value })} style={{ fontSize: 15 }} /></Campo>
                   <Campo label="Confirmar"><Inp type="password" value={fPassword.confirmar} onChange={e => setFPassword({ ...fPassword, confirmar: e.target.value })} style={{ fontSize: 15 }} /></Campo>
                 </div>
@@ -1365,10 +1540,10 @@ END $$;`;
         )}
 
         {tab === "usuarios" && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 32, alignItems: "center" }}>
+          <Tarjeta style={{ padding: isMobile ? 16 : 32 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 24, alignItems: "center", flexWrap: "wrap", gap: 12 }}>
               <div>
-                <div style={{ fontSize: 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}><Ico k="users" size={24} style={{ color: T.teal }} /> Identity & Access (IAM)</div>
+                <div style={{ fontSize: isMobile ? 17 : 20, fontWeight: 800, color: T.white, display: "flex", alignItems: "center", gap: 10 }}><Ico k="users" size={22} style={{ color: T.teal }} /> Identity & Access (IAM)</div>
                 <div style={{ fontSize: 13, color: T.whiteDim, marginTop: 4 }}>Control de roles segmentado por organización (RBAC).</div>
               </div>
               <Btn onClick={() => {
@@ -1376,7 +1551,7 @@ END $$;`;
                 setShowUserModal(true);
               }} style={{ background: T.teal, color: T.btnText }}><Ico k="plus" size={16} /> Provisionar</Btn>
             </div>
-            <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
+            <div className="crm-scroll-x" style={{ borderRadius: 14, border: `1px solid ${T.borderHi}` }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <CabeceraTabla cols={["Colaborador / Email", "Jerarquía (Rol)", "WA", "Health", ""]} />
                 <tbody>
@@ -1416,8 +1591,8 @@ END $$;`;
         )}
 
         {tab === "email" && (
-          <Tarjeta style={{ padding: 24 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
+          <Tarjeta style={{ padding: isMobile ? 16 : 24 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 20, paddingBottom: 14, borderBottom: `1px solid ${T.border}` }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <div style={{ width: 32, height: 32, borderRadius: 6, background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center" }}>
                   <Ico k="mail" size={16} />
@@ -1463,7 +1638,7 @@ END $$;`;
                       const isMS = acc.provider === 'azure' || acc.smtp_host?.includes('outlook') || acc.smtp_host?.includes('office365');
                       const providerLabel = isGoogle ? 'Google Workspace' : isMS ? 'Microsoft 365 / Outlook' : 'SMTP / IMAP';
                       return (
-                        <div key={acc.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "12px 16px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8 }}>
+                        <div key={acc.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, padding: "12px 14px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                             <div style={{ width: 38, height: 38, borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                               {isGoogle ? <GoogleSvg size={20} /> : isMS ? <MicrosoftSvg size={19} /> : <Ico k="mail" size={17} style={{ color: T.white }} />}
@@ -1491,7 +1666,7 @@ END $$;`;
 
                     <div style={{ marginTop: 8, paddingTop: 16, borderTop: `1px solid ${T.border}` }}>
                       <div style={{ fontSize: 11.5, fontWeight: 600, color: T.whiteDim, marginBottom: 10 }}>Agregar otra cuenta</div>
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+                      <div className="crm-grid-3-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
                         <div onClick={() => {
                           if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
                           handleConnectEmail('google');
@@ -1545,7 +1720,7 @@ END $$;`;
                   <div style={{ fontSize: 12.5, color: T.whiteDim, marginBottom: 16 }}>
                     Selecciona tu proveedor para enviar y recibir correos directamente desde el CRM.
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
+                  <div className="crm-grid-3-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12 }}>
                     <div onClick={() => {
                       if (!checkPlanLimit(db, "emails")) return sileo.error(getPlanLimitError("cuentas de correo por usuario"));
                       handleConnectEmail('google');
@@ -1603,7 +1778,7 @@ END $$;`;
             <div style={{ fontSize: 14, color: T.whiteDim, marginBottom: 28 }}>Puerta de enlace segura para integraciones programáticas con Zapier, Make, etc.</div>
             <div style={{ padding: 24, background: T.bg2, border: `1px solid ${T.tealSoft}`, borderRadius: 16 }}>
               <div style={{ fontSize: 12, color: T.teal, fontWeight: 800, marginBottom: 12, textTransform: "uppercase", letterSpacing: 1 }}>Private Bearer Auth Token (v2.0)</div>
-              <div style={{ display: "flex", gap: 12 }}>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                 <Inp value={db.api_settings?.[0]?.api_token || "Token no configurado..."} readOnly style={{ flex: 1, fontFamily: "monospace", color: T.teal, background: T.bg1, fontSize: 14 }} />
                 <Btn variant="secundario" onClick={copiarToken} style={{ minWidth: 80 }}>Copy</Btn>
                 <Btn variant="peligro" onClick={rotateApiToken} disabled={cargandoApi} style={{ minWidth: 100 }}>Rotate Access</Btn>
@@ -1672,7 +1847,7 @@ END $$;`;
           <Tarjeta style={{ padding: 32 }}>
             <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><Ico k="eye" size={24} style={{ color: T.amber }} /> Security Operations Center (SOC)</div>
             <div style={{ marginBottom: 24, fontSize: 14, color: T.whiteDim }}>Logs de auditoría global y monitorización de amenazas (Últimas 24h).</div>
-            <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
+            <div className="crm-scroll-x" style={{ borderRadius: 14, border: `1px solid ${T.borderHi}` }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, fontFamily: "monospace" }}>
                 <CabeceraTabla cols={["Time (UTC)", "Nivel", "Evento Administrativo", "Ubicación / IP"]} />
                 <tbody>
@@ -1791,7 +1966,7 @@ END $$;`;
           <Campo label="Identificador Único (Slug)">
             <Inp value={fOrg.slug} onChange={e => setFOrg(p => ({ ...p, slug: e.target.value }))} disabled />
           </Campo>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <Campo label="Plan inicial">
               <Sel value={fOrg.plan || "estandar"} onChange={e => setFOrg(p => ({ ...p, plan: e.target.value }))}>
                 <option value="estandar">Estándar ($79/mes)</option>
@@ -1921,7 +2096,7 @@ END $$;`;
       {showUserListModal && orgAuditada && (
         <Modal open title={`Panel de Auditoría: ${orgAuditada.nombre}`} onClose={() => setShowUserListModal(false)} width={640}>
           <div style={{ marginBottom: 20, fontSize: 13, color: T.whiteDim }}>Lista oficial de colaboradores vinculados a este tenant.</div>
-          <div style={{ borderRadius: 14, border: `1px solid ${T.borderHi}`, overflow: "hidden" }}>
+          <div className="crm-scroll-x" style={{ borderRadius: 14, border: `1px solid ${T.borderHi}` }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <CabeceraTabla cols={["Colaborador", "Nivel", "Estado Global"]} />
               <tbody>
@@ -2003,14 +2178,14 @@ END $$;`;
                 </p>
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  <Campo label="Access Token (Permanente)">
-                    <Inp placeholder="EAAI..." value={fWAAccount.meta_token} onChange={e => setFWAAccount({ ...fWAAccount, meta_token: e.target.value })} />
+                  <Campo label="Access Token (Temporal o Permanente)">
+                    <Inp placeholder="EAA..." value={fWAAccount.meta_token} onChange={e => setFWAAccount({ ...fWAAccount, meta_token: e.target.value })} />
                   </Campo>
-                  <Campo label="Identificador de Número de Teléfono (Phone ID)">
-                    <Inp placeholder="1234567890" value={fWAAccount.meta_phone_id} onChange={e => setFWAAccount({ ...fWAAccount, meta_phone_id: e.target.value })} />
+                  <Campo label="Phone Number ID (Identificador de número de teléfono)">
+                    <Inp placeholder="Ej: 1577628928767895" value={fWAAccount.meta_phone_id} onChange={e => setFWAAccount({ ...fWAAccount, meta_phone_id: e.target.value })} />
                   </Campo>
-                  <Campo label="Crea un Verify Token (Invéntate una contraseña)">
-                    <Inp placeholder="ejemplo: mi_empresa_123" value={fWAAccount.meta_verify_token} onChange={e => setFWAAccount({ ...fWAAccount, meta_verify_token: e.target.value })} />
+                  <Campo label="Verify Token para el Webhook (contraseña a tu elección)">
+                    <Inp placeholder="Ej: mi_empresa_2026" value={fWAAccount.meta_verify_token} onChange={e => setFWAAccount({ ...fWAAccount, meta_verify_token: e.target.value })} />
                   </Campo>
                 </div>
               </div>
@@ -2044,13 +2219,111 @@ END $$;`;
               </div>
 
               <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
-                <Btn variant="secundario" onClick={() => setMetaStep(2)} full>Atrás</Btn>
-                <Btn variant="primario" onClick={agregarCuentaWA} full style={{ background: T.teal, color: T.btnText }}>Finalizar y Conectar ✅</Btn>
+                <Btn variant="secundario" onClick={() => setMetaStep(2)} full disabled={verifyingMeta}>Atrás</Btn>
+                <Btn variant="primario" onClick={agregarCuentaWA} full disabled={verifyingMeta} style={{ background: T.teal, color: T.btnText }}>
+                  {verifyingMeta ? "Verificando con Meta..." : "Verificar y Conectar"}
+                </Btn>
               </div>
             </>
           )}
         </div>
       </Modal>
+
+      {metaEditAcc && (
+        <Modal open onClose={() => setMetaEditAcc(null)} title={`Meta Cloud API — ${metaEditAcc.nombre}`} width={560}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div style={{ padding: "10px 14px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white }}>
+                  Número vinculado: {metaEditAcc.numero || "Pendiente de verificar"}
+                </div>
+                <div style={{ fontSize: 11.5, color: waInstancesStatus[metaEditAcc.id]?.error ? T.red : T.whiteDim, marginTop: 2 }}>
+                  {waInstancesStatus[metaEditAcc.id]?.error
+                    ? waInstancesStatus[metaEditAcc.id].error
+                    : "API Oficial de WhatsApp Business (Graph v21.0)"}
+                </div>
+              </div>
+              <span style={{
+                fontSize: 11, fontWeight: 700, padding: "3px 9px", borderRadius: 99,
+                background: waInstancesStatus[metaEditAcc.id]?.ready ? T.greenS : T.redS,
+                color: waInstancesStatus[metaEditAcc.id]?.ready ? T.green : T.red,
+                flexShrink: 0
+              }}>
+                {waInstancesStatus[metaEditAcc.id]?.ready ? "En línea" : "Sin verificar"}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <Campo label="Access Token de Meta">
+                <Inp
+                  value={fMetaEdit.meta_token}
+                  onChange={e => setFMetaEdit(f => ({ ...f, meta_token: e.target.value }))}
+                  placeholder="EAA..."
+                />
+              </Campo>
+              <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <Campo label="Phone Number ID">
+                  <Inp
+                    value={fMetaEdit.meta_phone_id}
+                    onChange={e => setFMetaEdit(f => ({ ...f, meta_phone_id: e.target.value }))}
+                    placeholder="Ej: 1577628928767895"
+                  />
+                </Campo>
+                <Campo label="Verify Token (Webhook)">
+                  <Inp
+                    value={fMetaEdit.meta_verify_token}
+                    onChange={e => setFMetaEdit(f => ({ ...f, meta_verify_token: e.target.value }))}
+                    placeholder="Dilan_1997"
+                  />
+                </Campo>
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <Btn variant="primario" size="sm" onClick={guardarYVerificarMetaEdit} disabled={verifyingMeta}>
+                  {verifyingMeta ? "Verificando con Meta..." : "Verificar y Guardar Credenciales"}
+                </Btn>
+              </div>
+            </div>
+
+            <div style={{ padding: 12, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>
+                Webhook para recibir mensajes entrantes en tiempo real
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <Inp readOnly value={`${getApiUrl(db)}/webhook/meta`} style={{ fontFamily: "monospace", fontSize: 12 }} />
+                <Btn
+                  variant="secundario"
+                  size="sm"
+                  onClick={() => { navigator.clipboard.writeText(`${getApiUrl(db)}/webhook/meta`); sileo.success("URL de Webhook copiada"); }}
+                >
+                  Copiar URL
+                </Btn>
+              </div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim, lineHeight: 1.45 }}>
+                En <strong>Meta Developers → WhatsApp → Configuración → Webhook</strong> pega esta URL, escribe tu <strong>Verify Token</strong> (<code>{fMetaEdit.meta_verify_token || metaEditAcc.meta_verify_token}</code>) y suscríbete al campo <strong>messages</strong>.
+              </div>
+            </div>
+
+            <div style={{ padding: 12, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>
+                Prueba rápida de envío (Plantilla hello_world)
+              </div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim, lineHeight: 1.45 }}>
+                Con números de prueba de Meta, agrega primero tu teléfono en la lista <strong>"Para"</strong> de Meta Developers y envía una plantilla para iniciar la ventana de 24h.
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <Inp
+                  value={metaTestPhone}
+                  onChange={e => setMetaTestPhone(e.target.value)}
+                  placeholder="Ej: 593969930639"
+                />
+                <Btn variant="primario" size="sm" onClick={enviarPruebaMetaTemplate} disabled={sendingMetaTest} style={{ whiteSpace: "nowrap" }}>
+                  {sendingMetaTest ? "Enviando..." : "Enviar prueba"}
+                </Btn>
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       <Modal open={showQRModal} onClose={() => setShowQRModal(false)} title={`Vincular: ${currentAccountQR?.nombre || 'Canal'}`}>
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 24, padding: "10px 0" }}>

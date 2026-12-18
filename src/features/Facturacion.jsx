@@ -252,7 +252,7 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
       />
 
       {/* KPIs */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 16 }}>
+      <div className="crm-grid-4-mobile-2" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 12 }}>
         <KPI label="Total Facturado (pagado)" value={money(totalPagadas)} color={T.green} icon="dollar" />
         <KPI label="Facturas Emitidas" value={totalEmitidas} color={T.teal} icon="note" />
         <KPI label="Pendientes de Pago" value={totalPendientes} color="#F59E0B" icon="bell" />
@@ -262,8 +262,8 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
       {/* Filtros */}
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         <input value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="🔍 Buscar por número o cliente..."
-          style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "9px 14px", fontSize: 13, color: T.white, outline: "none", width: 260, fontFamily: "inherit" }} />
-        <div style={{ display: "flex", gap: 6 }}>
+          style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "9px 14px", fontSize: 13, color: T.white, outline: "none", width: "min(260px, 100%)", flex: "1 1 200px", fontFamily: "inherit" }} />
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {["todos", ...Object.keys(ESTADOS)].map(est => (
             <button key={est} onClick={() => setFiltroEstado(est)}
               style={{ padding: "7px 14px", borderRadius: 20, border: "none", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
@@ -324,7 +324,7 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
 
       {/* MODAL CREAR/EDITAR FACTURA */}
       <Modal open={showForm} onClose={() => { setShowForm(false); setEditando(null); }} title={editando ? `✏️ Editar ${editando.numero}` : "🧾 Nueva Factura"} width={820}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+        <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
           <Campo label="Nombre del Cliente *">
             <div style={{ position: "relative" }}>
               <Inp value={f.cliente_nombre} onChange={e => setF(prev => ({ ...prev, cliente_nombre: e.target.value }))} placeholder="Nombre o empresa..." />

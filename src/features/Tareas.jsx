@@ -61,8 +61,8 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>Nueva Tarea</h2>
           </div>
         </div>
-        <Tarjeta style={{ maxWidth: 720, padding: 24 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <Tarjeta style={{ maxWidth: 720, padding: 20 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <Campo label="Título de tarea *" col={2}><Inp value={f.titulo} onChange={s("titulo")} placeholder="Ej. Revisar contrato..." /></Campo>
             <Campo label="Prioridad"><Sel value={f.prioridad} onChange={s("prioridad")}><option value="alta">Alta</option><option value="media">Media</option><option value="baja">Baja</option></Sel></Campo>
             <Campo label="Vencimiento"><Inp type="date" value={f.vencimiento} onChange={s("vencimiento")} /></Campo>
@@ -89,11 +89,11 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
       <EncabezadoSeccion title="Mis Tareas" sub={`${misTareas.filter(t => t.estado !== "completado").length} tareas abiertas`}
         actions={<Btn onClick={() => setShowForm(true)}><Ico k="plus" size={14} />Nueva Tarea</Btn>} />
 
-      <div style={{ display: "flex", gap: 16, overflowX: "auto", paddingBottom: 20 }}>
+      <div className="crm-scroll-x" style={{ display: "flex", gap: 14, overflowX: "auto", paddingBottom: 20 }}>
         {cols.map(c => {
           const tareas = misTareas.filter(t => t.estado === c.id);
           return (
-            <div key={c.id} style={{ minWidth: 300, maxWidth: 300, flexShrink: 0, display: "flex", flexDirection: "column", gap: 12 }}>
+            <div key={c.id} style={{ minWidth: 270, maxWidth: 300, flexShrink: 0, display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: c.bg, padding: "12px 16px", borderRadius: 8, border: `1px solid ${T.borderHi}` }}>
                 <span style={{ fontSize: 13, fontWeight: 800, color: T.white, textTransform: "uppercase", letterSpacing: ".05em" }}>{c.label}</span>
                 <span style={{ background: c.id === "pendiente" ? "rgba(156, 163, 175, 0.12)" : c.id === "en_progreso" ? T.tealSoft : T.greenS, color: c.color, borderRadius: 10, padding: "2px 8px", fontSize: 11, fontWeight: 800 }}>{tareas.length}</span>

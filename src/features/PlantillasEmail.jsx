@@ -209,7 +209,7 @@ export const PlantillasEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =>
 
         {/* DATOS DE LA PLANTILLA */}
         <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1.4fr 0.8fr", gap: 12 }}>
+          <div className="crm-grid-3-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.2fr 1.4fr 0.8fr", gap: 12 }}>
             <Campo label="Nombre interno *">
               <Inp value={f.titulo} onChange={s("titulo")} placeholder="Ej. Seguimiento Propuesta B2B" />
             </Campo>

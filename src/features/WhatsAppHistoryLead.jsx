@@ -243,11 +243,23 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       setMessages(prev => mergeMessages(prev, normalizeMessages([msg])));
     });
 
-    socket.on("whatsapp_message_ack", ({ id, clientId, ack }) => {
+    socket.on("whatsapp_message_ack", ({ id, oldId, clientId, ack }) => {
+      setMessages(prev =>
+        prev.map(m =>
+          (id && m.id === id) || (oldId && m.id === oldId) || (clientId && (m.clientId === clientId || m.id === clientId))
+            ? { ...m, id: id || m.id, ack }
+            : m
+        )
+      );
+    });
+
+    socket.on("whatsapp_send_error", ({ accountId, clientId, id, error }) => {
+      if (accountId && String(accountId) !== String(selectedAccountId)) return;
+      toast.error(error || "No se pudo enviar el mensaje de WhatsApp.");
       setMessages(prev =>
         prev.map(m =>
           (id && m.id === id) || (clientId && (m.clientId === clientId || m.id === clientId))
-            ? { ...m, id: id || m.id, ack }
+            ? { ...m, ack: -1, errorMsg: error || "Error al enviar" }
             : m
         )
       );
@@ -453,6 +465,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
   };
 
   const renderAck = (ack) => {
+    if (ack === -1) return <span style={{ color: "#EF4444", marginLeft: 4, fontSize: 10, fontWeight: 700 }}>⚠</span>;
     if (ack === undefined || ack === null || ack === 0) return <span style={{ color: "rgba(255,255,255,0.5)", marginLeft: 4, fontSize: 10 }}>🕐</span>;
     if (ack === 1) return <span style={{ color: "rgba(255,255,255,0.65)", marginLeft: 4, fontSize: 10 }}>✓</span>;
     if (ack === 2) return <span style={{ color: "rgba(255,255,255,0.65)", marginLeft: 4, fontSize: 10 }}>✓✓</span>;

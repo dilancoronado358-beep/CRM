@@ -67,8 +67,8 @@ export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>Agendar Nueva Actividad</h2>
           </div>
         </div>
-        <Tarjeta style={{ maxWidth: 720, padding: 24 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <Tarjeta style={{ maxWidth: 720, padding: 20 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <Campo label="Tipo de Actividad"><Sel value={f.tipo} onChange={s("tipo")}><option value="llamada">Llamada</option><option value="reunion">Reunión</option><option value="email">Email</option><option value="tarea">Tarea general</option></Sel></Campo>
             <Campo label="Título de actividad *"><Inp value={f.titulo} onChange={s("titulo")} placeholder="Descripción breve..." /></Campo>
             <Campo label="Contacto relacionado"><Sel value={f.contactoId} onChange={s("contactoId")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
@@ -102,7 +102,7 @@ export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
         ))}
       </div>
       
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: 20 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: 20 }}>
         <div>
           <div style={{ fontWeight: 800, fontSize: 13, color: T.whiteDim, marginBottom: 12, textTransform: "uppercase", letterSpacing: ".05em" }}>Actividades Pendientes ({pendientes.length})</div>
           <Tarjeta style={{ overflow: "hidden", padding: 0 }}>

@@ -4,6 +4,7 @@ import { Btn, Inp, Sel, Campo, Modal, Ico } from "../components/ui";
 import { getApiUrl, uid } from "../utils";
 import { sileo as toast } from "../utils/sileo";
 import { io } from "socket.io-client";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 function ChannelIcon({ channel, size = 16 }) {
   if (channel === "instagram") {
@@ -60,6 +61,7 @@ const CHANNEL_META = {
 };
 
 export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }) {
+  const isMobile = useIsMobile(820);
   const cfg = CHANNEL_META[channel] || CHANNEL_META.instagram;
   const API_URL = getApiUrl(db);
   const orgId = db.usuario?.org_id || "default";
@@ -623,7 +625,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
               </div>
 
               {setupMode === "token" ? (
-                <div style={{ display: "grid", gridTemplateColumns: "1.05fr 1fr", gap: 20, alignItems: "start" }}>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.05fr 1fr", gap: 20, alignItems: "start" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                     <div style={{ fontSize: 12, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".04em" }}>
                       Pasos de conexión real (Meta Graph API)
@@ -669,7 +671,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
                   </div>
                 </div>
               ) : (
-                <div style={{ display: "grid", gridTemplateColumns: "1.05fr 1fr", gap: 20, alignItems: "start" }}>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.05fr 1fr", gap: 20, alignItems: "start" }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                     <div style={{ fontSize: 12, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".04em" }}>
                       Conexión OAuth (vincula Facebook e Instagram a la vez)
@@ -763,9 +765,9 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
   const activeMsgs = activeChatId ? (messages[String(activeChatId)] || []) : [];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 96px)", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
       {/* HEADER */}
-      <div style={{ height: 52, padding: "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, background: T.bg1 }}>
+      <div style={{ minHeight: 52, padding: isMobile ? "8px 12px" : "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, flexShrink: 0, background: T.bg1 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
           <div style={{ width: 30, height: 30, borderRadius: 6, background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
             <ChannelIcon channel={channel} size={15} />
@@ -775,28 +777,30 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
               {channel === "instagram" ? (account.username ? `@${account.username}` : account.name) : account.pageName}
             </div>
             <div style={{ fontSize: 11, color: T.whiteDim, display: "flex", alignItems: "center", gap: 6 }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981" }} />
-              {cfg.label} conectado
-              {channel === "instagram" && account.igAccountId ? ` · ID ${account.igAccountId}` : ""}
-              {channel === "facebook" && account.pageId ? ` · Page ${account.pageId}` : ""}
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981", flexShrink: 0 }} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {cfg.label} conectado
+                {!isMobile && channel === "instagram" && account.igAccountId ? ` · ID ${account.igAccountId}` : ""}
+                {!isMobile && channel === "facebook" && account.pageId ? ` · Page ${account.pageId}` : ""}
+              </span>
             </div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <Btn variant="secundario" size="sm" onClick={() => setShowWebhookModal(true)}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <Btn variant="secundario" size="sm" onClick={() => setShowWebhookModal(true)} style={{ padding: isMobile ? "5px 8px" : undefined }}>
             Webhook
           </Btn>
-          <Btn variant="secundario" size="sm" onClick={fetchChats} disabled={loadingChats}>
-            <Ico k="refresh" size={13} /> {loadingChats ? "Sincronizando..." : "Sincronizar"}
+          <Btn variant="secundario" size="sm" onClick={fetchChats} disabled={loadingChats} style={{ padding: isMobile ? "5px 7px" : undefined }}>
+            <Ico k="refresh" size={13} />{!isMobile && (loadingChats ? " Sincronizando..." : " Sincronizar")}
           </Btn>
-          <Btn variant="secundario" size="sm" onClick={handleDisconnect} style={{ color: T.red }}>
-            Desconectar
+          <Btn variant="secundario" size="sm" onClick={handleDisconnect} style={{ color: T.red, padding: isMobile ? "5px 8px" : undefined }}>
+            {isMobile ? "Salir" : "Desconectar"}
           </Btn>
         </div>
       </div>
 
       {chatWarning && (
-        <div style={{ padding: "7px 18px", background: T.bg0, borderBottom: `1px solid ${T.border}`, fontSize: 11.5, color: T.whiteDim, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ padding: "7px 14px", background: T.bg0, borderBottom: `1px solid ${T.border}`, fontSize: 11.5, color: T.whiteDim, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
           <span><strong>Aviso Meta API:</strong> {chatWarning}</span>
           <button onClick={() => setChatWarning("")} style={{ background: "none", border: "none", cursor: "pointer", color: T.whiteDim, fontSize: 13 }}>×</button>
         </div>
@@ -805,7 +809,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
       {/* CUERPO 2 COLUMNAS */}
       <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
         {/* LISTA DE CONVERSACIONES */}
-        <div style={{ width: 296, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", background: T.bg0, flexShrink: 0 }}>
+        <div style={{ width: isMobile ? "100%" : 296, borderRight: isMobile ? "none" : `1px solid ${T.border}`, display: isMobile && activeChat ? "none" : "flex", flexDirection: "column", background: T.bg0, flexShrink: 0 }}>
           <div style={{ padding: 10, borderBottom: `1px solid ${T.border}`, background: T.bg1 }}>
             <div style={{ position: "relative" }}>
               <Ico k="search" size={13} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: T.whiteDim }} />
@@ -864,27 +868,37 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
         </div>
 
         {/* ÁREA DE MENSAJES */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, background: T.bg0 }}>
+        <div style={{ flex: 1, display: isMobile && !activeChat ? "none" : "flex", flexDirection: "column", minWidth: 0, background: T.bg0 }}>
           {activeChat ? (
             <>
-              <div style={{ height: 52, padding: "0 18px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexShrink: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+              <div style={{ height: 52, padding: isMobile ? "0 10px" : "0 18px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  {isMobile && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveChatId(null)}
+                      aria-label="Volver a conversaciones"
+                      style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                    >
+                      <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} />
+                    </button>
+                  )}
                   <div style={{ width: 32, height: 32, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>
                     {(activeChat.name || "?").charAt(0).toUpperCase()}
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13.5, fontWeight: 600, color: T.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeChat.name}</div>
-                    <div style={{ fontSize: 11, color: T.whiteDim }}>
+                    <div style={{ fontSize: 11, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {[activeChat.username ? `@${activeChat.username}` : "", cfg.label].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                 </div>
-                <Btn variant="secundario" size="sm" onClick={openLinkModal}>
-                  <Ico k="plus" size={12} /> Enviar a Pipeline
+                <Btn variant="secundario" size="sm" onClick={openLinkModal} style={{ flexShrink: 0 }}>
+                  <Ico k="plus" size={12} /> {isMobile ? "Lead" : "Enviar a Pipeline"}
                 </Btn>
               </div>
 
-              <div style={{ flex: 1, overflowY: "auto", padding: "16px 20px", display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "12px 10px" : "16px 20px", display: "flex", flexDirection: "column", gap: 8 }}>
                 {loadingMsgs ? (
                   <div style={{ textAlign: "center", padding: 30, color: T.whiteDim, fontSize: 12 }}>Cargando historial real...</div>
                 ) : activeMsgs.length === 0 ? (
@@ -961,7 +975,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
       {/* MODAL ENVIAR A PIPELINE */}
       <Modal open={showLink} onClose={() => setShowLink(false)} title={`Enviar Contacto de ${cfg.shortLabel} a Pipeline`} width={500}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <Campo label="Pipeline destino">
               <Sel value={linkForm.pipeline_id} onChange={e => {
                 const pl = (db.pipelines || []).find(p => p.id === e.target.value);
@@ -978,11 +992,11 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
               </Sel>
             </Campo>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <Campo label="Nombre del contacto"><Inp value={linkForm.nombre} onChange={e => setLinkForm(p => ({ ...p, nombre: e.target.value }))} /></Campo>
             <Campo label="Teléfono / Usuario"><Inp value={linkForm.telefono} onChange={e => setLinkForm(p => ({ ...p, telefono: e.target.value }))} /></Campo>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
             <Campo label="Título de la oportunidad"><Inp value={linkForm.titulo} onChange={e => setLinkForm(p => ({ ...p, titulo: e.target.value }))} /></Campo>
             <Campo label="Valor ($)"><Inp type="number" value={linkForm.valor} onChange={e => setLinkForm(p => ({ ...p, valor: e.target.value }))} /></Campo>
           </div>

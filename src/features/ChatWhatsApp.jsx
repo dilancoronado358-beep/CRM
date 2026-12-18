@@ -6,8 +6,10 @@ import { useSupaState, sb } from "../hooks/useSupaState";
 import { sileo as toast } from "../utils/sileo";
 import { getApiUrl, uid } from "../utils";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, recargar }) {
+  const isMobile = useIsMobile(820);
   const [waConnected, setWaConnected] = useState(false);
   const [waQR, setWaQR] = useState("");
   const socketRef = useRef(null);
@@ -120,14 +122,25 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     }
 
     socket.on('whatsapp_qr', ({ accountId, qr }) => {
-      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, ready: false } }));
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, ready: false, error: "" } }));
     });
 
-    socket.on('whatsapp_ready', ({ accountId }) => {
-      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: true } }));
+    socket.on('whatsapp_ready', ({ accountId, numero, provider }) => {
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: true, error: "", numero, provider } }));
       if (accountId === selectedAccountId && misCuentas.some(c => c.id === accountId)) {
         socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
       }
+    });
+
+    socket.on('whatsapp_status', ({ accountId, ready, error, provider, numero }) => {
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], ready: Boolean(ready), error: error || "", provider, numero } }));
+      if (ready && accountId === selectedAccountId && misCuentas.some(c => c.id === accountId)) {
+        socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
+      }
+    });
+
+    socket.on('whatsapp_disconnected', ({ accountId, error }) => {
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: false, error: error || "" } }));
     });
 
     const normTs = (t) => {
@@ -352,7 +365,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       }
     });
 
-    socket.on('whatsapp_message_ack', ({ id, chat_id, ack, accountId }) => {
+    socket.on('whatsapp_message_ack', ({ id, oldId, clientId, chat_id, ack, accountId }) => {
       if (accountId !== selectedAccountId) return;
 
       setMessages(prev => {
@@ -363,10 +376,40 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         keys.forEach(k => {
           const chatMsgs = next[k];
           if (!chatMsgs) return;
-          const index = chatMsgs.findIndex(m => m.id === id);
+          const index = chatMsgs.findIndex(m =>
+            (id && m.id === id) ||
+            (oldId && m.id === oldId) ||
+            (clientId && (m.clientId === clientId || m.id === clientId))
+          );
           if (index !== -1) {
             const newMsgs = [...chatMsgs];
-            newMsgs[index] = { ...newMsgs[index], ack };
+            newMsgs[index] = { ...newMsgs[index], id: id || newMsgs[index].id, ack };
+            next[k] = newMsgs;
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    });
+
+    socket.on('whatsapp_send_error', ({ accountId, chatId, clientId, id, error }) => {
+      if (accountId && String(accountId) !== String(selectedAccountId)) return;
+      toast.error(error || "No se pudo enviar el mensaje de WhatsApp.");
+      setMessages(prev => {
+        const cid = cleanId(chatId);
+        const keys = Array.from(new Set([cid, chatId].filter(Boolean)));
+        let changed = false;
+        const next = { ...prev };
+        keys.forEach(k => {
+          const chatMsgs = next[k];
+          if (!chatMsgs) return;
+          const index = chatMsgs.findIndex(m =>
+            (id && m.id === id) ||
+            (clientId && (m.clientId === clientId || m.id === clientId))
+          );
+          if (index !== -1) {
+            const newMsgs = [...chatMsgs];
+            newMsgs[index] = { ...newMsgs[index], ack: -1, errorMsg: error || "Error al enviar" };
             next[k] = newMsgs;
             changed = true;
           }
@@ -647,7 +690,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     }
   };
 
-  const renderAck = (ack) => {
+  const renderAck = (ack, errorMsg = "") => {
+    if (ack === -1) return <span title={errorMsg || "Error al enviar"} style={{ color: "#EF4444", marginLeft: 5, fontSize: 11, fontWeight: 700 }}>⚠</span>;
     if (ack === undefined || ack === null || ack === 0) return <span style={{ color: "rgba(255,255,255,0.55)", marginLeft: 5, fontSize: 11 }}>🕐</span>;
     if (ack === 1) return <span style={{ color: "rgba(255,255,255,0.65)", marginLeft: 5, fontSize: 11 }}>✓</span>;
     if (ack === 2) return <span style={{ color: "rgba(255,255,255,0.65)", marginLeft: 5, fontSize: 11 }}>✓✓</span>;
@@ -905,27 +949,32 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, boxShadow: "var(--shadow-sm)" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: isMobile ? 8 : 10, boxShadow: "var(--shadow-sm)" }}>
       <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
 
       {/* HEADER TABS EN WHATSAPP */}
-      <div style={{ display: "flex", gap: 24, borderBottom: `1px solid ${T.border}`, padding: "0 18px", height: 48, alignItems: "center", flexShrink: 0, background: T.bg1 }}>
-        <button onClick={() => setTab("chats")} style={{ background: "none", border: "none", color: tab === "chats" ? T.white : T.whiteDim, fontSize: 13, fontWeight: tab === "chats" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0 }}>
+      <div style={{ display: "flex", gap: isMobile ? 14 : 24, borderBottom: `1px solid ${T.border}`, padding: isMobile ? "0 12px" : "0 18px", height: 46, alignItems: "center", flexShrink: 0, background: T.bg1, overflowX: "auto" }}>
+        <button onClick={() => setTab("chats")} style={{ background: "none", border: "none", color: tab === "chats" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "chats" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap" }}>
           Conversaciones
           {tab === "chats" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
-        <button onClick={() => setTab("automatizacion")} style={{ background: "none", border: "none", color: tab === "automatizacion" ? T.white : T.whiteDim, fontSize: 13, fontWeight: tab === "automatizacion" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0 }}>
-          Bot & Auto-Respuestas
+        <button onClick={() => setTab("automatizacion")} style={{ background: "none", border: "none", color: tab === "automatizacion" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "automatizacion" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap" }}>
+          {isMobile ? "Bot" : "Bot & Auto-Respuestas"}
           {tab === "automatizacion" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
-        <div style={{ marginLeft: "auto", display: "flex", gap: 10, alignItems: "center" }}>
+        <div style={{ marginLeft: "auto", display: "flex", gap: isMobile ? 6 : 10, alignItems: "center", flexShrink: 0 }}>
           {misCuentas.length > 0 && (
             <>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 500, color: T.whiteOff, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "4px 10px" }}>
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: waStatuses[selectedAccountId]?.ready ? T.green : T.amber }} />
-                {waStatuses[selectedAccountId]?.ready ? "En línea" : "Conectando..."}
+              <span
+                title={waStatuses[selectedAccountId]?.error || ""}
+                style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 500, color: waStatuses[selectedAccountId]?.error ? T.red : T.whiteOff, background: T.bg0, border: `1px solid ${waStatuses[selectedAccountId]?.error ? T.red : T.border}`, borderRadius: 6, padding: isMobile ? "3px 7px" : "4px 10px", whiteSpace: "nowrap" }}
+              >
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: waStatuses[selectedAccountId]?.ready ? T.green : waStatuses[selectedAccountId]?.error ? T.red : T.amber }} />
+                {waStatuses[selectedAccountId]?.ready ? "En línea" : waStatuses[selectedAccountId]?.error ? "Error" : "Conectando..."}
               </span>
-              <Btn variant="secundario" size="sm" onClick={() => { setSyncError("Re-sincronizando..."); socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId, userId: db.usuario?.id }); }}><Ico k="refresh" size={13} /> Sincronizar</Btn>
+              <Btn variant="secundario" size="sm" onClick={() => { setSyncError("Re-sincronizando..."); socketRef.current?.emit('get_whatsapp_chats', { accountId: selectedAccountId, userId: db.usuario?.id }); }} style={{ padding: isMobile ? "5px 7px" : undefined }}>
+                <Ico k="refresh" size={13} />{!isMobile && " Sincronizar"}
+              </Btn>
             </>
           )}
         </div>
@@ -975,7 +1024,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
           <>
             {tab === "chats" && (
               <div style={{ display: "flex", gap: 0, flex: 1, minHeight: 0, minWidth: 0 }}>
-                <div style={{ width: 300, minWidth: 300, display: "flex", flexDirection: "column", borderRight: `1px solid ${T.border}`, background: T.bg0, flexShrink: 0, position: "relative" }}>
+                <div style={{ width: isMobile ? "100%" : 300, minWidth: isMobile ? 0 : 300, display: isMobile && activeChatId ? "none" : "flex", flexDirection: "column", borderRight: isMobile ? "none" : `1px solid ${T.border}`, background: T.bg0, flexShrink: 0, position: "relative" }}>
                   <div style={{ padding: "12px 14px", borderBottom: `1px solid ${T.border}`, background: T.bg0 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                       <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", letterSpacing: ".06em" }}>Canal Activo</div>
@@ -1106,14 +1155,24 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                 </div>
 
                 {/* VENTANA DE MENSAJES */}
-                <div style={{ flex: 1, background: T.bg1, display: "flex", flexDirection: "column", overflow: "hidden", position: "relative", minWidth: 0 }}>
+                <div style={{ flex: 1, background: T.bg1, display: isMobile && !activeChatId ? "none" : "flex", flexDirection: "column", overflow: "hidden", position: "relative", minWidth: 0 }}>
                   {activeChatId ? (
                     <>
-                      <div style={{ height: 54, padding: "0 20px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
+                      <div style={{ height: 54, padding: isMobile ? "0 10px" : "0 20px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", gap: isMobile ? 8 : 12, flexShrink: 0 }}>
+                        {isMobile && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveChatId(null)}
+                            aria-label="Volver a conversaciones"
+                            style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                          >
+                            <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} />
+                          </button>
+                        )}
                         {avatars[activeChatId] ? (
                           <img src={avatars[activeChatId]} alt="avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.border}` }} />
                         ) : (
-                          <div style={{ width: 32, height: 32, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 600 }}>
+                          <div style={{ width: 32, height: 32, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 600, flexShrink: 0 }}>
                             <Ico k="user" size={14} />
                           </div>
                         )}
@@ -1129,29 +1188,29 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                         </div>
 
                         {!activeChatId.includes('g.us') && (
-                          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                             {(() => {
                               const cExistente = findContactoByChat(activeChatId);
                               if (cExistente) {
                                 return (
                                   <>
-                                    <Chip label={`Lead: ${cExistente.nombre}`} color={T.teal} bg={T.tealSoft} />
-                                    <Btn variant="secundario" size="sm" onClick={openVincularModal}>
-                                      <Ico k="plus" size={12} /> A Pipeline
+                                    {!isMobile && <Chip label={`Lead: ${cExistente.nombre}`} color={T.teal} bg={T.tealSoft} />}
+                                    <Btn variant="secundario" size="sm" onClick={openVincularModal} style={{ padding: isMobile ? "5px 8px" : undefined }}>
+                                      <Ico k="plus" size={12} /> {isMobile ? "Lead" : "A Pipeline"}
                                     </Btn>
                                   </>
                                 );
                               }
-                              return <Btn variant="secundario" size="sm" onClick={openVincularModal}><Ico k="user" size={13} /> Vincular a Lead</Btn>;
+                              return <Btn variant="secundario" size="sm" onClick={openVincularModal} style={{ padding: isMobile ? "5px 8px" : undefined }}><Ico k="user" size={13} /> {isMobile ? "Lead" : "Vincular a Lead"}</Btn>;
                             })()}
                           </div>
                         )}
-                        <Btn variant="secundario" size="sm" onClick={forceSyncRecent}>
-                          <Ico k="refresh" size={13} /> Actualizar
+                        <Btn variant="secundario" size="sm" onClick={forceSyncRecent} style={{ padding: isMobile ? "5px 7px" : undefined }}>
+                          <Ico k="refresh" size={13} />{!isMobile && " Actualizar"}
                         </Btn>
                       </div>
 
-                      <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px", display: "flex", flexDirection: "column", gap: 10, background: T.bg0 }}>
+                      <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "12px 10px" : "18px 22px", display: "flex", flexDirection: "column", gap: 10, background: T.bg0 }}>
                         {(() => {
                           const num = String(activeChatId || '').replace(/\D/g, '');
                           const cid = String(activeChatId || '').split('@')[0];
@@ -1259,7 +1318,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                                         return isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                                       } catch (e) { return ''; }
                                     })()}
-                                    {isMe && renderAck(m.ack)}
+                                    {isMe && renderAck(m.ack, m.errorMsg)}
                                   </div>
                                 </div>
                               </div>
@@ -1271,7 +1330,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
 
 
-                      <div style={{ padding: "10px 68px 10px 16px", borderTop: `1px solid ${T.border}`, background: T.bg1 }}>
+                      <div style={{ padding: isMobile ? "8px 10px" : "10px 68px 10px 16px", borderTop: `1px solid ${T.border}`, background: T.bg1 }}>
                         {stagedMedia && (
                           <div style={{ padding: "8px 12px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
                             <Ico k={stagedMedia.isImage ? "image" : "note"} size={16} style={{ color: T.white }} />
@@ -1496,7 +1555,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                   );
                 })()}
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                   <Campo label="Nombre del contacto">
                     <Inp
                       value={linkForm.nombre}
@@ -1513,7 +1572,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                   </Campo>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 12 }}>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 12 }}>
                   <Campo label="Título del lead / oportunidad">
                     <Inp
                       value={linkForm.titulo}

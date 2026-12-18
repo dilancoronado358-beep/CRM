@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useSupaState, sb } from "./hooks/useSupaState";
+import { useIsMobile } from "./hooks/useIsMobile";
 import { T, applyTheme, resolveThemeId } from "./theme";
 import { getApiUrl } from "./utils";
 
@@ -276,7 +277,12 @@ export default function App() {
   const [focusEmailId, setFocusEmailId] = useState(null);
   const [focusDealId, setFocusDealId] = useState(null);
   const [focusContactoId, setFocusContactoId] = useState(null);
-  const [menuAbierto, setMenuAbierto] = useState(true);
+  const isMobile = useIsMobile(900);
+  const [menuAbierto, setMenuAbierto] = useState(() => (typeof window !== "undefined" ? window.innerWidth > 900 : true));
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!isMobile) setMobileMenuOpen(false);
+  }, [isMobile]);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [hashURL, setHashURL] = useState(window.location.hash);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
@@ -727,25 +733,52 @@ export default function App() {
   const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
 
   return (
-    <div style={{ display: "flex", height: "100vh", background: T.bg0, color: T.white }}>
-      {/* SIDEBAR */}
-      <div style={{ width: menuAbierto ? 220 : 60, background: T.bg1, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", transition: "width .2s ease", overflow: "hidden", flexShrink: 0, zIndex: 50, position: "relative" }}>
+    <div style={{ display: "flex", height: "100dvh", minHeight: "100vh", width: "100vw", maxWidth: "100%", overflow: "hidden", background: T.bg0, color: T.white, position: "relative" }}>
+      {/* BACKDROP MÓVIL PARA EL MENÚ DRAWER */}
+      {isMobile && mobileMenuOpen && (
+        <div
+          onClick={() => setMobileMenuOpen(false)}
+          style={{ position: "fixed", inset: 0, background: "rgba(9, 9, 11, 0.55)", backdropFilter: "blur(3px)", zIndex: 1990, animation: "fadeIn .15s ease-out" }}
+        />
+      )}
+
+      {/* SIDEBAR (Fijo en escritorio, Drawer deslizante en celular) */}
+      {(!isMobile || mobileMenuOpen) && (
+      <div style={{
+        width: isMobile ? 264 : (menuAbierto ? 220 : 60),
+        maxWidth: isMobile ? "82vw" : undefined,
+        background: T.bg1,
+        borderRight: `1px solid ${T.border}`,
+        display: "flex",
+        flexDirection: "column",
+        transition: isMobile ? "none" : "width .2s ease",
+        overflow: "hidden",
+        flexShrink: 0,
+        zIndex: isMobile ? 2000 : 50,
+        position: isMobile ? "fixed" : "relative",
+        top: isMobile ? 0 : undefined,
+        left: isMobile ? 0 : undefined,
+        bottom: isMobile ? 0 : undefined,
+        boxShadow: isMobile ? "0 16px 40px rgba(0,0,0,0.3)" : "none",
+        animation: isMobile ? "slideInLeft .2s cubic-bezier(0.16, 1, 0.3, 1)" : undefined
+      }}>
 
         {/* CABECERA SIDEBAR */}
-        <div style={{ height: 52, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", padding: menuAbierto ? "0 14px" : "0 8px", justifyContent: menuAbierto ? "space-between" : "center", flexShrink: 0 }}>
-          {menuAbierto && (
+        <div style={{ height: 52, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", padding: (isMobile || menuAbierto) ? "0 14px" : "0 8px", justifyContent: (isMobile || menuAbierto) ? "space-between" : "center", flexShrink: 0 }}>
+          {(isMobile || menuAbierto) && (
             <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-              <img src={logoUrl} alt="Ensing CRM" style={{ maxHeight: 34, maxWidth: 136, width: "auto", objectFit: "contain", display: "block" }} />
+              <img src={logoUrl} alt="Ensing CRM" style={{ maxHeight: 32, maxWidth: 136, width: "auto", objectFit: "contain", display: "block" }} />
             </div>
           )}
           <button
             type="button"
-            onClick={() => setMenuAbierto(!menuAbierto)}
+            onClick={() => isMobile ? setMobileMenuOpen(false) : setMenuAbierto(!menuAbierto)}
+            aria-label={isMobile ? "Cerrar menú" : "Alternar menú"}
             style={{ padding: 6, color: T.whiteDim, background: "transparent", border: "none", borderRadius: 6, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}
             onMouseEnter={e => { e.currentTarget.style.background = T.bg2; e.currentTarget.style.color = T.white; }}
             onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteDim; }}
           >
-            <Ico k="menu" size={16} />
+            <Ico k={isMobile ? "x" : "menu"} size={17} />
           </button>
         </div>
 
@@ -753,10 +786,11 @@ export default function App() {
         <div style={{ flex: 1, overflowY: "auto", padding: "12px 8px", display: "flex", flexDirection: "column", gap: 14 }}>
           {Object.entries(grp).map(([r, mods]) => (
             <div key={r}>
-              {menuAbierto && <div style={{ fontSize: 10, fontWeight: 600, color: T.whiteFade, textTransform: "uppercase", letterSpacing: ".08em", padding: "0 10px", marginBottom: 4 }}>{r}</div>}
-              <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+              {(isMobile || menuAbierto) && <div style={{ fontSize: 10, fontWeight: 600, color: T.whiteFade, textTransform: "uppercase", letterSpacing: ".08em", padding: "0 10px", marginBottom: 4 }}>{r}</div>}
+              <div style={{ display: "flex", flexDirection: "column", gap: isMobile ? 2 : 1 }}>
                 {mods.map(m => {
                   const act = modulo === m.id;
+                  const showLabel = isMobile || menuAbierto;
                   const icons = { 
                     dashboard: "board", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
                     actividades: "lightning", tareas: "check", catalogo: "grid", email: "mail", whatsapp: "phone", 
@@ -767,12 +801,12 @@ export default function App() {
                     tienda: "grid", facturacion: "note", soporte: "mail"
                   };
                   return (
-                    <button key={m.id} onClick={() => setModulo(m.id)} title={!menuAbierto ? m.label : undefined}
+                    <button key={m.id} onClick={() => { setModulo(m.id); if (isMobile) setMobileMenuOpen(false); }} title={!showLabel ? m.label : undefined}
                       style={{ 
                         display: "flex", 
                         alignItems: "center", 
-                        gap: 9, 
-                        padding: menuAbierto ? "6px 10px" : "8px", 
+                        gap: 10, 
+                        padding: isMobile ? "9px 12px" : (showLabel ? "6px 10px" : "8px"), 
                         width: "100%", 
                         border: act ? `1px solid ${T.border}` : "1px solid transparent", 
                         background: act ? T.bg2 : "transparent", 
@@ -781,9 +815,9 @@ export default function App() {
                         cursor: "pointer", 
                         transition: "background .15s ease, color .15s ease, border-color .15s ease", 
                         fontFamily: "inherit", 
-                        fontSize: 12.5,
+                        fontSize: isMobile ? 13.5 : 12.5,
                         fontWeight: act ? 600 : 500, 
-                        justifyContent: menuAbierto ? "flex-start" : "center",
+                        justifyContent: showLabel ? "flex-start" : "center",
                         position: "relative",
                         overflow: "hidden"
                       }}
@@ -795,8 +829,8 @@ export default function App() {
                         if (!act) e.currentTarget.style.background = "transparent"; 
                         e.currentTarget.style.color = act ? T.white : T.whiteOff; 
                       }}>
-                      <Ico k={icons[m.id] || "grid"} size={14} style={{ color: act ? T.white : T.whiteDim, flexShrink: 0 }} />
-                      {menuAbierto && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.label}</span>}
+                      <Ico k={icons[m.id] || "grid"} size={isMobile ? 16 : 14} style={{ color: act ? T.white : T.whiteDim, flexShrink: 0 }} />
+                      {showLabel && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.label}</span>}
                     </button>
                   );
                 })}
@@ -806,61 +840,89 @@ export default function App() {
         </div>
 
       </div>
+      )}
 
       {/* CONTENIDO PRINCIPAL */}
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", background: T.bg0 }}>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden", background: T.bg0 }}>
 
         {/* TOPBAR */}
-        <div style={{ height: 52, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 20px", flexShrink: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 500, color: T.whiteDim }}>Ensing CRM</span>
-            <span style={{ fontSize: 12.5, color: T.borderHi }}>/</span>
-            <span style={{ fontWeight: 600, fontSize: 13.5, color: T.white, letterSpacing: "-0.01em" }}>
+        <div style={{ height: 52, background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: isMobile ? "0 10px" : "0 20px", gap: 8, flexShrink: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+            {isMobile && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Abrir menú"
+                style={{ width: 34, height: 34, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+              >
+                <Ico k="menu" size={17} />
+              </button>
+            )}
+            {!isMobile && (
+              <>
+                <span style={{ fontSize: 12.5, fontWeight: 500, color: T.whiteDim, whiteSpace: "nowrap" }}>Ensing CRM</span>
+                <span style={{ fontSize: 12.5, color: T.borderHi }}>/</span>
+              </>
+            )}
+            <span style={{ fontWeight: 600, fontSize: isMobile ? 14 : 13.5, color: T.white, letterSpacing: "-0.01em", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {MODULOS.find(m => m.id === modulo)?.label || t("Cargando...")}
             </span>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: isMobile ? 4 : 8, alignItems: "center", flexShrink: 0 }}>
             <NotificationCenter db={db} guardarEnSupa={guardarEnSupa} setModulo={setModulo} />
             {/* Buscador Global Rápido */}
-            <button
-              type="button"
-              onClick={() => setSpotlightOpen(true)}
-              style={{
-                display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16,
-                background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6,
-                padding: "5px 8px 5px 10px", fontSize: 12, color: T.whiteDim,
-                width: 210, cursor: "pointer", fontFamily: "inherit", transition: "border-color .15s ease"
-              }}
-              onMouseEnter={e => e.currentTarget.style.borderColor = T.borderHi}
-              onMouseLeave={e => e.currentTarget.style.borderColor = T.border}
-            >
-              <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                <Ico k="search" size={13} />
-                <span>Búsqueda rápida...</span>
-              </span>
-              <kbd style={{ fontSize: 10, fontFamily: "inherit", fontWeight: 600, color: T.whiteDim, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 4, padding: "1px 5px" }}>Ctrl K</kbd>
-            </button>
+            {isMobile ? (
+              <button
+                type="button"
+                onClick={() => setSpotlightOpen(true)}
+                aria-label="Buscar"
+                style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.whiteOff, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}
+              >
+                <Ico k="search" size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSpotlightOpen(true)}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16,
+                  background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6,
+                  padding: "5px 8px 5px 10px", fontSize: 12, color: T.whiteDim,
+                  width: 210, cursor: "pointer", fontFamily: "inherit", transition: "border-color .15s ease"
+                }}
+                onMouseEnter={e => e.currentTarget.style.borderColor = T.borderHi}
+                onMouseLeave={e => e.currentTarget.style.borderColor = T.border}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                  <Ico k="search" size={13} />
+                  <span>Búsqueda rápida...</span>
+                </span>
+                <kbd style={{ fontSize: 10, fontFamily: "inherit", fontWeight: 600, color: T.whiteDim, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 4, padding: "1px 5px" }}>Ctrl K</kbd>
+              </button>
+            )}
             <Btn variant="secundario" onClick={() => recargar && recargar()} style={{ padding: 6, borderRadius: 6 }}><Ico k="refresh" size={14} /></Btn>
             {/* PERFIL DE USUARIO Y DROPDOWN */}
             <div ref={userMenuRef} style={{ position: "relative" }}>
               <div 
                 onClick={() => setShowUserMenu(!showUserMenu)}
-                style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer", padding: "4px 8px", borderRadius: 6, transition: "background .15s ease", background: showUserMenu ? T.bg2 : "transparent" }}
+                style={{ display: "flex", alignItems: "center", gap: isMobile ? 4 : 10, cursor: "pointer", padding: isMobile ? "2px 4px" : "4px 8px", borderRadius: 6, transition: "background .15s ease", background: showUserMenu ? T.bg2 : "transparent" }}
                 onMouseEnter={e => e.currentTarget.style.background = T.bg2}
                 onMouseLeave={e => { if (!showUserMenu) e.currentTarget.style.background = "transparent"; }}
               >
-                <div style={{ textAlign: "right" }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: T.white, lineHeight: 1.2 }}>{db.usuario?.name?.split(" ")[0]}</div>
-                  <div style={{ fontSize: 11, color: T.whiteDim, lineHeight: 1.2 }}>
-                    {db.usuario?.role === 'admin' ? 'Administrador' : db.usuario?.role === 'manager' ? 'Manager' : 'Ventas'}
+                {!isMobile && (
+                  <div style={{ textAlign: "right" }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: T.white, lineHeight: 1.2 }}>{db.usuario?.name?.split(" ")[0]}</div>
+                    <div style={{ fontSize: 11, color: T.whiteDim, lineHeight: 1.2 }}>
+                      {db.usuario?.role === 'admin' ? 'Administrador' : db.usuario?.role === 'manager' ? 'Manager' : 'Ventas'}
+                    </div>
                   </div>
-                </div>
-                {db.usuario?.profilePic ? (
-                  <img src={db.usuario.profilePic} alt="avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", border: `1.5px solid ${T.borderHi}` }} />
-                ) : (
-                  <Av text={db.usuario?.avatar} color={T.teal} size={32} fs={12} />
                 )}
-                <Ico k="chevron-down" size={12} style={{ color: T.whiteDim, transform: showUserMenu ? "rotate(180deg)" : "none", transition: "transform .2s" }} />
+                {db.usuario?.profilePic ? (
+                  <img src={db.usuario.profilePic} alt="avatar" style={{ width: 30, height: 30, borderRadius: "50%", objectFit: "cover", border: `1.5px solid ${T.borderHi}` }} />
+                ) : (
+                  <Av text={db.usuario?.avatar} color={T.teal} size={30} fs={11} />
+                )}
+                {!isMobile && <Ico k="chevron-down" size={12} style={{ color: T.whiteDim, transform: showUserMenu ? "rotate(180deg)" : "none", transition: "transform .2s" }} />}
               </div>
 
               {/* MENU DROPDOWN */}
@@ -907,7 +969,7 @@ export default function App() {
         )}
 
         {/* AREA DE TRABAJO */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "18px 22px", position: "relative", background: T.bg0 }}>
+        <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", padding: isMobile ? (["whatsapp", "telegram", "instagram", "facebook", "email", "asistente"].includes(modulo) ? "8px" : "12px") : "18px 22px", position: "relative", background: T.bg0 }}>
           {/* Mantener WhatsApp montado en segundo plano para cambiar de pestaña al instante sin recargar chats ni perder audios/fotos */}
           {MODULOS.some(m => m.id === "whatsapp") && (
             <div style={{ display: modulo === "whatsapp" ? "block" : "none", width: "100%", maxWidth: 1320, margin: "0 auto" }}>

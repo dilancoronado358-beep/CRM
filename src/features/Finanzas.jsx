@@ -46,19 +46,19 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <EncabezadoSeccion title="Control Financiero" sub="Rentabilidad, Comisiones y Gastos Operativos" />
         <Btn onClick={() => setShowGastoModal(true)} variant="primario"><Ico k="plus" size={14} /> Registrar Gasto</Btn>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 20 }}>
+      <div className="crm-grid-4-mobile-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14 }}>
         <KPI label="Ventas Totales (Bruto)" value={money(totalVentas)} color={T.teal} icon="trend" />
         <KPI label="Gastos Operativos" value={money(totalGastos)} color={T.red} icon="arrow" />
         <KPI label="Comisiones x Pagar" value={money(totalComisiones)} color={T.amber} icon="users" />
         <KPI label="Margen Neto (ROI)" value={money(margenNeto)} color={T.green} icon="star" sub={`${totalVentas > 0 ? Math.round((margenNeto / totalVentas) * 100) : 0}% rentabilidad`} />
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 24 }}>
+      <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 18 }}>
         <Tarjeta title="Gastos Recientes" style={{ padding: 24 }}>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
@@ -115,7 +115,7 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                 {deals.map(d => <option key={d.id} value={d.id}>{d.titulo || d.name || d.id}</option>)}
               </Sel>
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim }}>CATEGORÍA</label>
                 <Sel value={fGasto.categoria} onChange={e => setFGasto({...fGasto, categoria: e.target.value})}>

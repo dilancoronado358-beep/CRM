@@ -201,7 +201,7 @@ export const Dashboard = ({ db = {} }) => {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18, paddingBottom: 80 }}>
       {/* HEADER */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderBottom: `1px solid ${T.border}`, paddingBottom: 14, animation: "fadeIn .3s" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderBottom: `1px solid ${T.border}`, paddingBottom: 14, animation: "fadeIn .3s" }}>
          <div>
             <h1 style={{ fontSize: 20, fontWeight: 700, color: T.white, margin: 0, letterSpacing: "-.02em", display: "flex", alignItems: "center", gap: 10 }}>
                 Control Center Analítico
@@ -218,7 +218,7 @@ export const Dashboard = ({ db = {} }) => {
       </div>
 
       {/* 1. KPIs */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14 }}>
+      <div className="crm-grid-4-mobile-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
         {[
           { l: "Ingresos", v: money(valNow), p: valPrev, icon: "dollar" },
           { l: "Contactos", v: contactsNow, p: contactsPrev, icon: "users" },
@@ -240,7 +240,7 @@ export const Dashboard = ({ db = {} }) => {
         ))}
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(12, 1fr)", gap: 14 }}>
+      <div className="crm-grid-12-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(12, 1fr)", gap: 14 }}>
         
         {/* GRÁFICO 1: TIPO TARTA (PIE CHART) */}
         <WidgetWrapper id="audience" span={4} title="Distribución de Audiencia" icon="pie-chart" color={T.white}>

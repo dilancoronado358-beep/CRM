@@ -74,7 +74,7 @@ export function DataHygiene({ db, setDb, guardarEnSupa, eliminarDeSupa, t }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 32 }}>
       <EncabezadoSeccion title="Limpieza de Datos (Data Hygiene)" sub="Mantén tu base de datos optimizada y libre de duplicados." />
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 350px", gap: 24 }}>
+      <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 350px", gap: 20 }}>
         
         <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
           <Tarjeta title="Duplicados Detectados" style={{ padding: 24 }}>

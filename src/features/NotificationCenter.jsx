@@ -42,7 +42,7 @@ export const NotificationCenter = ({ db, guardarEnSupa, setModulo }) => {
       {isOpen && (
         <>
           <div onClick={() => setIsOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 9998 }} />
-          <div style={{ position: "absolute", top: 48, right: 0, width: 340, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 12, boxShadow: "0 10px 40px rgba(0,0,0,0.3)", zIndex: 9999, overflow: "hidden", animation: "slide-down 0.2s ease-out" }}>
+          <div style={{ position: "absolute", top: 44, right: -8, width: "min(340px, calc(100vw - 24px))", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 12, boxShadow: "0 10px 40px rgba(0,0,0,0.3)", zIndex: 9999, overflow: "hidden", animation: "slide-down 0.2s ease-out" }}>
             <div style={{ padding: "14px 18px", borderBottom: `1px solid ${T.borderHi}`, display: "flex", justifyContent: "space-between", alignItems: "center", background: T.bg1 }}>
               <div style={{ fontWeight: 800, fontSize: 13, color: T.white }}>Notificaciones</div>
               {noLeidas > 0 && <button onClick={marcarTodasLeidas} style={{ background: "none", border: "none", color: T.teal, fontSize: 11, fontWeight: 700, cursor: "pointer" }}>Marcar todas leídas</button>}

@@ -171,9 +171,9 @@ export const Formularios = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const selectedPipeline = pipelines.find((p) => p.id === activo?.pipeline_id);
 
   return (
-    <div style={{ display: "flex", height: "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8 }}>
+    <div className="crm-split-mobile" style={{ display: "flex", height: "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8 }}>
       {/* PANEL IZQUIERDO: CONFIGURACIÓN */}
-      <div style={{ width: 340, display: "flex", flexDirection: "column", background: T.bg1, borderRight: `1px solid ${T.border}`, flexShrink: 0 }}>
+      <div className="crm-split-mobile-side" style={{ width: 340, display: "flex", flexDirection: "column", background: T.bg1, borderRight: `1px solid ${T.border}`, flexShrink: 0 }}>
         
         {/* HEADER */}
         <div style={{ padding: "14px 16px", borderBottom: `1px solid ${T.border}`, flexShrink: 0 }}>

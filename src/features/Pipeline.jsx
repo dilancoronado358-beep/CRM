@@ -10,6 +10,7 @@ import { LeadTimeline } from "./LeadTimeline";
 import { WhatsAppHistoryLead } from "./WhatsAppHistoryLead";
 import { Cotizaciones } from "./Cotizaciones";
 import { sb } from "../hooks/useSupaState";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 import { executeRules } from "../automationRunner";
 
@@ -34,6 +35,7 @@ const calculateLeadScore = (db, deal) => {
 };
 
 const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardarEnSupa, ejecutarAutomaciones, setModulo, setShowConfigCampos, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, setFocusContactoId }) => {
+  const isMobile = useIsMobile(900);
   const customFieldsDef = db.campos_personalizados || [];
   const [rightTab, setRightTab] = useState("timeline");
   const [dragActive, setDragActive] = useState(false);
@@ -159,7 +161,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
     <div style={{ display: "flex", flexDirection: "column", gap: 12, color: T.white }}>
       {/* BARRA DE ETAPAS */}
       {stages.length > 0 && (
-        <div style={{ display: "flex", background: T.bg1, padding: 3, borderRadius: 7, border: `1px solid ${T.border}`, gap: 2 }}>
+        <div className="crm-no-scrollbar" style={{ display: "flex", background: T.bg1, padding: 3, borderRadius: 7, border: `1px solid ${T.border}`, gap: 2, overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
           {stages.map((st, idx) => {
             const isActive = st.id === f.etapa_id;
             const isPast = idx < currentEtIdx;
@@ -175,7 +177,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                     if (st.id !== prevEtapaId) await ejecutarAutomaciones(updatedDeal, st.id, prevEtapaId);
                   }
                 }}
-                style={{ flex: 1, padding: "6px 8px", textAlign: "center", cursor: "pointer", borderRadius: 5, background: isActive ? T.teal : "transparent", transition: "background .15s ease" }}>
+                style={{ flex: isMobile ? "0 0 auto" : 1, padding: isMobile ? "6px 12px" : "6px 8px", textAlign: "center", cursor: "pointer", borderRadius: 5, background: isActive ? T.teal : "transparent", transition: "background .15s ease", whiteSpace: "nowrap" }}>
                 <div style={{ fontSize: 10.5, fontWeight: isActive ? 600 : 500, color: isActive ? T.btnText : isPast ? T.white : T.whiteDim, letterSpacing: ".04em", textTransform: "uppercase", display: "flex", alignItems: "center", justifyContent: "center", gap: 4 }}>
                   {isPast && <Ico k="check" size={10} />}
                   {st.nombre}
@@ -186,7 +188,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1.15fr", gap: 14, alignItems: "start" }}>
+      <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1.15fr", gap: 14, alignItems: "start" }}>
         
         {/* COLUMNA IZQUIERDA: INFORMACIÓN COMPACTA Y FORMAL */}
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -211,7 +213,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                  }} style={{ ...inputStyle, fontSize: 13.5, fontWeight: 600, height: 34 }} placeholder="Ej: Proyecto Expansión Q2" />
                </Campo>
 
-               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+               <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                  <Campo label="Valor proyectado">
                    <div style={{ display: "flex", alignItems: "center", gap: 6, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 32 }}>
                      <span style={{ fontSize: 12, fontWeight: 600, color: T.whiteDim }}>$</span>
@@ -232,7 +234,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                  </Campo>
                </div>
 
-               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+               <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
                   <Campo label="Fecha creación">
                     <LocalInput type="date" value={f.creado || ""} onCommit={v => {
                       const nf = { ...f, creado: v }; setF(nf);
@@ -283,7 +285,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
              </div>
              
              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+               <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                   <Campo label="Contacto principal">
                     <Sel value={f.contacto_id} onChange={async e => {
                       const val = e.target.value; const nextF = { ...f, contacto_id: val }; setF(nextF);
@@ -384,7 +386,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                     Gestionar
                  </Btn>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                  {customFieldsDef.filter(cf => (cf.seccion || "avanzado") === "avanzado").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
                    const val = f.custom_fields?.[cf.id] || "";
                    const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
@@ -482,7 +484,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
         </div>
 
         {/* COLUMNA DERECHA: PANEL STICKY (FEED / WHATSAPP EN VIVO / FINANZAS / HISTORIAL) */}
-        <div style={{ height: "calc(100vh - 180px)", minHeight: 520, position: "sticky", top: 10, background: T.bg1, borderRadius: 8, border: `1px solid ${T.border}`, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+        <div style={{ height: isMobile ? "72dvh" : "calc(100vh - 180px)", minHeight: isMobile ? 420 : 520, position: isMobile ? "static" : "sticky", top: 10, background: T.bg1, borderRadius: 8, border: `1px solid ${T.border}`, overflow: "hidden", display: "flex", flexDirection: "column" }}>
           
           <div style={{ display: "flex", background: T.bg2, padding: 3, gap: 2, borderBottom: `1px solid ${T.border}`, flexShrink: 0 }}>
              {[
@@ -1068,7 +1070,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   if (showDealForm) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 10, borderBottom: `1px solid ${T.border}` }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, paddingBottom: 10, borderBottom: `1px solid ${T.border}` }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <Btn variant="secundario" size="sm" onClick={() => { setShowDealForm(false); setEditDeal(null); }}>
               <Ico k="arrow" size={13} style={{ transform: "rotate(180deg)" }} /> Volver
@@ -1174,7 +1176,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     <div>
       <EncabezadoSeccion title="Pipeline CRM" sub="Gestiona tus oportunidades en etapas visuales"
         actions={
-           <div style={{ display: "flex", gap: 12 }}>
+           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <MenuVistas value={tab} onChange={setTab} />
             <Btn variant="secundario" onClick={() => setShowConfigCampos(true)} title="Configurar Campos Globales"><Ico k="cog" size={14} /> Campos</Btn>
             <MenuDatos onImport={() => setShowImport(true)} onExport={handleExport} />
@@ -1217,19 +1219,19 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       )}
 
 
-      <div style={{ display: "flex", gap: 16, marginBottom: 24, alignItems: "center", flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "2px 14px", boxShadow: "0 2px 4px rgba(0,0,0,0.02)", minWidth: 220 }}>
-          <span style={{ fontSize: 13, fontWeight: 700, color: T.whiteDim, whiteSpace: "nowrap" }}>Pipeline Activo:</span>
+      <div style={{ display: "flex", gap: 10, marginBottom: 16, alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "2px 12px", boxShadow: "0 2px 4px rgba(0,0,0,0.02)", flex: "1 1 200px", minWidth: 0 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 700, color: T.whiteDim, whiteSpace: "nowrap" }}>Pipeline:</span>
           <Sel
             value={plActivo}
             onChange={e => setPlActivo(e.target.value)}
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 0 }}
             innerStyle={{ background: "transparent", border: "none", padding: "6px 0", height: "auto" }}>
             {db.pipelines?.map(pl => <option key={pl.id} value={pl.id}>{pl.nombre} ({db.deals?.filter(d => d.pipeline_id === pl.id).length})</option>)}
           </Sel>
         </div>
 
-        <div style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "2px 8px" }}>
+        <div style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "2px 6px", maxWidth: "100%", overflowX: "auto" }}>
           <ControlSegmentado
             value={filtroRapido}
             onChange={setFiltroRapido}
@@ -1242,7 +1244,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
           />
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 34, gap: 8, flex: 1, minWidth: 220 }}>
+        <div style={{ display: "flex", alignItems: "center", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 34, gap: 8, flex: "1 1 180px", minWidth: 0 }}>
           <Ico k="search" size={14} style={{ color: T.whiteDim }} />
           <input
             type="text"
@@ -1294,7 +1296,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
 
       {/* KANBAN CORPORATIVO MONOCROMÁTICO */}
       {tab === "kanban" && pipeline && (
-        <div style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 16, minHeight: "calc(100vh - 230px)", alignItems: "stretch" }}>
+        <div className="crm-scroll-x" style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 16, minHeight: "calc(100dvh - 230px)", alignItems: "stretch" }}>
           {pipeline.etapas?.map((etapa, etapaIdx) => {
             const etapaIdsValidas = new Set((pipeline.etapas || []).map(e => e.id));
             const etDeals = plDeals.filter(d => {

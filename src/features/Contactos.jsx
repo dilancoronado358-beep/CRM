@@ -49,7 +49,7 @@ const FormContacto = ({ init = {}, empresas = [], onCrearEmpresa, onGuardar, onC
   };
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+    <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
       <Campo label="Nombre completo *"><Inp value={f.nombre} onChange={s("nombre")} placeholder="Ana García" /></Campo>
       <Campo label="Email"><Inp value={f.email} onChange={s("email")} placeholder="ana@empresa.com" /></Campo>
       <Campo label="Teléfono"><Inp value={f.telefono} onChange={s("telefono")} placeholder="+593 99 123 4567" /></Campo>
@@ -321,7 +321,7 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         {/* CABECERA */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 12, borderBottom: `1px solid ${T.border}` }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, paddingBottom: 12, borderBottom: `1px solid ${T.border}` }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <Btn variant="secundario" size="sm" onClick={() => setDetalle(null)}>
               <Ico k="arrow" size={13} style={{ transform: "rotate(180deg)" }} /> Volver
@@ -365,7 +365,7 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
             <div style={{ textAlign: "right" }}>
               <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", letterSpacing: ".04em" }}>Valor Potencial</div>
               <div style={{ fontSize: 18, fontWeight: 700, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(cActual.valor || 0)}</div>
@@ -384,7 +384,7 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
         </div>
 
         {/* DETALLE EN 2 COLUMNAS */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: 14, alignItems: "start" }}>
+        <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: 14, alignItems: "start" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "14px 16px" }}>
               <div style={{ fontSize: 11, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em", paddingBottom: 9, marginBottom: 4, borderBottom: `1px solid ${T.border}` }}>

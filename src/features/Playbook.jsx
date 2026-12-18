@@ -46,9 +46,9 @@ export const Playbook = ({ db, guardarEnSupa, eliminarDeSupa, t }) => {
   };
 
   return (
-    <div style={{ display: "flex", gap: 24, height: "calc(100vh - 180px)" }}>
+    <div className="crm-split-mobile" style={{ display: "flex", gap: 20, height: "calc(100vh - 180px)" }}>
       {/* SIDEBAR DE ARTÍCULOS */}
-      <div style={{ width: 320, display: "flex", flexDirection: "column", gap: 16 }}>
+      <div className="crm-split-mobile-side" style={{ width: 320, display: "flex", flexDirection: "column", gap: 14, flexShrink: 0 }}>
         <div style={{ position: "relative" }}>
           <Ico k="search" size={14} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: T.whiteDim }} />
           <Inp
@@ -99,7 +99,7 @@ export const Playbook = ({ db, guardarEnSupa, eliminarDeSupa, t }) => {
               </div>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16 }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 16 }}>
               <Inp
                 placeholder="Título del artículo"
                 value={form.titulo}

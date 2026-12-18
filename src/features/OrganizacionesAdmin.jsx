@@ -272,7 +272,7 @@ export function OrganizacionesAdmin({
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       {/* HEADER + KPIs */}
       <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "20px 22px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, paddingBottom: 16, borderBottom: `1px solid ${T.border}`, marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, paddingBottom: 16, borderBottom: `1px solid ${T.border}`, marginBottom: 16 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <div style={{ width: 36, height: 36, borderRadius: 8, background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center" }}>
               <Ico k="grid" size={17} />
@@ -282,7 +282,7 @@ export function OrganizacionesAdmin({
               <div style={{ fontSize: 12, color: T.whiteDim }}>Control central de días de prueba, vencimientos, bloqueos automáticos, avisos y renovaciones</div>
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {sqlMigration && (
               <Btn variant="secundario" size="sm" onClick={() => { navigator.clipboard?.writeText(sqlMigration); sileo.success("Script SQL copiado."); }}>
                 SQL Multi-Tenant
@@ -294,7 +294,7 @@ export function OrganizacionesAdmin({
           </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
+        <div className="crm-grid-4-mobile-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }}>
           {[
             { label: "Total Organizaciones", val: totalOrgs, note: "Tenants registrados" },
             { label: "Activas", val: activasCount, note: "Con acceso habilitado" },
@@ -496,7 +496,7 @@ export function OrganizacionesAdmin({
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             {/* SOLICITUD DE RENOVACIÓN PENDIENTE */}
             {formSub.solicitud_renovacion?.estado === "pendiente" && (
-              <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 8, padding: "12px 14px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+              <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 8, padding: "12px 14px", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
                 <div style={{ fontSize: 12, color: "#78350F", lineHeight: 1.45 }}>
                   <strong>Solicitud de renovación pendiente:</strong> {formSub.solicitud_renovacion.usuario} ({formSub.solicitud_renovacion.email}) solicitó el plan <strong>{formSub.solicitud_renovacion.plan_nombre || formSub.solicitud_renovacion.plan}</strong> ({formSub.solicitud_renovacion.periodo} · ${formSub.solicitud_renovacion.monto} USD).
                   {formSub.solicitud_renovacion.nota ? ` Nota: "${formSub.solicitud_renovacion.nota}"` : ""}
@@ -507,7 +507,7 @@ export function OrganizacionesAdmin({
               </div>
             )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1.15fr", gap: 18, alignItems: "start" }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1.15fr", gap: 18, alignItems: "start" }}>
               {/* COLUMNA IZQUIERDA: ACTIVADORES, PLAN Y TIEMPO */}
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, padding: 14, display: "flex", flexDirection: "column", gap: 12 }}>
@@ -572,7 +572,7 @@ export function OrganizacionesAdmin({
                     ))}
                   </div>
 
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
                     <Campo label="Plan asignado">
                       <select
                         value={formPlan}

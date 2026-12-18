@@ -97,7 +97,7 @@ export const Reportes = (props) => {
         <KPI label="Leads Generados" value={db.contactos.length} color="#A78BFA" icon="users" />
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 20, marginBottom: 20 }}>
+      <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 20, marginBottom: 20 }}>
         <Tarjeta style={{ padding: 24, display: "flex", flexDirection: "column", minHeight: 350 }}>
           <div style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Desempeño del Pipeline ({pl?.nombre})</div>
           <div style={{ fontSize: 13, color: T.whiteDim, marginBottom: 20 }}>Visión general del valor en cada fase macro.</div>

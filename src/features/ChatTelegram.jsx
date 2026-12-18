@@ -4,8 +4,10 @@ import { Btn, Inp, Sel, Campo, Modal, Ico } from "../components/ui";
 import { getApiUrl, uid } from "../utils";
 import { sileo as toast } from "../utils/sileo";
 import { io } from "socket.io-client";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 export function ChatTelegram({ db, setDb, guardarEnSupa }) {
+  const isMobile = useIsMobile(820);
   const API_URL = getApiUrl(db);
   const orgId = db.usuario?.org_id || "default";
   const userId = db.usuario?.id || "";
@@ -504,7 +506,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
           {statusLoading ? (
             <div style={{ padding: 48, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Verificando estado de Telegram en el VPS...</div>
           ) : (!configured || showConfigEdit) ? (
-            <div style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 20, alignItems: "start" }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 20, alignItems: "start" }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".04em" }}>
                   Activación única (requerido por Telegram)
@@ -537,7 +539,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
               </div>
             </div>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "290px 1fr", gap: 24, alignItems: "center" }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "290px 1fr", gap: 24, alignItems: "center" }}>
               {/* CUADRO QR */}
               <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, padding: 20, display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
                 {qr ? (
@@ -625,32 +627,32 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
   const activeMsgs = activeChatId ? (messages[String(activeChatId)] || []) : [];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "calc(100vh - 96px)", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
       {/* HEADER */}
-      <div style={{ height: 52, padding: "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, background: T.bg1 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={{ width: 30, height: 30, borderRadius: 6, background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div style={{ minHeight: 52, padding: isMobile ? "8px 12px" : "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, flexShrink: 0, background: T.bg1 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <div style={{ width: 30, height: 30, borderRadius: 6, background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
             <Ico k="paper-plane" size={14} />
           </div>
-          <div>
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white }}>{user?.name || "Telegram Conectado"}</div>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{user?.name || "Telegram Conectado"}</div>
             <div style={{ fontSize: 11, color: T.whiteDim, display: "flex", alignItems: "center", gap: 5 }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981" }} />
-              En línea {user?.username ? `· @${user.username}` : ""}{user?.phone ? ` · ${user.phone}` : ""}
+              <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981", flexShrink: 0 }} />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>En línea {!isMobile && user?.username ? `· @${user.username}` : ""}{!isMobile && user?.phone ? ` · ${user.phone}` : ""}</span>
             </div>
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
           <button
             type="button"
             disabled={!canManage || updatingAccess}
             onClick={canManage ? handleToggleAccess : undefined}
             title={canManage ? "Clic para cambiar entre Público y Personal (Solo tú y admins)" : "Visibilidad controlada por administradores"}
             style={{
-              height: 30,
-              padding: "0 10px",
+              height: 28,
+              padding: "0 8px",
               borderRadius: 6,
-              fontSize: 11.5,
+              fontSize: 11,
               fontWeight: 600,
               cursor: canManage ? "pointer" : "default",
               border: `1px solid ${acceso === "todos" ? T.border : "#FDE68A"}`,
@@ -658,14 +660,14 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
               color: acceso === "todos" ? T.white : "#92400E"
             }}
           >
-            {acceso === "todos" ? "Público (Todos)" : "Personal (Solo tú y admins)"}
+            {acceso === "todos" ? (isMobile ? "Público" : "Público (Todos)") : (isMobile ? "Personal" : "Personal (Solo tú y admins)")}
           </button>
-          <Btn variant="secundario" size="sm" onClick={fetchChats}>
-            <Ico k="refresh" size={13} /> Sincronizar
+          <Btn variant="secundario" size="sm" onClick={fetchChats} style={{ padding: isMobile ? "5px 7px" : undefined }}>
+            <Ico k="refresh" size={13} />{!isMobile && " Sincronizar"}
           </Btn>
           {canManage && (
-            <Btn variant="secundario" size="sm" onClick={handleDisconnect} style={{ color: T.red }}>
-              Desconectar
+            <Btn variant="secundario" size="sm" onClick={handleDisconnect} style={{ color: T.red, padding: isMobile ? "5px 8px" : undefined }}>
+              {isMobile ? "Salir" : "Desconectar"}
             </Btn>
           )}
         </div>
@@ -674,7 +676,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       {/* CUERPO 2 COLUMNAS */}
       <div style={{ flex: 1, display: "flex", minHeight: 0, overflow: "hidden" }}>
         {/* LISTA DE CHATS */}
-        <div style={{ width: 292, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", background: T.bg0, flexShrink: 0 }}>
+        <div style={{ width: isMobile ? "100%" : 292, borderRight: isMobile ? "none" : `1px solid ${T.border}`, display: isMobile && activeChat ? "none" : "flex", flexDirection: "column", background: T.bg0, flexShrink: 0 }}>
           <div style={{ padding: 10, borderBottom: `1px solid ${T.border}`, background: T.bg1 }}>
             <div style={{ position: "relative" }}>
               <Ico k="search" size={13} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: T.whiteDim }} />
@@ -732,27 +734,37 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
         </div>
 
         {/* ÁREA DE MENSAJES */}
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0, background: T.bg0 }}>
+        <div style={{ flex: 1, display: isMobile && !activeChat ? "none" : "flex", flexDirection: "column", minWidth: 0, background: T.bg0 }}>
           {activeChat ? (
             <>
-              <div style={{ height: 52, padding: "0 18px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexShrink: 0 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+              <div style={{ height: 52, padding: isMobile ? "0 10px" : "0 18px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  {isMobile && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveChatId(null)}
+                      aria-label="Volver a conversaciones"
+                      style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                    >
+                      <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} />
+                    </button>
+                  )}
                   <div style={{ width: 32, height: 32, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>
                     {(activeChat.name || "?").charAt(0).toUpperCase()}
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13.5, fontWeight: 600, color: T.white, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeChat.name}</div>
-                    <div style={{ fontSize: 11, color: T.whiteDim }}>
+                    <div style={{ fontSize: 11, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {[activeChat.phone, activeChat.username ? `@${activeChat.username}` : "", activeChat.isGroup ? "Grupo" : "Chat privado"].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                 </div>
-                <Btn variant="secundario" size="sm" onClick={openLinkModal}>
-                  <Ico k="plus" size={12} /> Enviar a Pipeline
+                <Btn variant="secundario" size="sm" onClick={openLinkModal} style={{ flexShrink: 0 }}>
+                  <Ico k="plus" size={12} /> {isMobile ? "Lead" : "Enviar a Pipeline"}
                 </Btn>
               </div>
 
-              <div style={{ flex: 1, overflowY: "auto", padding: "16px 20px", display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "12px 10px" : "16px 20px", display: "flex", flexDirection: "column", gap: 8 }}>
                 {loadingMsgs ? (
                   <div style={{ textAlign: "center", padding: 30, color: T.whiteDim, fontSize: 12 }}>Cargando historial...</div>
                 ) : activeMsgs.length === 0 ? (
@@ -805,7 +817,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
       {/* MODAL ENVIAR A PIPELINE */}
       <Modal open={showLink} onClose={() => setShowLink(false)} title="Enviar Contacto de Telegram a Pipeline" width={500}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <Campo label="Pipeline destino">
               <Sel value={linkForm.pipeline_id} onChange={e => {
                 const pl = (db.pipelines || []).find(p => p.id === e.target.value);
@@ -822,11 +834,11 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
               </Sel>
             </Campo>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <Campo label="Nombre del contacto"><Inp value={linkForm.nombre} onChange={e => setLinkForm(p => ({ ...p, nombre: e.target.value }))} /></Campo>
             <Campo label="Teléfono / Usuario"><Inp value={linkForm.telefono} onChange={e => setLinkForm(p => ({ ...p, telefono: e.target.value }))} /></Campo>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
             <Campo label="Título de la oportunidad"><Inp value={linkForm.titulo} onChange={e => setLinkForm(p => ({ ...p, titulo: e.target.value }))} /></Campo>
             <Campo label="Valor ($)"><Inp type="number" value={linkForm.valor} onChange={e => setLinkForm(p => ({ ...p, valor: e.target.value }))} /></Campo>
           </div>

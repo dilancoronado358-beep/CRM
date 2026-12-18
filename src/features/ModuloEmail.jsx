@@ -5,6 +5,7 @@ import { Av, Chip, Btn, Inp, Sel, Campo, Modal, Tarjeta, Vacio, Ico } from "../c
 import axios from "axios";
 import { sileo as toast } from "../utils/sileo";
 import { sb } from "../hooks/useSupaState";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 const VisualEditor = ({ html, onChange, style, onSelectionChange }) => {
   const ref = useRef(null);
@@ -76,6 +77,7 @@ const HtmlEmail = memo(({ html, cuerpo }) => {
 });
 
 export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, cargandoFondo, setModulo, focusEmailId, setFocusEmailId, recargar }) => {
+  const isMobile = useIsMobile(820);
   const [carpeta, setCarpeta] = useState("entrada");
 
   const getAvClr = (s) => {
@@ -439,8 +441,43 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
   };
 
   return (
-    <div style={{ display: "flex", height: "calc(100vh - 96px)", background: T.bg1, borderRadius: 10, overflow: "hidden", border: `1px solid ${T.border}`, boxShadow: "var(--shadow-sm)", position: "relative" }}>
-      {/* 1. SIDEBAR CORREOS */}
+    <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", background: T.bg1, borderRadius: isMobile ? 8 : 10, overflow: "hidden", border: `1px solid ${T.border}`, boxShadow: "var(--shadow-sm)", position: "relative" }}>
+      {/* 1. SIDEBAR CORREOS (Barra superior compacta en móvil, lateral en escritorio) */}
+      {isMobile ? (
+        <div style={{ background: T.bg0, borderBottom: `1px solid ${T.border}`, padding: "10px 10px 8px", display: "flex", flexDirection: "column", gap: 8, flexShrink: 0 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button onClick={() => setShowRedactar(true)}
+              style={{ height: 34, padding: "0 12px", background: T.teal, border: "none", borderRadius: 6, color: T.btnText, fontWeight: 600, fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, cursor: "pointer", flexShrink: 0 }}
+            >
+              <Ico k="edit" size={13} /> Redactar
+            </button>
+            {db.email_accounts && db.email_accounts.length > 0 && (
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <Sel value={selectedAccountId} onChange={e => { setSelectedAccountId(e.target.value); setEmailFocus(null); }} style={{ width: "100%", height: 34, borderRadius: 6, fontSize: 12, background: T.bg1 }}>
+                  {db.email_accounts.map(acc => (
+                    <option key={acc.id} value={acc.id}>{acc.email}</option>
+                  ))}
+                </Sel>
+              </div>
+            )}
+          </div>
+          <div className="crm-no-scrollbar" style={{ display: "flex", gap: 6, overflowX: "auto" }}>
+            {sidebarItems.map(item => {
+              const act = carpeta === item.id;
+              const count = item.id === "entrada" ? db.emails.filter(e => e.carpeta === "entrada" && !e.leido).length : 0;
+              return (
+                <button key={item.id} type="button" onClick={() => { setCarpeta(item.id); setEmailFocus(null); }}
+                  style={{ padding: "5px 10px", borderRadius: 6, display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", background: act ? T.teal : T.bg1, border: `1px solid ${act ? T.teal : T.border}`, color: act ? T.btnText : T.whiteOff, fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", flexShrink: 0 }}
+                >
+                  <Ico k={item.icon} size={13} />
+                  <span>{t(item.label)}</span>
+                  {count > 0 && <span style={{ background: act ? "rgba(255,255,255,0.2)" : T.teal, color: act ? T.btnText : T.btnText, borderRadius: 99, padding: "0 6px", fontSize: 10 }}>{count}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
       <div style={{ width: 224, background: T.bg0, borderRight: `1px solid ${T.border}`, display: "flex", flexDirection: "column", padding: "16px 12px", flexShrink: 0 }}>
         <button onClick={() => setShowRedactar(true)}
           style={{ width: "100%", height: 36, background: T.teal, border: "none", borderRadius: 6, color: T.btnText, fontWeight: 600, fontSize: 12.5, display: "flex", alignItems: "center", justifyContent: "center", gap: 7, cursor: "pointer", transition: "opacity 0.15s ease", marginBottom: 16 }}
@@ -487,9 +524,10 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
           <div style={{ fontSize: 10.5, color: T.whiteDim, lineHeight: 1.35 }}>IMAP/SMTP sincronizado</div>
         </div>
       </div>
+      )}
 
       {/* 2. LISTA DE MENSAJES */}
-      <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", background: T.bg1 }}>
+      <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", background: T.bg1 }}>
         <div style={{ height: 48, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 18px" }}>
           <div style={{ fontSize: 14, fontWeight: 600, color: T.white, letterSpacing: "-0.01em" }}>
             {carpeta === "entrada" ? "Bandeja de Entrada" : carpeta === "enviados" ? "Enviados" : "Borradores"}
@@ -531,9 +569,10 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
               <div key={e.id} onClick={() => { setEmailFocus(e); marcarLeido(e.id); }}
                 style={{ 
                   display: "flex",
-                  alignItems: "center",
-                  padding: "0 18px",
-                  height: 40,
+                  alignItems: isMobile ? "flex-start" : "center",
+                  padding: isMobile ? "10px 12px" : "0 18px",
+                  minHeight: isMobile ? 56 : 40,
+                  height: isMobile ? "auto" : 40,
                   cursor: "pointer",
                   background: isChecked ? T.bg2 : isSel ? T.bg2 : !e.leido ? T.bg1 : T.bg0,
                   borderBottom: `1px solid ${T.border}`,
@@ -546,7 +585,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
                 onMouseLeave={ev => { if (!isSel && !isChecked) ev.currentTarget.style.background = !e.leido ? T.bg1 : T.bg0; }}
               >
                 {/* CHECKBOX & UNREAD DOT */}
-                <div style={{ display: "flex", gap: 10, marginRight: 14, color: T.whiteFade, alignItems: "center", flexShrink: 0 }}>
+                <div style={{ display: "flex", gap: 8, marginRight: isMobile ? 10 : 14, marginTop: isMobile ? 3 : 0, color: T.whiteFade, alignItems: "center", flexShrink: 0 }}>
                   <div onClick={(ev) => { ev.stopPropagation(); toggleSeleccion(e.id); }} 
                     style={{ width: 15, height: 15, border: `1.5px solid ${isChecked ? T.teal : T.borderHi}`, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", background: isChecked ? T.teal : T.bg1, transition: "all 0.15s" }}>
                     {isChecked && <Ico k="check_plain" size={10} style={{ color: T.btnText }} />}
@@ -554,21 +593,42 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
                   <div style={{ width: 6, height: 6, borderRadius: "50%", background: !e.leido ? T.teal : "transparent" }} />
                 </div>
 
-                {/* SENDER */}
-                <div style={{ width: 156, fontWeight: !e.leido ? 600 : 400, color: !e.leido ? T.white : T.whiteOff, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginRight: 14 }}>
-                  {deStr.split("@")[0]}
-                </div>
+                {isMobile ? (
+                  <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                      <span style={{ fontWeight: !e.leido ? 700 : 500, color: !e.leido ? T.white : T.whiteOff, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {deStr.split("@")[0]}
+                      </span>
+                      <span style={{ fontSize: 10.5, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{fdate(e.fecha)}</span>
+                    </div>
+                    <div style={{ fontWeight: !e.leido ? 600 : 500, color: T.white, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {e.asunto || "(Sin asunto)"}
+                    </div>
+                    {e.cuerpo && (
+                      <div style={{ fontSize: 11.5, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {e.cuerpo}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {/* SENDER */}
+                    <div style={{ width: 156, fontWeight: !e.leido ? 600 : 400, color: !e.leido ? T.white : T.whiteOff, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flexShrink: 0, marginRight: 14 }}>
+                      {deStr.split("@")[0]}
+                    </div>
 
-                {/* CONTENT (Subject - Snippet) */}
-                <div style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingRight: 16 }}>
-                  <span style={{ fontWeight: !e.leido ? 600 : 500, color: !e.leido ? T.white : T.whiteOff }}>{e.asunto}</span>
-                  <span style={{ color: T.whiteDim, marginLeft: 8, fontWeight: 400 }}>— {e.cuerpo}</span>
-                </div>
+                    {/* CONTENT (Subject - Snippet) */}
+                    <div style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", paddingRight: 16 }}>
+                      <span style={{ fontWeight: !e.leido ? 600 : 500, color: !e.leido ? T.white : T.whiteOff }}>{e.asunto}</span>
+                      <span style={{ color: T.whiteDim, marginLeft: 8, fontWeight: 400 }}>— {e.cuerpo}</span>
+                    </div>
 
-                {/* DATE */}
-                <div style={{ width: 76, textAlign: "right", fontSize: 11, fontWeight: !e.leido ? 600 : 400, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                  {fdate(e.fecha)}
-                </div>
+                    {/* DATE */}
+                    <div style={{ width: 76, textAlign: "right", fontSize: 11, fontWeight: !e.leido ? 600 : 400, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                      {fdate(e.fecha)}
+                    </div>
+                  </>
+                )}
               </div>
             );
           })}
@@ -578,11 +638,11 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
       {/* 3. LECTOR DE MENSAJES (MODAL) */}
       <Modal open={!!emailFocus} onClose={() => setEmailFocus(null)} title="" width="70vw">
         {emailFocus && (
-          <div style={{ display: "flex", flexDirection: "column", height: "90vh", background: "transparent" }}>
-            <div style={{ padding: "0 24px 16px", borderBottom: `1px solid ${T.whiteFade}05`, background: "transparent" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
-              <h2 style={{ margin: 0, fontSize: 22, fontWeight: 700, color: T.white, letterSpacing: "-0.02em", lineHeight: 1.2, flex: 1 }}>{emailFocus.asunto}</h2>
-              <div style={{ display: "flex", gap: 8, paddingLeft: 24 }}>
+          <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "82dvh" : "90vh", background: "transparent" }}>
+            <div style={{ padding: isMobile ? "0 8px 12px" : "0 24px 16px", borderBottom: `1px solid ${T.whiteFade}05`, background: "transparent" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10, marginBottom: isMobile ? 12 : 20 }}>
+              <h2 style={{ margin: 0, fontSize: isMobile ? 17 : 22, fontWeight: 700, color: T.white, letterSpacing: "-0.02em", lineHeight: 1.25, flex: "1 1 200px" }}>{emailFocus.asunto}</h2>
+              <div style={{ display: "flex", gap: 8, paddingLeft: isMobile ? 0 : 24, flexWrap: "wrap" }}>
                 <button onClick={() => setShowConv(true)} 
                   style={{ height: 32, padding: "0 12px", borderRadius: 8, background: T.tealSoft, border: `1px solid ${T.teal}40`, color: T.teal, cursor: "pointer", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", gap: 6, transition: "all 0.2s" }}
                   onMouseEnter={e => { e.currentTarget.style.background = T.tealSoft.replace('0.1', '0.15'); e.currentTarget.style.transform = "scale(1.02)"; }}
@@ -791,7 +851,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
             <Inp value={cf.titulo} onChange={e => setCf({ ...cf, titulo: e.target.value })} placeholder="Ej. Propuesta Software Acme" />
           </Campo>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <Campo label="Pipeline">
               <Sel value={cf.pipeline_id} onChange={e => {
                 const pid = e.target.value;

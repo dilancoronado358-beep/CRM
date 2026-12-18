@@ -54,8 +54,8 @@ export const Productos = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
             <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600, color: T.white, letterSpacing: "-0.02em" }}>{editando ? "Editar Producto" : "Nuevo Producto"}</h2>
           </div>
         </div>
-        <Tarjeta style={{ maxWidth: 720, padding: 24 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <Tarjeta style={{ maxWidth: 720, padding: 20 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <Campo label="Código SKU *"><Inp value={f.sku} onChange={s("sku")} placeholder="Ej. LCF-PRO-1Y" style={{ fontFamily: "monospace" }} /></Campo>
             <Campo label="Nombre del Producto *"><Inp value={f.nombre} onChange={s("nombre")} /></Campo>
             <Campo label="Descripción Corta" col={2}><Inp value={f.descripcion} onChange={s("descripcion")} rows={2} /></Campo>
@@ -82,7 +82,7 @@ export const Productos = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
       
       <div style={{ display: "flex", gap: 16, marginBottom: 24, flexWrap: "wrap", alignItems: "center" }}>
         <BuscadorBar value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar por nombre o SKU..." />
-        <Sel value={fCat} onChange={e => setFCat(e.target.value)} style={{ width: 220 }}>
+        <Sel value={fCat} onChange={e => setFCat(e.target.value)} style={{ flex: "1 1 170px", minWidth: 160 }}>
           <option value="todas">Todas las categorías</option>
           {cats.map(c => <option key={c} value={c}>{c}</option>)}
         </Sel>

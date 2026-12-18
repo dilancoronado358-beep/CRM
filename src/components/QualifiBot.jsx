@@ -5,6 +5,7 @@ import { Btn, Inp, Sel, Ico } from "./ui";
 import { sileo } from "../utils/sileo";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { runAssistantCommand, buildCrmVars, generateExcel, executeTool } from "../assistantEngine";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 const CustomTooltip = ({ active, payload }) => {
   if (active && payload && payload.length) {
@@ -531,41 +532,43 @@ export function QualifiBot(props) {
     }
   ];
 
+  const isMobile = useIsMobile(820);
+
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 276px", gap: 14, height: "calc(100vh - 96px)", minHeight: 520 }}>
+    <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 276px", gap: 14, height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", minHeight: isMobile ? 0 : 520 }}>
       {/* PANEL PRINCIPAL */}
       <div style={{ display: "flex", flexDirection: "column", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden", minHeight: 0 }}>
 
         {/* CABECERA LIMPIA Y CORPORATIVA */}
-        <div style={{ height: 56, padding: "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, background: T.bg1 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ width: 32, height: 32, borderRadius: 6, background: "#111111", display: "flex", alignItems: "center", justifyContent: "center", padding: 5, flexShrink: 0 }}>
+        <div style={{ minHeight: 52, padding: isMobile ? "8px 12px" : "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0, background: T.bg1 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <div style={{ width: 30, height: 30, borderRadius: 6, background: "#111111", display: "flex", alignItems: "center", justifyContent: "center", padding: 5, flexShrink: 0 }}>
               <img src="/brand/symbol.png" alt="Ensing" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
             </div>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: T.white, letterSpacing: "-0.01em" }}>Asistente Ensing</div>
-              <div style={{ fontSize: 11, color: T.whiteDim, display: "flex", alignItems: "center", gap: 5 }}>
-                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981" }} />
-                En línea · {vars.contactos.length} contactos · {vars.deals.length} negocios · {vars.tareas_pendientes.length} tareas pendientes
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, letterSpacing: "-0.01em" }}>Asistente Ensing</div>
+              <div style={{ fontSize: 10.5, color: T.whiteDim, display: "flex", alignItems: "center", gap: 5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "#10B981", flexShrink: 0 }} />
+                {isMobile ? `${vars.contactos.length} cont · ${vars.deals.length} deals` : `En línea · ${vars.contactos.length} contactos · ${vars.deals.length} negocios · ${vars.tareas_pendientes.length} tareas pendientes`}
               </div>
             </div>
           </div>
-          <Btn variant="secundario" size="sm" onClick={() => { lastContextRef.current = {}; setMessages([buildWelcome()]); }} style={{ height: 30, fontSize: 11.5 }}>
-            Limpiar chat
+          <Btn variant="secundario" size="sm" onClick={() => { lastContextRef.current = {}; setMessages([buildWelcome()]); }} style={{ height: 30, fontSize: 11.5, flexShrink: 0 }}>
+            {isMobile ? "Limpiar" : "Limpiar chat"}
           </Btn>
         </div>
 
         {/* CONVERSACIÓN */}
-        <div id="botScrollContainer" style={{ flex: 1, overflowY: "auto", padding: "18px 20px", display: "flex", flexDirection: "column", gap: 14, background: T.bg0 }}>
+        <div id="botScrollContainer" style={{ flex: 1, overflowY: "auto", padding: isMobile ? "12px" : "18px 20px", display: "flex", flexDirection: "column", gap: 12, background: T.bg0 }}>
           {messages.map(m => (
             <div
               key={m.id}
               style={{
                 alignSelf: m.sender === "user" ? "flex-end" : "flex-start",
-                maxWidth: m.sender === "user" ? "72%" : "88%",
+                maxWidth: isMobile ? (m.sender === "user" ? "85%" : "96%") : (m.sender === "user" ? "72%" : "88%"),
                 background: m.sender === "user" ? T.teal : T.bg1,
                 color: m.sender === "user" ? T.btnText : T.white,
-                padding: "11px 14px",
+                padding: isMobile ? "10px 12px" : "11px 14px",
                 borderRadius: 8,
                 border: m.sender === "bot" ? `1px solid ${T.border}` : "none",
                 fontSize: 13,
@@ -593,10 +596,31 @@ export function QualifiBot(props) {
           <div ref={endRef} />
         </div>
 
+        {/* ATAJOS RÁPIDOS MÓVIL (HORIZONTAL) */}
+        {isMobile && (
+          <div className="crm-no-scrollbar" style={{ display: "flex", gap: 6, overflowX: "auto", padding: "7px 10px", background: T.bg1, borderTop: `1px solid ${T.border}`, flexShrink: 0 }}>
+            {quickGroups.flatMap(g => g.items).slice(0, 8).map(item => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => submitQuery(item.cmd)}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 5, whiteSpace: "nowrap",
+                  padding: "5px 10px", borderRadius: 99, background: T.bg0, border: `1px solid ${T.border}`,
+                  color: T.white, fontSize: 11.5, fontWeight: 500, cursor: "pointer", flexShrink: 0
+                }}
+              >
+                <Ico k={item.icon} size={11} style={{ color: T.whiteDim }} />
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* COMPOSER */}
         <form
           onSubmit={e => { e.preventDefault(); submitQuery(inputVal); }}
-          style={{ padding: "12px 16px", background: T.bg1, borderTop: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}
+          style={{ padding: isMobile ? "8px 10px" : "12px 16px", background: T.bg1, borderTop: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}
         >
           <button
             type="button"
@@ -616,46 +640,48 @@ export function QualifiBot(props) {
             id="botInput"
             value={inputVal}
             onChange={e => setInputVal(e.target.value)}
-            placeholder={isListening ? "Escuchando..." : "Pregúntame o pídeme cualquier cosa del CRM con tus propias palabras..."}
+            placeholder={isListening ? "Escuchando..." : isMobile ? "Escribe tu consulta..." : "Pregúntame o pídeme cualquier cosa del CRM con tus propias palabras..."}
             style={{ flex: 1, height: 36 }}
           />
-          <Btn type="submit" variant="primario" size="sm" disabled={!inputVal.trim() || processing} style={{ height: 36, padding: "0 16px" }}>
-            <Ico k="send" size={13} /> Enviar
+          <Btn type="submit" variant="primario" size="sm" disabled={!inputVal.trim() || processing} style={{ height: 36, padding: isMobile ? "0 12px" : "0 16px", flexShrink: 0 }}>
+            <Ico k="send" size={13} />{!isMobile && " Enviar"}
           </Btn>
         </form>
       </div>
 
       {/* PANEL DERECHO: ACCIONES Y ASESORÍA RÁPIDA */}
-      <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: 14, display: "flex", flexDirection: "column", gap: 14, overflowY: "auto" }}>
-        <div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em" }}>Atajos Inteligentes</div>
-          <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>Asesoría, redacción y acciones en un clic.</div>
-        </div>
-
-        {quickGroups.map(g => (
-          <div key={g.title} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-            <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteFade, textTransform: "uppercase", letterSpacing: ".06em" }}>{g.title}</div>
-            {g.items.map(item => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => submitQuery(item.cmd)}
-                style={{
-                  display: "flex", alignItems: "center", gap: 8, width: "100%",
-                  padding: "7px 10px", borderRadius: 6, textAlign: "left",
-                  background: T.bg0, border: `1px solid ${T.border}`, color: T.white,
-                  fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "inherit"
-                }}
-                onMouseEnter={e => { e.currentTarget.style.borderColor = T.teal; e.currentTarget.style.background = T.bg2; }}
-                onMouseLeave={e => { e.currentTarget.style.borderColor = T.border; e.currentTarget.style.background = T.bg0; }}
-              >
-                <Ico k={item.icon} size={13} style={{ color: T.whiteDim, flexShrink: 0 }} />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.label}</span>
-              </button>
-            ))}
+      {!isMobile && (
+        <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: 14, display: "flex", flexDirection: "column", gap: 14, overflowY: "auto" }}>
+          <div>
+            <div style={{ fontSize: 11, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em" }}>Atajos Inteligentes</div>
+            <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>Asesoría, redacción y acciones en un clic.</div>
           </div>
-        ))}
-      </div>
+
+          {quickGroups.map(g => (
+            <div key={g.title} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+              <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteFade, textTransform: "uppercase", letterSpacing: ".06em" }}>{g.title}</div>
+              {g.items.map(item => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => submitQuery(item.cmd)}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 8, width: "100%",
+                    padding: "7px 10px", borderRadius: 6, textAlign: "left",
+                    background: T.bg0, border: `1px solid ${T.border}`, color: T.white,
+                    fontSize: 12, fontWeight: 500, cursor: "pointer", fontFamily: "inherit"
+                  }}
+                  onMouseEnter={e => { e.currentTarget.style.borderColor = T.teal; e.currentTarget.style.background = T.bg2; }}
+                  onMouseLeave={e => { e.currentTarget.style.borderColor = T.border; e.currentTarget.style.background = T.bg0; }}
+                >
+                  <Ico k={item.icon} size={13} style={{ color: T.whiteDim, flexShrink: 0 }} />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

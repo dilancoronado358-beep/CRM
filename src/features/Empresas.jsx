@@ -24,7 +24,7 @@ const FormEmpresa = ({ init = {}, onGuardar, onCancelar }) => {
   });
   const s = k => e => setF(p => ({ ...p, [k]: e.target.value }));
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+    <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
       <Campo label="Nombre de Empresa *">
         <Inp value={f.nombre} onChange={s("nombre")} placeholder="Ej. Corporación Acme S.A." />
       </Campo>

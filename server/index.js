@@ -311,35 +311,87 @@ const whatsappInstances = {}; // { [accountId]: { client, ready, qr, orgId } }
 let autoRules = [];
 
 // Función para inicializar un cliente de WhatsApp específico
-async function initWhatsAppAccount(acc) {
+async function initWhatsAppAccount(acc, forceReload = false) {
   const accountId = acc.id;
   const orgId = acc.org_id;
 
   if (whatsappInstances[accountId]) {
-    if (whatsappInstances[accountId].ready) {
+    if (!forceReload && (whatsappInstances[accountId].ready || whatsappInstances[accountId].waReady)) {
       logFile(`⚠️ [WA] La cuenta ${accountId} ya está inicializada y lista.`);
       return whatsappInstances[accountId];
+    } else if (whatsappInstances[accountId].provider === 'meta') {
+      delete whatsappInstances[accountId];
     } else {
       logFile(`🔄 [WA] La cuenta ${accountId} está atascada. Forzando reinicio para regenerar QR...`);
-      try { await whatsappInstances[accountId].client.destroy(); } catch (e) { }
+      try { await whatsappInstances[accountId].client?.destroy?.(); } catch (e) { }
       delete whatsappInstances[accountId];
     }
   }
 
   if (acc.provider === 'meta') {
-    logFile(`🚀 [WA] Cargando cuenta Meta API ${accountId} (Org: ${orgId})...`);
-    whatsappInstances[accountId] = {
-      client: 'META_API',
-      ready: true,
+    const cleanToken = String(acc.meta_token || '').trim();
+    const cleanPhoneId = String(acc.meta_phone_id || '').trim();
+    const cleanVerify = String(acc.meta_verify_token || '').trim();
+    logFile(`🚀 [WA Meta] Inicializando cuenta Meta Cloud API ${accountId} (Org: ${orgId}, ID: ${cleanPhoneId})...`);
+
+    const inst = {
+      client: null,
+      ready: false,
+      waReady: false,
       qr: "",
       orgId,
       accountId,
       provider: 'meta',
-      meta_token: acc.meta_token,
-      meta_phone_id: acc.meta_phone_id,
-      meta_verify_token: acc.meta_verify_token
+      numero: acc.numero || null,
+      verified_name: null,
+      lastError: null,
+      meta_token: cleanToken,
+      meta_phone_id: cleanPhoneId,
+      meta_verify_token: cleanVerify
     };
-    return whatsappInstances[accountId];
+    whatsappInstances[accountId] = inst;
+
+    if (!cleanToken || !cleanPhoneId) {
+      inst.lastError = "Falta Access Token o Phone Number ID de Meta.";
+      return inst;
+    }
+
+    try {
+      const verified = await verifyMetaWhatsAppCredentials(cleanToken, cleanPhoneId);
+      inst.meta_phone_id = verified.phoneId;
+      inst.numero = verified.displayPhoneNumber || inst.numero;
+      inst.verified_name = verified.verifiedName || null;
+      inst.ready = true;
+      inst.waReady = true;
+      inst.lastError = null;
+
+      // Persistir phone_id corregido (si pegaron WABA ID), número real y estado conectado
+      const dbPatch = {};
+      if (verified.phoneId && verified.phoneId !== acc.meta_phone_id) dbPatch.meta_phone_id = verified.phoneId;
+      if (verified.displayPhoneNumber && verified.displayPhoneNumber !== acc.numero) dbPatch.numero = verified.displayPhoneNumber;
+      if (acc.estado !== 'conectado') dbPatch.estado = 'conectado';
+      if (Object.keys(dbPatch).length > 0) {
+        const { data: updatedRow } = await supabase.from('whatsapp_accounts').update(dbPatch).eq('id', accountId).select().maybeSingle();
+        if (updatedRow && orgId) {
+          io.to(`org_${orgId}`).emit('crm_wa_account_updated', { action: 'upsert', org_id: orgId, account: updatedRow });
+        }
+      }
+
+      logFile(`✅ [WA Meta] Conectado ${accountId} -> ${inst.numero || inst.meta_phone_id} (${inst.verified_name || 'Meta Cloud API'})${verified.autoResolvedFromWaba ? ' [auto-resuelto desde WABA ID]' : ''}`);
+      if (orgId) {
+        io.to(`org_${orgId}`).emit('whatsapp_ready', { accountId, numero: inst.numero, provider: 'meta', verifiedName: inst.verified_name });
+      }
+    } catch (metaErr) {
+      inst.ready = false;
+      inst.waReady = false;
+      inst.lastError = metaErr.message;
+      logFile(`❌ [WA Meta] Error verificando cuenta ${accountId}: ${metaErr.message}`);
+      await supabase.from('whatsapp_accounts').update({ estado: 'desconectado' }).eq('id', accountId).then(() => { }).catch(() => { });
+      if (orgId) {
+        io.to(`org_${orgId}`).emit('whatsapp_disconnected', { accountId, error: inst.lastError });
+      }
+    }
+    return inst;
   }
 
   logFile(`🚀 [WA] Inicializando cuenta ${accountId} (Org: ${orgId})...`);
@@ -630,103 +682,531 @@ async function bootWhatsAppAccounts() {
 bootWhatsAppAccounts();
 
 // ═══════════════════════════════════════════
-// META WHATSAPP CLOUD API - WEBHOOKS Y ENVÍO
+// META WHATSAPP CLOUD API (Graph v21.0) - VERIFICACIÓN, WEBHOOKS Y ENVÍO
 // ═══════════════════════════════════════════
+
+const META_WA_GRAPH = 'https://graph.facebook.com/v21.0';
+
+function formatMetaWaError(err) {
+  const metaErr = err?.response?.data?.error || err?.metaError || null;
+  const code = Number(metaErr?.code || 0);
+  const rawMsg = metaErr?.error_user_msg || metaErr?.message || err?.message || 'Error desconocido de Meta WhatsApp API';
+
+  if (code === 190) {
+    return 'El Access Token de Meta expiró o es inválido. Genera un nuevo token en Meta Developers (o usa un Token Permanente de Usuario del Sistema).';
+  }
+  if (code === 131030) {
+    return 'Número no autorizado en modo pruebas de Meta: agrega este destinatario en Meta Developers → WhatsApp → Configuración de la API → "Para" (Administrar lista de números de teléfono).';
+  }
+  if (code === 131047) {
+    return 'Ventana de 24 horas cerrada: Meta solo permite responder con texto libre dentro de 24h desde el último mensaje del cliente. Envía primero una plantilla aprobada (ej. hello_world) o pide al cliente que te escriba.';
+  }
+  if (code === 131026) {
+    return 'El número de destino no tiene WhatsApp o no puede recibir mensajes en este momento.';
+  }
+  if (code === 131031) {
+    return 'Tu cuenta de WhatsApp Business está temporalmente bloqueada por Meta.';
+  }
+  if (code === 132000 || code === 132001) {
+    return 'La plantilla solicitada no existe o no está aprobada en este idioma en tu cuenta de Meta.';
+  }
+  if (code === 100) {
+    return `Credenciales o parámetro inválido en Meta (${rawMsg}). Verifica el Phone Number ID y permisos whatsapp_business_messaging.`;
+  }
+  return code ? `Meta Error (${code}): ${rawMsg}` : rawMsg;
+}
+
+async function verifyMetaWhatsAppCredentials(rawToken, rawId) {
+  const token = String(rawToken || '').trim();
+  const inputId = String(rawId || '').trim();
+  if (!token) throw new Error('Ingresa el Access Token de Meta.');
+  if (!inputId) throw new Error('Ingresa el Phone Number ID de Meta.');
+
+  const headers = { Authorization: `Bearer ${token}` };
+
+  // 1. Intentar directamente como Phone Number ID
+  let firstErr = null;
+  try {
+    const { data } = await axios.get(
+      `${META_WA_GRAPH}/${encodeURIComponent(inputId)}?fields=id,display_phone_number,verified_name,quality_rating`,
+      { headers, timeout: 10000 }
+    );
+    if (data?.id && data?.display_phone_number) {
+      return {
+        ok: true,
+        phoneId: String(data.id),
+        displayPhoneNumber: String(data.display_phone_number),
+        verifiedName: data.verified_name || '',
+        qualityRating: data.quality_rating || '',
+        autoResolvedFromWaba: false
+      };
+    }
+  } catch (e) {
+    firstErr = e;
+  }
+
+  // 2. Auto-resolver si el usuario pegó el WABA ID ("Identificador de la cuenta de WhatsApp Business")
+  try {
+    const { data } = await axios.get(
+      `${META_WA_GRAPH}/${encodeURIComponent(inputId)}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating`,
+      { headers, timeout: 10000 }
+    );
+    const firstPhone = Array.isArray(data?.data) ? data.data[0] : null;
+    if (firstPhone?.id) {
+      return {
+        ok: true,
+        phoneId: String(firstPhone.id),
+        wabaId: inputId,
+        displayPhoneNumber: String(firstPhone.display_phone_number || ''),
+        verifiedName: firstPhone.verified_name || '',
+        qualityRating: firstPhone.quality_rating || '',
+        autoResolvedFromWaba: true
+      };
+    }
+  } catch (e2) {
+    throw new Error(formatMetaWaError(firstErr || e2));
+  }
+
+  throw new Error(formatMetaWaError(firstErr || new Error('No se encontró ningún número de teléfono de WhatsApp asociado a ese ID.')));
+}
+
+async function ensureWhatsAppInstance(accountId, forceReload = false) {
+  if (!accountId) return null;
+  if (!forceReload && whatsappInstances[accountId]) {
+    return whatsappInstances[accountId];
+  }
+  const { data: acc } = await supabase.from('whatsapp_accounts').select('*').eq('id', accountId).maybeSingle();
+  if (!acc || acc.activo === false) return null;
+  if (acc.provider === 'meta' || forceReload) {
+    return await initWhatsAppAccount(acc, forceReload);
+  }
+  return whatsappInstances[accountId] || null;
+}
 
 async function sendMetaMessage(instance, to, body) {
   try {
-    const cleanTo = to.replace('@c.us', '');
-    const url = `https://graph.facebook.com/v19.0/${instance.meta_phone_id}/messages`;
+    const cleanTo = String(to || '').split('@')[0].replace(/\D/g, '');
+    if (!cleanTo) throw new Error('Número destinatario inválido.');
+    const url = `${META_WA_GRAPH}/${instance.meta_phone_id}/messages`;
     const payload = {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       to: cleanTo,
       type: "text",
-      text: { preview_url: false, body: body }
+      text: { preview_url: false, body: String(body || '') }
     };
     const { data } = await axios.post(url, payload, {
-      headers: { 'Authorization': `Bearer ${instance.meta_token}`, 'Content-Type': 'application/json' }
+      headers: { 'Authorization': `Bearer ${instance.meta_token}`, 'Content-Type': 'application/json' },
+      timeout: 15000
     });
     return data;
   } catch (err) {
-    logFile(`❌ [Meta] Error al enviar mensaje: ${err.response?.data?.error?.message || err.message}`);
-    throw err;
+    const friendly = formatMetaWaError(err);
+    logFile(`❌ [Meta Send] ${instance.accountId} -> ${to}: ${friendly}`);
+    throw new Error(friendly);
   }
 }
 
-app.get('/webhook/meta', (req, res) => {
+async function sendMetaTemplate(instance, to, templateName = 'hello_world', languageCode = 'en_US') {
+  try {
+    const cleanTo = String(to || '').split('@')[0].replace(/\D/g, '');
+    if (!cleanTo) throw new Error('Número destinatario inválido.');
+    const url = `${META_WA_GRAPH}/${instance.meta_phone_id}/messages`;
+    const payload = {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: cleanTo,
+      type: "template",
+      template: {
+        name: templateName,
+        language: { code: languageCode }
+      }
+    };
+    const { data } = await axios.post(url, payload, {
+      headers: { 'Authorization': `Bearer ${instance.meta_token}`, 'Content-Type': 'application/json' },
+      timeout: 15000
+    });
+    return data;
+  } catch (err) {
+    const friendly = formatMetaWaError(err);
+    logFile(`❌ [Meta Template] ${instance.accountId} -> ${to}: ${friendly}`);
+    throw new Error(friendly);
+  }
+}
+
+async function sendMetaMedia(instance, to, buffer, mimeType, fileName, caption = '', isVoice = false) {
+  try {
+    const cleanTo = String(to || '').split('@')[0].replace(/\D/g, '');
+    if (!cleanTo) throw new Error('Número destinatario inválido.');
+    const baseMime = String(mimeType || 'application/octet-stream').split(';')[0].trim();
+
+    // 1. Subir archivo a Meta Graph /{phone_id}/media
+    const form = new FormData();
+    form.append('messaging_product', 'whatsapp');
+    form.append('type', baseMime);
+    form.append('file', new Blob([buffer], { type: baseMime }), fileName || 'archivo');
+
+    const upResp = await fetch(`${META_WA_GRAPH}/${instance.meta_phone_id}/media`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${instance.meta_token}` },
+      body: form
+    });
+    const upJson = await upResp.json().catch(() => ({}));
+    if (!upResp.ok || !upJson?.id) {
+      throw { metaError: upJson?.error, message: upJson?.error?.message || `Error subiendo media a Meta (HTTP ${upResp.status})` };
+    }
+
+    // 2. Enviar mensaje referenciando el media_id
+    const metaType = isVoice || baseMime.startsWith('audio/')
+      ? 'audio'
+      : baseMime.startsWith('image/')
+        ? 'image'
+        : baseMime.startsWith('video/')
+          ? 'video'
+          : 'document';
+
+    const mediaObj = { id: upJson.id };
+    if (caption && metaType !== 'audio') mediaObj.caption = caption;
+    if (metaType === 'document' && fileName) mediaObj.filename = fileName;
+
+    const { data } = await axios.post(
+      `${META_WA_GRAPH}/${instance.meta_phone_id}/messages`,
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: cleanTo,
+        type: metaType,
+        [metaType]: mediaObj
+      },
+      {
+        headers: { Authorization: `Bearer ${instance.meta_token}`, 'Content-Type': 'application/json' },
+        timeout: 20000
+      }
+    );
+    return data;
+  } catch (err) {
+    const friendly = formatMetaWaError(err);
+    logFile(`❌ [Meta Media] ${instance.accountId} -> ${to}: ${friendly}`);
+    throw new Error(friendly);
+  }
+}
+
+async function downloadMetaMedia(instance, mediaId, fallbackMime = 'application/octet-stream') {
+  try {
+    const { data: metaInfo } = await axios.get(`${META_WA_GRAPH}/${mediaId}`, {
+      headers: { Authorization: `Bearer ${instance.meta_token}` },
+      timeout: 10000
+    });
+    if (!metaInfo?.url) return null;
+    const binResp = await axios.get(metaInfo.url, {
+      headers: { Authorization: `Bearer ${instance.meta_token}` },
+      responseType: 'arraybuffer',
+      timeout: 20000
+    });
+    const mime = metaInfo.mime_type || binResp.headers['content-type'] || fallbackMime;
+    const b64 = Buffer.from(binResp.data).toString('base64');
+    if (b64.length > 18 * 1024 * 1024) return null;
+    return { mimeType: mime, mediaData: `data:${mime};base64,${b64}` };
+  } catch (e) {
+    logFile(`⚠️ [Meta Media Download] ${mediaId}: ${e.message}`);
+    return null;
+  }
+}
+
+// Endpoint REST: Verificar y conectar/actualizar cuenta WhatsApp Cloud API (Meta)
+app.post('/api/whatsapp/meta/verify', async (req, res) => {
+  const { meta_token, meta_phone_id, meta_verify_token, accountId } = req.body || {};
+  try {
+    const verified = await verifyMetaWhatsAppCredentials(meta_token, meta_phone_id);
+    let updatedAccount = null;
+
+    if (accountId) {
+      const patch = {
+        provider: 'meta',
+        meta_token: String(meta_token || '').trim(),
+        meta_phone_id: verified.phoneId,
+        numero: verified.displayPhoneNumber || null,
+        estado: 'conectado',
+        activo: true
+      };
+      if (meta_verify_token !== undefined && String(meta_verify_token).trim()) {
+        patch.meta_verify_token = String(meta_verify_token).trim();
+      }
+      const { data: row } = await supabase.from('whatsapp_accounts').update(patch).eq('id', accountId).select().maybeSingle();
+      if (row) {
+        updatedAccount = row;
+        await initWhatsAppAccount(row, true);
+      }
+    }
+
+    res.json({
+      ok: true,
+      ...verified,
+      account: updatedAccount
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// Endpoint REST: Enviar plantilla de prueba (ej. hello_world) por Meta Cloud API
+app.post('/api/whatsapp/meta/test-template', async (req, res) => {
+  const { accountId, to, templateName = 'hello_world', languageCode = 'en_US' } = req.body || {};
+  if (!accountId || !to) {
+    return res.status(400).json({ ok: false, error: 'Ingresa el número destinatario con código de país (ej. 593969930639).' });
+  }
+  try {
+    const instance = await ensureWhatsAppInstance(accountId, true);
+    if (!instance || instance.provider !== 'meta') {
+      return res.status(404).json({ ok: false, error: 'Canal Meta no encontrado.' });
+    }
+    if (!instance.ready) {
+      return res.status(400).json({ ok: false, error: instance.lastError || 'El canal Meta no está conectado. Verifica tu token y Phone Number ID.' });
+    }
+    const cleanTo = String(to).replace(/\D/g, '');
+    const metaRes = await sendMetaTemplate(instance, cleanTo, templateName, languageCode);
+    const waMsgId = metaRes?.messages?.[0]?.id || `meta_tpl_${Date.now()}`;
+    const chatId = `${cleanTo}@c.us`;
+    const ts = Math.floor(Date.now() / 1000);
+    const bodyText = `[Plantilla Meta: ${templateName}]`;
+
+    const msgRow = {
+      id: waMsgId,
+      chat_id: chatId,
+      body: bodyText,
+      from_me: true,
+      timestamp: ts,
+      ack: 1,
+      has_media: false,
+      account_id: accountId,
+      contact_name: cleanTo,
+      contact_number: cleanTo,
+      org_id: instance.orgId
+    };
+    await supabase.from('whatsapp_messages').upsert(msgRow, { onConflict: 'id' });
+    if (instance.orgId) {
+      io.to(`org_${instance.orgId}`).emit('whatsapp_message', { ...msgRow, accountId, chatId, fromMe: true });
+      io.to(`org_${instance.orgId}`).emit('whatsapp_chat_update', {
+        accountId,
+        chat: {
+          id: { _serialized: chatId, user: cleanTo },
+          phone: cleanTo,
+          name: cleanTo,
+          timestamp: ts,
+          lastMessage: { body: bodyText }
+        }
+      });
+    }
+    res.json({ ok: true, messageId: waMsgId, to: cleanTo, meta: metaRes });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/webhook/meta', async (req, res) => {
   const mode = req.query['hub.mode'];
-  const token = req.query['hub.verify_token'];
+  const token = String(req.query['hub.verify_token'] || '').trim();
   const challenge = req.query['hub.challenge'];
 
   if (mode === 'subscribe' && token) {
-    const isTokenValid = Object.values(whatsappInstances).some(inst => inst.provider === 'meta' && inst.meta_verify_token === token);
+    let isTokenValid = Object.values(whatsappInstances).some(
+      inst => inst.provider === 'meta' && String(inst.meta_verify_token || '').trim() === token
+    );
+    if (!isTokenValid) {
+      const { data: matches } = await supabase
+        .from('whatsapp_accounts')
+        .select('*')
+        .eq('provider', 'meta')
+        .eq('meta_verify_token', token)
+        .limit(1);
+      if (matches && matches[0]) {
+        isTokenValid = true;
+        initWhatsAppAccount(matches[0], false).catch(() => { });
+      }
+    }
     if (isTokenValid) {
       logFile(`✅ [Meta Webhook] Verificado con éxito (token: ${token})`);
-      res.status(200).send(challenge);
+      return res.status(200).send(challenge);
     } else {
       logFile(`❌ [Meta Webhook] Token inválido: ${token}`);
-      res.sendStatus(403);
+      return res.sendStatus(403);
     }
-  } else {
-    res.sendStatus(400);
   }
+  return res.sendStatus(400);
 });
 
 app.post('/webhook/meta', async (req, res) => {
   const body = req.body;
-  if (body.object) {
-    if (body.entry && body.entry[0].changes && body.entry[0].changes[0].value.messages && body.entry[0].changes[0].value.messages[0]) {
-      const value = body.entry[0].changes[0].value;
-      const phoneId = value.metadata.phone_number_id;
-      const instance = Object.values(whatsappInstances).find(inst => inst.provider === 'meta' && inst.meta_phone_id === phoneId);
+  if (!body || !body.object) return res.sendStatus(404);
 
-      if (instance) {
-        const message = value.messages[0];
-        const contact = value.contacts && value.contacts[0] ? value.contacts[0] : null;
+  // Responder 200 de inmediato a Meta para evitar reintentos por latencia
+  res.sendStatus(200);
 
-        // Normalizar formato
-        const fromNumber = message.from;
-        const normalizedMsg = {
-          id: message.id, // Meta ID format is different, but we use it as is
-          chat_id: `${fromNumber}@c.us`,
-          body: message.text ? message.text.body : '',
-          from_me: false,
-          timestamp: Number(message.timestamp),
-          ack: 0,
-          has_media: ['image', 'video', 'document', 'audio'].includes(message.type),
-          account_id: instance.accountId,
-          contact_name: contact?.profile?.name || fromNumber,
-          contact_number: fromNumber,
-          org_id: instance.orgId
-        };
+  try {
+    const entries = Array.isArray(body.entry) ? body.entry : [];
+    for (const entry of entries) {
+      const changes = Array.isArray(entry.changes) ? entry.changes : [];
+      for (const change of changes) {
+        const value = change?.value;
+        const phoneId = String(value?.metadata?.phone_number_id || '').trim();
+        if (!phoneId) continue;
 
-        // Frontend expects 'fromMe' in some places, but socket uses snake_case mostly, we'll map to frontend format
-        const frontendMsg = {
-          ...normalizedMsg,
-          id: { _serialized: message.id }, // Mimic WWebJS for UI
-          from: `${fromNumber}@c.us`,
-          to: `${value.metadata.display_phone_number}@c.us`,
-          fromMe: false
-        };
+        let instance = Object.values(whatsappInstances).find(
+          inst => inst.provider === 'meta' && String(inst.meta_phone_id || '').trim() === phoneId
+        );
+        if (!instance) {
+          const { data: accRows } = await supabase
+            .from('whatsapp_accounts')
+            .select('*')
+            .eq('provider', 'meta')
+            .eq('meta_phone_id', phoneId)
+            .limit(1);
+          if (accRows && accRows[0]) {
+            instance = await initWhatsAppAccount(accRows[0], false);
+          }
+        }
+        if (!instance) {
+          logFile(`⚠️ [Meta Webhook] Recibido evento para phone_number_id no registrado: ${phoneId}`);
+          continue;
+        }
 
-        io.to(`org_${instance.orgId}`).emit('whatsapp_message', frontendMsg);
+        // 1. Estados de entrega / lectura / fallo (sent, delivered, read, failed)
+        const statuses = Array.isArray(value.statuses) ? value.statuses : [];
+        for (const st of statuses) {
+          const msgId = st.id;
+          const recipient = String(st.recipient_id || '').replace(/\D/g, '');
+          const chatId = recipient ? `${recipient}@c.us` : '';
+          if (st.status === 'failed') {
+            const errObj = st.errors?.[0];
+            const friendly = formatMetaWaError({ metaError: errObj });
+            logFile(`❌ [Meta Status Failed] ${msgId}: ${friendly}`);
+            if (instance.orgId) {
+              io.to(`org_${instance.orgId}`).emit('whatsapp_send_error', {
+                accountId: instance.accountId,
+                chatId,
+                id: msgId,
+                error: friendly
+              });
+            }
+            continue;
+          }
+          const ackMap = { sent: 1, delivered: 2, read: 3 };
+          const ack = ackMap[st.status];
+          if (ack !== undefined && msgId) {
+            await supabase.from('whatsapp_messages').update({ ack }).eq('id', msgId);
+            if (instance.orgId) {
+              io.to(`org_${instance.orgId}`).emit('whatsapp_message_ack', {
+                id: msgId,
+                chat_id: chatId,
+                ack,
+                accountId: instance.accountId
+              });
+            }
+          }
+        }
 
-        // Guardar en Supabase
-        const persistData = { ...normalizedMsg };
-        delete persistData.contact_name; // Columnas no existentes
-        delete persistData.contact_number;
+        // 2. Mensajes entrantes
+        const incomingMsgs = Array.isArray(value.messages) ? value.messages : [];
+        const contactsArr = Array.isArray(value.contacts) ? value.contacts : [];
+        for (const message of incomingMsgs) {
+          const fromNumber = String(message.from || '').replace(/\D/g, '');
+          if (!fromNumber) continue;
+          const chatId = `${fromNumber}@c.us`;
+          const contact = contactsArr.find(c => String(c.wa_id || '').replace(/\D/g, '') === fromNumber) || contactsArr[0] || null;
+          const contactName = contact?.profile?.name || fromNumber;
 
-        const { error: upsertErr } = await supabase.from('whatsapp_messages').upsert(persistData, { onConflict: 'id' });
-        if (upsertErr) logFile(`⚠️ [Meta Persist Error]: ${upsertErr.message}`);
+          const mType = message.type || 'text';
+          let bodyText = '';
+          let hasMedia = false;
+          let mediaObj = null;
+          let fileName = null;
+          let mimeType = null;
+          let uiType = 'chat';
 
-        // Chatbots
-        handleChatbotRules(instance.accountId, instance.orgId, frontendMsg);
+          if (mType === 'text') {
+            bodyText = message.text?.body || '';
+          } else if (mType === 'button') {
+            bodyText = message.button?.text || message.button?.payload || '';
+          } else if (mType === 'interactive') {
+            bodyText = message.interactive?.button_reply?.title || message.interactive?.list_reply?.title || '';
+          } else if (mType === 'location') {
+            bodyText = `📍 Ubicación: ${message.location?.name || ''} (${message.location?.latitude}, ${message.location?.longitude})`;
+          } else if (['image', 'video', 'audio', 'document', 'sticker'].includes(mType)) {
+            hasMedia = true;
+            uiType = mType === 'audio' ? 'ptt' : mType;
+            const mediaMeta = message[mType] || {};
+            bodyText = mediaMeta.caption || '';
+            fileName = mediaMeta.filename || (mType === 'document' ? 'documento' : mType === 'image' ? 'imagen.jpg' : mType === 'video' ? 'video.mp4' : 'audio.ogg');
+            mimeType = mediaMeta.mime_type || null;
+            if (mediaMeta.id) {
+              const dl = await downloadMetaMedia(instance, mediaMeta.id, mimeType || 'application/octet-stream');
+              if (dl) {
+                mimeType = dl.mimeType;
+                mediaObj = { mediaData: dl.mediaData, mimeType: dl.mimeType, fileName, type: uiType };
+                cacheMedia(message.id, mediaObj);
+              }
+            }
+          } else {
+            bodyText = `[${mType}]`;
+          }
+
+          const ts = Number(message.timestamp) || Math.floor(Date.now() / 1000);
+          const activeDealId = await getActiveDealId(chatId);
+
+          const normalizedMsg = {
+            id: message.id,
+            chat_id: chatId,
+            body: bodyText,
+            from_me: false,
+            timestamp: ts,
+            ack: 1,
+            has_media: hasMedia,
+            file_name: fileName,
+            mime_type: mimeType,
+            deal_id: activeDealId || null,
+            account_id: instance.accountId,
+            contact_name: contactName,
+            contact_number: fromNumber,
+            org_id: instance.orgId
+          };
+
+          const frontendMsg = {
+            ...normalizedMsg,
+            accountId: instance.accountId,
+            chatId,
+            from: chatId,
+            to: `${String(value.metadata.display_phone_number || '').replace(/\D/g, '')}@c.us`,
+            fromMe: false,
+            hasMedia,
+            type: uiType,
+            mediaData: mediaObj?.mediaData || null,
+            mimeType: mediaObj?.mimeType || mimeType || null,
+            fileName: mediaObj?.fileName || fileName || null
+          };
+
+          const { error: upsertErr } = await supabase.from('whatsapp_messages').upsert(normalizedMsg, { onConflict: 'id' });
+          if (upsertErr) logFile(`⚠️ [Meta Persist Error]: ${upsertErr.message}`);
+
+          if (instance.orgId) {
+            io.to(`org_${instance.orgId}`).emit('whatsapp_message', frontendMsg);
+            io.to(`org_${instance.orgId}`).emit('whatsapp_chat_update', {
+              accountId: instance.accountId,
+              chat: {
+                id: { _serialized: chatId, user: fromNumber },
+                phone: fromNumber,
+                name: contactName,
+                timestamp: ts,
+                lastMessage: { body: bodyText || (hasMedia ? '📎 Archivo multimedia' : '') }
+              }
+            });
+          }
+
+          handleChatbotRules(instance.accountId, instance.orgId, frontendMsg);
+        }
       }
     }
-    res.sendStatus(200);
-  } else {
-    res.sendStatus(404);
+  } catch (err) {
+    logFile(`❌ [Meta Webhook Error]: ${err.message}`);
   }
 });
 
@@ -760,10 +1240,10 @@ app.post('/api/whatsapp/send', async (req, res) => {
   }
   try {
     let accId = accountId;
-    let instance = accId ? whatsappInstances[accId] : null;
+    let instance = accId ? await ensureWhatsAppInstance(accId) : null;
     const isInstReady = (inst) => !!(inst && (inst.ready || inst.waReady));
     if (!isInstReady(instance)) {
-      const readyEntry = Object.entries(whatsappInstances).find(([, inst]) => isInstReady(inst));
+      const readyEntry = Object.entries(whatsappInstances).find(([, inst]) => isInstReady(inst) && (!org_id || inst.orgId === org_id));
       if (readyEntry) {
         accId = readyEntry[0];
         instance = readyEntry[1];
@@ -995,13 +1475,36 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('get_whatsapp_status', (data) => {
-    const { accountId } = data;
-    const instance = whatsappInstances[accountId];
+  socket.on('get_whatsapp_status', async (data) => {
+    const { accountId } = data || {};
+    if (!accountId) return;
+    const instance = await ensureWhatsAppInstance(accountId);
     if (instance) {
+      if (instance.provider === 'meta') {
+        if (instance.ready || instance.waReady) {
+          socket.emit('whatsapp_ready', {
+            accountId,
+            numero: instance.numero || instance.meta_phone_id,
+            provider: 'meta',
+            verifiedName: instance.verified_name || ''
+          });
+          socket.emit('whatsapp_status', { accountId, ready: true, provider: 'meta', numero: instance.numero });
+        } else {
+          socket.emit('whatsapp_disconnected', { accountId, error: instance.lastError || 'Token o Phone ID de Meta inválido' });
+          socket.emit('whatsapp_status', { accountId, ready: false, provider: 'meta', error: instance.lastError || '' });
+        }
+        return;
+      }
       const numero = instance.client?.info?.wid?.user || null;
-      if (instance.waReady) socket.emit('whatsapp_ready', { accountId, numero });
-      else if (instance.qr) socket.emit('whatsapp_qr', { accountId, qr: instance.qr, raw_qr: instance.raw_qr });
+      if (instance.waReady || instance.ready) {
+        socket.emit('whatsapp_ready', { accountId, numero, provider: 'wwebjs' });
+        socket.emit('whatsapp_status', { accountId, ready: true, provider: 'wwebjs', numero });
+      } else if (instance.qr) {
+        socket.emit('whatsapp_qr', { accountId, qr: instance.qr, raw_qr: instance.raw_qr });
+        socket.emit('whatsapp_status', { accountId, ready: false, provider: 'wwebjs' });
+      } else {
+        socket.emit('whatsapp_status', { accountId, ready: false, provider: 'wwebjs' });
+      }
     }
   });
 
@@ -1025,7 +1528,7 @@ io.on('connection', (socket) => {
 
   socket.on('get_whatsapp_chats', async (data) => {
     const { accountId, userId } = data || {};
-    const instance = whatsappInstances[accountId];
+    const instance = await ensureWhatsAppInstance(accountId);
     if (!instance || (!instance.waReady && !instance.ready)) return;
 
     if (!(await canUserAccessWaAccount(accountId, userId))) {
@@ -1233,8 +1736,8 @@ io.on('connection', (socket) => {
         }
       }
 
-      // 3. Fallback con client.getChats() si pupPage no devolvió lista nativa
-      if (!finalChats && instance.client) {
+      // 3. Fallback con client.getChats() si pupPage no devolvió lista nativa (solo WWebJS)
+      if (!finalChats && instance.provider !== 'meta' && instance.client && typeof instance.client.getChats === 'function') {
         try {
           const waChats = await instance.client.getChats();
           const rankedChats = (waChats || [])
@@ -1280,7 +1783,7 @@ io.on('connection', (socket) => {
   socket.on('whatsapp_resolve_phone', async (data) => {
     const { accountId, chatId } = data || {};
     const instance = whatsappInstances[accountId];
-    if (!instance?.client || !chatId) return;
+    if (!instance || instance.provider === 'meta' || !instance.client || !chatId) return;
     try {
       const lidDigits = String(chatId).split('@')[0].replace(/\D/g, '');
       let realPhone = '';
@@ -1319,9 +1822,9 @@ io.on('connection', (socket) => {
 
 
   socket.on('whatsapp_get_avatar', async (data) => {
-    const { accountId, chatId } = data;
+    const { accountId, chatId } = data || {};
     const instance = whatsappInstances[accountId];
-    if (!instance) return;
+    if (!instance || instance.provider === 'meta' || !instance.client || typeof instance.client.getProfilePicUrl !== 'function') return;
     try {
       const url = await instance.client.getProfilePicUrl(chatId);
       if (url) socket.emit('whatsapp_avatar_res', { accountId, id: chatId, url });
@@ -1330,7 +1833,7 @@ io.on('connection', (socket) => {
 
   socket.on('whatsapp_get_chat', async (data) => {
     const { accountId, chatId, userId } = data || {};
-    const instance = whatsappInstances[accountId];
+    const instance = await ensureWhatsAppInstance(accountId);
     if (!instance) return;
     if (!(await canUserAccessWaAccount(accountId, userId))) {
       socket.emit('whatsapp_chat_history', { accountId, chatId, messages: [] });
@@ -1353,8 +1856,8 @@ io.on('connection', (socket) => {
           merged.set(m.id, cached ? { ...m, hasMedia: true, ...cached } : { ...m, hasMedia: !!(m.has_media || m.hasMedia || m.mediaData) });
         });
 
-      // Traer los últimos 30 mensajes en vivo desde WhatsApp para hidratar siempre imágenes, videos y audios
-      if (instance.client && (instance.ready || instance.waReady)) {
+      // Traer los últimos 30 mensajes en vivo desde WhatsApp Web (solo WWebJS) para hidratar siempre imágenes, videos y audios
+      if (instance.provider !== 'meta' && instance.client && typeof instance.client.getChatById === 'function' && (instance.ready || instance.waReady)) {
         try {
           const chat = await instance.client.getChatById(chatId);
           const waMsgs = await chat.fetchMessages({ limit: 30 });
@@ -1417,61 +1920,83 @@ io.on('connection', (socket) => {
 
   socket.on('whatsapp_send_message', async (data) => {
     const { accountId, to, text, clientId, org_id, userId } = data || {};
-    const instance = whatsappInstances[accountId];
-    if (!instance || !instance.ready) {
-      logFile(`⚠️ [WA Send] Ignorado para ${accountId}: La instancia aún no está 'ready' (Sincronizando chats).`);
+    const instance = await ensureWhatsAppInstance(accountId);
+    if (!instance || (!instance.ready && !instance.waReady)) {
+      const reason = instance?.lastError || 'El canal de WhatsApp aún no está conectado.';
+      logFile(`⚠️ [WA Send] Ignorado para ${accountId}: ${reason}`);
+      socket.emit('whatsapp_send_error', { accountId, chatId: to, clientId, error: reason });
       return;
     }
     if (!(await canUserAccessWaAccount(accountId, userId))) {
       logFile(`🔒 [WA Send Blocked] Usuario ${userId} sin acceso a canal privado ${accountId}`);
+      socket.emit('whatsapp_send_error', { accountId, chatId: to, clientId, error: 'No tienes permiso para enviar mensajes desde este canal.' });
       return;
     }
 
+    const outMsgId = `out_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     try {
       const activeDealId = data.dealId || await getActiveDealId(to);
-      const outMsgId = `out_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+      const cleanToNum = String(to || '').split('@')[0].replace(/\D/g, '');
+      const normalizedChatId = String(to || '').includes('@') ? to : `${cleanToNum}@c.us`;
+      const tsNow = Math.floor(Date.now() / 1000);
       const msgOut = {
         id: outMsgId,
-        chat_id: to,
+        chat_id: normalizedChatId,
         body: text,
         from_me: true,
-        timestamp: Math.floor(Date.now() / 1000),
+        timestamp: tsNow,
         ack: 0, // 0 = Pendiente (Relojito)
         deal_id: activeDealId || null,
-        account_id: accountId
+        account_id: accountId,
+        contact_number: cleanToNum || null
       };
 
       // Guardar inmediatamente para que no desaparezca al refrescar
-      socket.emit('whatsapp_message', { ...msgOut, clientId });
-      await supabase.from('whatsapp_messages').upsert({ ...msgOut, org_id: org_id }, { onConflict: 'id' });
+      socket.emit('whatsapp_message', { ...msgOut, accountId, chatId: normalizedChatId, fromMe: true, clientId });
+      await supabase.from('whatsapp_messages').upsert({ ...msgOut, org_id: org_id || instance.orgId }, { onConflict: 'id' });
 
-      // Ahora enviarlo (puede encolarse y tardar si WA está sincronizando)
+      // Ahora enviarlo (Meta Cloud API o WhatsApp Web)
       let sentMsg;
       if (instance.provider === 'meta') {
-        const metaRes = await sendMetaMessage(instance, to, text);
-        if (metaRes?.messages?.[0]?.id) {
-          await supabase.from('whatsapp_messages').update({ id: metaRes.messages[0].id, ack: 1 }).eq('id', outMsgId);
-        }
+        const metaRes = await sendMetaMessage(instance, normalizedChatId, text);
+        const realMetaId = metaRes?.messages?.[0]?.id || outMsgId;
+        await supabase.from('whatsapp_messages').update({ id: realMetaId, ack: 1 }).eq('id', outMsgId);
+        const ackPayload = { id: realMetaId, oldId: outMsgId, clientId, chat_id: normalizedChatId, ack: 1, accountId };
+        if (instance.orgId) io.to(`org_${instance.orgId}`).emit('whatsapp_message_ack', ackPayload);
+        else socket.emit('whatsapp_message_ack', ackPayload);
       } else {
-        sentMsg = await instance.client.sendMessage(to, text);
+        sentMsg = await instance.client.sendMessage(normalizedChatId, text);
         if (sentMsg?.id?._serialized) {
-          await supabase.from('whatsapp_messages').update({ id: sentMsg.id._serialized, ack: sentMsg.ack }).eq('id', outMsgId);
+          const finalAck = Math.max(1, Number(sentMsg.ack) || 1);
+          await supabase.from('whatsapp_messages').update({ id: sentMsg.id._serialized, ack: finalAck }).eq('id', outMsgId);
+          socket.emit('whatsapp_message_ack', { id: sentMsg.id._serialized, oldId: outMsgId, clientId, chat_id: normalizedChatId, ack: finalAck, accountId });
         }
       }
     } catch (e) {
       logFile(`❌ [WA Send Error] ${accountId}: ${e.message}`);
+      await supabase.from('whatsapp_messages').delete().eq('id', outMsgId).then(() => { }).catch(() => { });
+      socket.emit('whatsapp_send_error', {
+        accountId,
+        chatId: to,
+        clientId,
+        id: outMsgId,
+        error: e.message || 'No se pudo enviar el mensaje de WhatsApp.'
+      });
     }
   });
 
   socket.on('whatsapp_send_media', async (data) => {
     const { accountId, to, mediaData, fileName, caption, clientId, org_id, isVoice, userId } = data || {};
-    const instance = whatsappInstances[accountId];
-    if (!instance || !instance.ready) {
-      logFile(`⚠️ [WA Send] Ignorado para ${accountId}: La instancia aún no está 'ready' (Sincronizando chats).`);
+    const instance = await ensureWhatsAppInstance(accountId);
+    if (!instance || (!instance.ready && !instance.waReady)) {
+      const reason = instance?.lastError || 'El canal de WhatsApp aún no está conectado.';
+      logFile(`⚠️ [WA SendMedia] Ignorado para ${accountId}: ${reason}`);
+      socket.emit('whatsapp_send_error', { accountId, chatId: to, clientId, error: reason });
       return;
     }
     if (!(await canUserAccessWaAccount(accountId, userId))) {
       logFile(`🔒 [WA SendMedia Blocked] Usuario ${userId} sin acceso a canal privado ${accountId}`);
+      socket.emit('whatsapp_send_error', { accountId, chatId: to, clientId, error: 'No tienes permiso para enviar archivos desde este canal.' });
       return;
     }
 
@@ -1482,7 +2007,7 @@ io.on('connection', (socket) => {
       let finalB64 = matches[2];
       let finalName = fileName || (isVoice ? 'nota_de_voz.ogg' : 'archivo');
 
-      // Convertir notas de voz a MP3 estándar (100% compatible y reproducible en WhatsApp iOS, Android y Web sin error de descarga PTT)
+      // Convertir notas de voz a MP3 estándar (100% compatible y reproducible en WhatsApp iOS, Android, Web y Meta Cloud API)
       if (isVoice) {
         try {
           const { execFileSync } = require('child_process');
@@ -1512,33 +2037,53 @@ io.on('connection', (socket) => {
         }
       }
 
-      const media = new MessageMedia(finalMime, finalB64, finalName);
-      const sendOptions = isVoice
-        ? { sendAudioAsVoice: false, sendMediaAsDocument: false }
-        : { caption: caption || "", sendMediaAsDocument: !finalMime.startsWith('image/') && !finalMime.startsWith('audio/') && !finalMime.startsWith('video/') };
-
-      const sentMsg = await instance.client.sendMessage(to, media, sendOptions);
-
-      const activeDealId = await getActiveDealId(to);
+      const cleanToNum = String(to || '').split('@')[0].replace(/\D/g, '');
+      const normalizedChatId = String(to || '').includes('@') ? to : `${cleanToNum}@c.us`;
+      const activeDealId = await getActiveDealId(normalizedChatId);
       const sentType = isVoice ? 'audio' : finalMime.startsWith('video/') ? 'video' : finalMime.startsWith('image/') ? 'image' : 'document';
       const sentDataUrl = `data:${finalMime};base64,${finalB64}`;
-      cacheMedia(sentMsg.id._serialized, { mediaData: sentDataUrl, mimeType: finalMime, fileName: finalName, type: sentType });
+
+      let finalId;
+      let finalTs = Math.floor(Date.now() / 1000);
+      let finalAck = 1;
+      let finalBody = caption || '';
+
+      if (instance.provider === 'meta') {
+        const metaRes = await sendMetaMedia(instance, normalizedChatId, Buffer.from(finalB64, 'base64'), finalMime, finalName, caption || '', Boolean(isVoice));
+        finalId = metaRes?.messages?.[0]?.id || `meta_media_${Date.now()}`;
+      } else {
+        const media = new MessageMedia(finalMime, finalB64, finalName);
+        const sendOptions = isVoice
+          ? { sendAudioAsVoice: false, sendMediaAsDocument: false }
+          : { caption: caption || "", sendMediaAsDocument: !finalMime.startsWith('image/') && !finalMime.startsWith('audio/') && !finalMime.startsWith('video/') };
+        const sentMsg = await instance.client.sendMessage(normalizedChatId, media, sendOptions);
+        finalId = sentMsg.id._serialized;
+        finalTs = sentMsg.timestamp || finalTs;
+        finalAck = Math.max(1, Number(sentMsg.ack) || 1);
+        finalBody = sentMsg.body || caption || '';
+      }
+
+      cacheMedia(finalId, { mediaData: sentDataUrl, mimeType: finalMime, fileName: finalName, type: sentType });
 
       const msgOut = {
-        id: sentMsg.id._serialized,
-        chat_id: to,
-        body: sentMsg.body || caption || '',
+        id: finalId,
+        chat_id: normalizedChatId,
+        body: finalBody,
         from_me: true,
-        timestamp: sentMsg.timestamp,
-        ack: sentMsg.ack,
+        timestamp: finalTs,
+        ack: finalAck,
         has_media: true,
         file_name: finalName,
         mime_type: finalMime,
         deal_id: activeDealId || null,
-        account_id: accountId
+        account_id: accountId,
+        contact_number: cleanToNum || null
       };
       socket.emit('whatsapp_message', {
         ...msgOut,
+        accountId,
+        chatId: normalizedChatId,
+        fromMe: true,
         clientId,
         hasMedia: true,
         type: sentType,
@@ -1546,9 +2091,15 @@ io.on('connection', (socket) => {
         mimeType: finalMime,
         fileName: finalName
       });
-      await supabase.from('whatsapp_messages').upsert({ ...msgOut, org_id: org_id }, { onConflict: 'id' });
+      await supabase.from('whatsapp_messages').upsert({ ...msgOut, org_id: org_id || instance.orgId }, { onConflict: 'id' });
     } catch (e) {
       logFile(`❌ [WA Media Error] ${accountId}: ${e.message}`);
+      socket.emit('whatsapp_send_error', {
+        accountId,
+        chatId: to,
+        clientId,
+        error: e.message || 'No se pudo enviar el archivo por WhatsApp.'
+      });
     }
   });
 
@@ -1562,14 +2113,16 @@ io.on('connection', (socket) => {
   });
 
   socket.on('whatsapp_logout', async (data) => {
-    const { accountId } = data;
+    const { accountId } = data || {};
     const instance = whatsappInstances[accountId];
     if (!instance) return;
 
     logFile(`🚩 [WA] Solicitud de cierre de sesión para ${accountId}`);
     try {
-      await instance.client.logout();
-      await instance.client.destroy();
+      if (instance.provider !== 'meta' && instance.client) {
+        try { await instance.client.logout(); } catch (_) { }
+        try { await instance.client.destroy(); } catch (_) { }
+      }
       delete whatsappInstances[accountId];
       // Actualizar DB
       await supabase.from('whatsapp_accounts').update({ estado: 'desconectado', numero: null }).eq('id', accountId);
@@ -1580,11 +2133,18 @@ io.on('connection', (socket) => {
   });
 
   socket.on('init_whatsapp_account', async (data) => {
-    const { accountId, orgId } = data;
+    const { accountId, force = false } = data || {};
     // Buscar la cuenta en BD para pasar el objeto completo
     const { data: acc } = await supabase.from('whatsapp_accounts').select('*').eq('id', accountId).maybeSingle();
     if (acc) {
-      await initWhatsAppAccount(acc);
+      const inst = await initWhatsAppAccount(acc, Boolean(force || acc.provider === 'meta'));
+      if (acc.provider === 'meta') {
+        if (inst?.ready) {
+          socket.emit('whatsapp_ready', { accountId, numero: inst.numero, provider: 'meta', verifiedName: inst.verified_name || '' });
+        } else {
+          socket.emit('whatsapp_disconnected', { accountId, error: inst?.lastError || 'No se pudo verificar el canal Meta' });
+        }
+      }
     } else {
       logFile(`❌ [WA] No se encontro la cuenta ${accountId} en la BD para inicializarla.`);
     }

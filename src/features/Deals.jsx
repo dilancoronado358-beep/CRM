@@ -28,7 +28,7 @@ export const Deals = ({ db, setDb, guardarEnSupa, eliminarDeSupa, setModulo, set
 
   return (
     <div>
-      <EncabezadoSeccion title="Deals y Oportunidades" sub={`${filtrados.length} oportunidades filtradas Â· ${money(total)} generados en pipeline`} />
+      <EncabezadoSeccion title="Deals y Oportunidades" sub={`${filtrados.length} oportunidades filtradas · ${money(total)} generados en pipeline`} />
       
       <div style={{ display: "flex", gap: 16, marginBottom: 24, flexWrap: "wrap", maxWidth: 900 }}>
         <KPI label="Valor del Pipeline" value={money(total)} color={T.teal} icon="funnel" />
@@ -36,14 +36,14 @@ export const Deals = ({ db, setDb, guardarEnSupa, eliminarDeSupa, setModulo, set
         <KPI label="Oportunidades Pendientes" value={filtrados.filter(d => !esGanado(d)).length} color={T.amber} icon="clock" />
       </div>
 
-      <Tarjeta style={{ padding: 20, marginBottom: 20, zIndex: 10 }}>
-        <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+      <Tarjeta style={{ padding: 14, marginBottom: 16, zIndex: 10 }}>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <BuscadorBar value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar deals por nombre..." />
-          <Sel value={fPL} onChange={e => { setFPL(e.target.value); setFEt("todas"); }} style={{ width: 220 }}>
+          <Sel value={fPL} onChange={e => { setFPL(e.target.value); setFEt("todas"); }} style={{ flex: "1 1 170px", minWidth: 160 }}>
             <option value="todos">Todos los pipelines</option>
             {db.pipelines.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
           </Sel>
-          {etapasActuales.length > 0 && <Sel value={fEt} onChange={e => setFEt(e.target.value)} style={{ width: 220 }}>
+          {etapasActuales.length > 0 && <Sel value={fEt} onChange={e => setFEt(e.target.value)} style={{ flex: "1 1 170px", minWidth: 160 }}>
             <option value="todas">Todas las etapas</option>
             {etapasActuales.map(e => <option key={e.id} value={e.id}>{e.nombre}</option>)}
           </Sel>}
@@ -52,7 +52,7 @@ export const Deals = ({ db, setDb, guardarEnSupa, eliminarDeSupa, setModulo, set
 
       <Tarjeta>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <CabeceraTabla cols={["Deal", "Contacto", "Pipeline Â· Etapa", "Valor", "Probabilidad", "Cierre", "Responsable", ""]} />
+          <CabeceraTabla cols={["Deal", "Contacto", "Pipeline · Etapa", "Valor", "Probabilidad", "Cierre", "Responsable", ""]} />
           <tbody>
             {filtrados.map(deal => {
               const contacto = db.contactos.find(c => c.id === deal.contacto_id);

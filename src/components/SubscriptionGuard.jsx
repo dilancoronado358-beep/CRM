@@ -93,7 +93,7 @@ export function RenewalModal({ open, onClose, org, usuario, guardarEnSupa, setDb
         </div>
 
         {/* PLANES */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+        <div className="crm-grid-3-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
           {["estandar", "premium", "business"].map(pid => {
             const p = PLAN_META[pid];
             const active = selPlan === pid;
@@ -279,18 +279,19 @@ export function SubscriptionBanner({ org, access, isOwnerAuditing, onOpenRenewal
 
   return (
     <div style={{
-      padding: "8px 20px",
+      padding: "8px 14px",
       background: barBg,
       borderBottom: `1px solid ${barBorder}`,
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 12,
-      fontSize: 12.5,
+      flexWrap: "wrap",
+      gap: "8px 12px",
+      fontSize: 12,
       color: textColor,
       flexShrink: 0
     }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 220px", flexWrap: "wrap" }}>
         <span style={{
           background: pillBg,
           color: "#FFFFFF",
