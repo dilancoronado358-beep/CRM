@@ -2,6 +2,8 @@ import { useState } from "react";
 import { T } from "../theme";
 import { uid, fdtm, ACT_CFG } from "../utils";
 import { Chip, Btn, Inp, Sel, Campo, Modal, Tarjeta, Vacio, EncabezadoSeccion, Ico } from "../components/ui";
+import { sileo } from "../utils/sileo";
+import { getNotificationSupportInfo, requestBrowserNotificationPermission, saveReminderPrefs } from "../utils/reminderNotifications";
 
 export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
   const [showForm, setShowForm] = useState(false);
@@ -10,9 +12,18 @@ export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
 
   const guardar = async () => {
     if (!f.titulo.trim()) return;
-    const nueva = { ...f, id: "a" + uid(), contactoId: f.contactoId || null, dealId: f.dealId || null, duracion: +f.duracion };
+    const { contactoId, dealId, ...rest } = f;
+    const nueva = { ...rest, id: "a" + uid(), contacto_id: contactoId || null, deal_id: dealId || null, duracion: +f.duracion };
     setDb(d => ({ ...d, actividades: [nueva, ...d.actividades] }));
     await guardarEnSupa("actividades", nueva);
+    if (nueva.fecha) {
+      const info = getNotificationSupportInfo();
+      if (info.supported && info.permission === "default") {
+        const perm = await requestBrowserNotificationPermission();
+        if (perm.ok) saveReminderPrefs(db.usuario, { pushNotif: true, soundEnabled: true });
+      }
+      sileo.success("Actividad y recordatorio guardados");
+    }
     setShowForm(false);
     setF({ tipo: "llamada", titulo: "", contactoId: "", dealId: "", fecha: "", duracion: 30, responsable: db.usuario?.name || "", notas: "", hecho: false });
   };
@@ -34,7 +45,7 @@ export const Actividades = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
   const completadas = db.actividades.filter(a => a.hecho).sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
 
   const Fila = ({ act }) => {
-    const contacto = db.contactos.find(c => c.id === act.contactoId);
+    const contacto = db.contactos.find(c => c.id === (act.contacto_id || act.contactoId));
     const cfg = ACT_CFG[act.tipo] || ACT_CFG.tarea;
     return (
       <div style={{ display: "flex", gap: 14, padding: "16px 20px", borderBottom: `1px solid ${T.borderHi}`, alignItems: "center", opacity: act.hecho ? .6 : 1, transition: "background .2s" }}

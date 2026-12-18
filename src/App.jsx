@@ -58,6 +58,14 @@ import { usePwaInstall, PwaInstallModal } from "./components/PwaInstallButton";
 import { OWNER_ORG_ID, evaluateOrgAccess } from "./utils/suscripcion";
 import { canAccessWhatsAppAccount } from "./utils/whatsappAccess";
 import { canConfigureLeadSettings } from "./utils/customFields";
+import {
+  initAudioUnlock,
+  getReminderPrefs,
+  playNotificationChime,
+  showDeviceNotification,
+  evaluateDueReminders,
+  markReminderFired
+} from "./utils/reminderNotifications";
 
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 // DICCIONARIO GLOBAL COMPLETO  (es = clave, en/ru/fr = traducciones)
@@ -297,9 +305,40 @@ export default function App() {
   const userMenuRef = useRef(null);
   const socketRef = useRef(null);
   const waAccessCtxRef = useRef({ accounts: [], usuario: null });
+  const dbLatestRef = useRef(db);
+  const reminderPrefsRef = useRef(getReminderPrefs(db.usuario));
+  const seenNotifIdsRef = useRef(null);
   useEffect(() => {
+    dbLatestRef.current = db;
     waAccessCtxRef.current = { accounts: db.whatsapp_accounts || [], usuario: db.usuario || null };
-  }, [db.whatsapp_accounts, db.usuario]);
+  }, [db]);
+
+  // Desbloquear Web Audio en la primera interacción + escuchar clics en notificaciones del Service Worker
+  useEffect(() => {
+    initAudioUnlock();
+    const syncPrefs = () => {
+      reminderPrefsRef.current = getReminderPrefs(dbLatestRef.current?.usuario);
+    };
+    syncPrefs();
+    window.addEventListener("crm-reminder-prefs-changed", syncPrefs);
+
+    const onSwMessage = (ev) => {
+      if (ev.data?.type === "CRM_NAVIGATE" && ev.data?.modulo) {
+        setModulo(ev.data.modulo);
+      }
+    };
+    navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
+
+    return () => {
+      window.removeEventListener("crm-reminder-prefs-changed", syncPrefs);
+      navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
+    };
+  }, []);
+
+  useEffect(() => {
+    reminderPrefsRef.current = getReminderPrefs(db.usuario);
+    seenNotifIdsRef.current = null; // Re-sembrar al cambiar de usuario
+  }, [db.usuario?.id, db.usuario?.org_id]);
 
 
   // SOCKET GLOBAL PARA NOTIFICACIONES Y SINCRONIZACIÓN EN VIVO DE ROLES / PERMISOS / ORGANIZACIONES
@@ -332,10 +371,26 @@ export default function App() {
           const accObj = accounts.find(a => String(a.id) === String(msgAccId));
           if (!accObj || !canAccessWhatsAppAccount(accObj, usuario)) return;
         }
+        const waBody = (msg.body || "").length > 60 ? msg.body.slice(0, 60) + "..." : (msg.body || "Nuevo mensaje");
         sileo.info({
           title: "Nuevo WhatsApp",
-          description: (msg.body || "").length > 50 ? msg.body.slice(0, 50) + "..." : (msg.body || "Nuevo mensaje"),
+          description: waBody,
         });
+        const rPrefs = reminderPrefsRef.current;
+        if (rPrefs?.alertaWhatsApp !== false) {
+          if (typeof document !== "undefined" && document.hidden) {
+            showDeviceNotification({
+              title: "Nuevo WhatsApp",
+              body: waBody,
+              tag: `wa-${msg.id || Date.now()}`,
+              url: "whatsapp",
+              prefs: rPrefs,
+              onNavigate: setModulo
+            });
+          } else if (rPrefs?.soundEnabled !== false) {
+            playNotificationChime(rPrefs.soundTone || "cristal", (rPrefs.soundVolume ?? 0.78) * 0.75);
+          }
+        }
       }
     });
 
@@ -443,23 +498,91 @@ export default function App() {
     }
   }, [db.usuario?.org_id]);
 
-  // Recordatorios de Tareas del Día
+  // Motor continuo de Recordatorios (Actividades con hora, Tareas programadas, Tareas del día y Cierres próximos)
   useEffect(() => {
-    if (!db.usuario || !db.tareas) return;
-    const hoy = new Date().toISOString().slice(0, 10);
-    const tareasHoy = db.tareas.filter(t => t.vencimiento === hoy && t.estado !== "completada" && t.asignado === db.usuario.name);
+    if (!db.usuario?.id) return;
 
-    if (tareasHoy.length > 0) {
-      const yaNotificado = sessionStorage.getItem(`noti_tareas_${hoy}`);
-      if (!yaNotificado) {
+    const checkReminders = async () => {
+      const latestDb = dbLatestRef.current;
+      if (!latestDb?.usuario) return;
+      const prefs = reminderPrefsRef.current || getReminderPrefs(latestDb.usuario);
+      const dueList = evaluateDueReminders({ db: latestDb, prefs, now: new Date() });
+      if (!dueList.length) return;
+
+      for (const item of dueList.slice(0, 4)) {
+        markReminderFired(item.key);
         sileo.info({
-          title: "Tareas para hoy",
-          description: `Tienes ${tareasHoy.length} tareas pendientes para el día de hoy.`,
+          title: item.title,
+          description: item.body,
         });
-        sessionStorage.setItem(`noti_tareas_${hoy}`, "true");
+        await showDeviceNotification({
+          title: item.title,
+          body: item.body,
+          tag: item.key,
+          url: item.url,
+          prefs,
+          onNavigate: setModulo
+        });
+
+        if (item.persistNotif && latestDb.usuario?.id) {
+          const notifId = `rem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          if (seenNotifIdsRef.current) seenNotifIdsRef.current.add(notifId);
+          guardarEnSupa("notificaciones", {
+            id: notifId,
+            usuario_id: latestDb.usuario.id,
+            titulo: item.title,
+            mensaje: item.body,
+            tipo: "info",
+            url: item.url || "tareas",
+            leida: false,
+            creado: new Date().toISOString()
+          }).catch(() => {});
+        }
+      }
+    };
+
+    const initialTimer = setTimeout(checkReminders, 1800);
+    const interval = setInterval(checkReminders, 20000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") checkReminders();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [db.usuario?.id, db.tareas?.length, db.actividades?.length, db.deals?.length]);
+
+  // Escuchar nuevas notificaciones del CRM en tiempo real (asignaciones, automatizaciones) y avisar con sonido + navegador
+  useEffect(() => {
+    if (!db.usuario?.id || !Array.isArray(db.notificaciones)) return;
+    const mine = db.notificaciones.filter(n => n && (!n.usuario_id || n.usuario_id === db.usuario.id));
+
+    if (seenNotifIdsRef.current === null) {
+      seenNotifIdsRef.current = new Set(mine.map(n => n.id));
+      return;
+    }
+
+    const brandNew = mine.filter(n => !n.leida && !seenNotifIdsRef.current.has(n.id));
+    mine.forEach(n => seenNotifIdsRef.current.add(n.id));
+
+    if (brandNew.length > 0) {
+      const prefs = reminderPrefsRef.current || getReminderPrefs(db.usuario);
+      if (prefs.alertaNuevasNotif !== false) {
+        const latest = brandNew[0];
+        showDeviceNotification({
+          title: latest.titulo || "Nueva notificación CRM",
+          body: latest.mensaje || "",
+          tag: `crm-noti-${latest.id}`,
+          url: latest.url || "pipeline",
+          prefs,
+          onNavigate: setModulo
+        });
       }
     }
-  }, [db.tareas, db.usuario?.id]);
+  }, [db.notificaciones, db.usuario?.id]);
 
   useEffect(() => {
     const clickAfuera = (e) => {

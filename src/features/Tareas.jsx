@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { T } from "../theme";
-import { uid, PRIO_CFG, fdate } from "../utils";
+import { uid, PRIO_CFG, fdate, fdtm } from "../utils";
 import { Chip, Btn, Inp, Sel, Campo, Modal, Tarjeta, Vacio, EncabezadoSeccion, Ico } from "../components/ui";
+import { sileo } from "../utils/sileo";
+import { getNotificationSupportInfo, requestBrowserNotificationPermission, saveReminderPrefs } from "../utils/reminderNotifications";
 
 export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
   const [showForm, setShowForm] = useState(false);
@@ -22,6 +24,16 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
     
     // Guardar en Supabase (el hook se encarga del estado local)
     await guardarEnSupa("tareas", nueva);
+
+    // Si fijó fecha/hora y aún no concedió permiso de notificaciones del navegador, solicitarlo suavemente
+    if (nueva.vencimiento) {
+      const info = getNotificationSupportInfo();
+      if (info.supported && info.permission === "default") {
+        const perm = await requestBrowserNotificationPermission();
+        if (perm.ok) saveReminderPrefs(db.usuario, { pushNotif: true, soundEnabled: true });
+      }
+      sileo.success("Recordatorio de tarea programado.");
+    }
     
     setShowForm(false); 
     setF({ titulo: "", prioridad: "media", vencimiento: "", asignado: db.usuario?.name || "", descripcion: "", contacto_id: "", deal_id: "", estado: "pendiente" });
@@ -65,9 +77,9 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <Campo label="Título de tarea *" col={2}><Inp value={f.titulo} onChange={s("titulo")} placeholder="Ej. Revisar contrato..." /></Campo>
             <Campo label="Prioridad"><Sel value={f.prioridad} onChange={s("prioridad")}><option value="alta">Alta</option><option value="media">Media</option><option value="baja">Baja</option></Sel></Campo>
-            <Campo label="Vencimiento"><Inp type="date" value={f.vencimiento} onChange={s("vencimiento")} /></Campo>
-            <Campo label="Contacto relacionado"><Sel value={f.contactoId} onChange={s("contactoId")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
-            <Campo label="Deal relacionado"><Sel value={f.dealId} onChange={s("dealId")}><option value="">— Ninguno —</option>{db.deals.map(d => <option key={d.id} value={d.id}>{d.titulo}</option>)}</Sel></Campo>
+            <Campo label="Fecha y hora de recordatorio"><Inp type="datetime-local" value={f.vencimiento} onChange={s("vencimiento")} /></Campo>
+            <Campo label="Contacto relacionado"><Sel value={f.contacto_id} onChange={s("contacto_id")}><option value="">— Ninguno —</option>{db.contactos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</Sel></Campo>
+            <Campo label="Deal relacionado"><Sel value={f.deal_id} onChange={s("deal_id")}><option value="">— Ninguno —</option>{db.deals.map(d => <option key={d.id} value={d.id}>{d.titulo}</option>)}</Sel></Campo>
             <Campo label="Descripción" col={2}><Inp value={f.descripcion} onChange={s("descripcion")} rows={3} placeholder="Detalles de la tarea..." /></Campo>
             <Campo label="Asignar a" col={2}>
               <Sel value={f.asignado} onChange={s("asignado")}>
@@ -109,7 +121,12 @@ export const Tareas = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 16 }}>
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         <span style={{ fontSize: 11, fontWeight: 800, color: pc.color }}>Prio. {t.prioridad}</span>
-                        {t.vencimiento && <span style={{ fontSize: 11, fontWeight: 600, color: reqAt ? T.red : T.whiteDim }}><Ico k="calendar" size={10} style={{ marginRight: 4 }} />Vence {fdate(t.vencimiento)}</span>}
+                        {t.vencimiento && (
+                          <span style={{ fontSize: 11, fontWeight: 600, color: reqAt ? T.red : T.whiteDim, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <Ico k={String(t.vencimiento).includes("T") ? "bell" : "calendar"} size={11} />
+                            {String(t.vencimiento).includes("T") ? fdtm(t.vencimiento) : `Vence ${fdate(t.vencimiento)}`}
+                          </span>
+                        )}
                       </div>
                       <div style={{ display: "flex", gap: 6, opacity: 0.8 }} onMouseEnter={e => e.currentTarget.style.opacity = 1} onMouseLeave={e => e.currentTarget.style.opacity = 0.8}>
                         {c.id !== "pendiente" && <Btn variant="fantasma" size="sm" onClick={() => move(t.id, "pendiente")}><Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} /></Btn>}

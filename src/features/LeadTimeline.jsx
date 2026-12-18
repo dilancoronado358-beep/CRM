@@ -11,6 +11,7 @@ import { sb } from "../hooks/useSupaState";
 import { SharedEmailComposer } from "./SharedEmailComposer";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { sendCrmEmail } from "../utils/emailSender";
+import { getNotificationSupportInfo, requestBrowserNotificationPermission, saveReminderPrefs } from "../utils/reminderNotifications";
 /**
  * LeadTimeline: El Corazón del CRM (Pilar 3: Smart Feed Unificado)
  * Centraliza WhatsApp, Email, Notas, Tareas y Auditoría en un feed premium.
@@ -390,6 +391,71 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
              onSend={handleSendEmailRich}
              onDiscard={() => setComposerTab("Comentario")}
            />
+        )}
+        {composerTab === "Tarea" && (
+           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+             <input
+               value={taskForm.titulo}
+               onChange={e => setTaskForm(p => ({ ...p, titulo: e.target.value }))}
+               placeholder="Ej: Llamar para confirmar propuesta..."
+               style={{ width: "100%", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 32, fontSize: 12.5, color: T.white, outline: "none", fontFamily: "inherit" }}
+             />
+             <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8 }}>
+               <input
+                 type="datetime-local"
+                 value={taskForm.vencimiento}
+                 onChange={e => setTaskForm(p => ({ ...p, vencimiento: e.target.value }))}
+                 style={{ width: "100%", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 10px", height: 32, fontSize: 12, color: T.white, outline: "none", fontFamily: "inherit" }}
+               />
+               <select
+                 value={taskForm.prioridad}
+                 onChange={e => setTaskForm(p => ({ ...p, prioridad: e.target.value }))}
+                 style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "0 8px", height: 32, fontSize: 12, color: T.white, outline: "none", fontFamily: "inherit" }}
+               >
+                 <option value="alta">Alta</option>
+                 <option value="media">Media</option>
+                 <option value="baja">Baja</option>
+               </select>
+             </div>
+             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+               <span style={{ fontSize: 11, color: T.whiteDim, display: "inline-flex", alignItems: "center", gap: 5 }}>
+                 <Ico k="bell" size={11} /> Avisará con sonido en tu navegador o celular
+               </span>
+               <Btn
+                 variant="primario"
+                 size="sm"
+                 disabled={!taskForm.titulo.trim()}
+                 onClick={async () => {
+                   if (!taskForm.titulo.trim()) return;
+                   const nueva = {
+                     id: "t" + uid(),
+                     titulo: taskForm.titulo.trim(),
+                     prioridad: taskForm.prioridad || "media",
+                     vencimiento: taskForm.vencimiento || "",
+                     asignado: db?.usuario?.name || "",
+                     descripcion: taskForm.descripcion || "",
+                     contacto_id: contacto?.id || null,
+                     deal_id: deal?.id || null,
+                     estado: "pendiente",
+                     creado: new Date().toISOString()
+                   };
+                   await guardarEnSupa("tareas", nueva);
+                   if (nueva.vencimiento) {
+                     const info = getNotificationSupportInfo();
+                     if (info.supported && info.permission === "default") {
+                       const perm = await requestBrowserNotificationPermission();
+                       if (perm.ok) saveReminderPrefs(db?.usuario, { pushNotif: true, soundEnabled: true });
+                     }
+                   }
+                   setTaskForm({ titulo: "", prioridad: "media", vencimiento: "", asignado: db?.usuario?.name || "", descripcion: "" });
+                   toast.success("Recordatorio guardado");
+                   cargarTimeline();
+                 }}
+               >
+                 Guardar Recordatorio
+               </Btn>
+             </div>
+           </div>
         )}
       </div>
 

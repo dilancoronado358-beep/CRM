@@ -11,6 +11,15 @@ import { RenewalModal } from "../components/SubscriptionGuard";
 import { evaluateOrgAccess, addDaysISO, PLANTILLAS_MENSAJE, DEFAULT_SUSCRIPCION, formatFechaES } from "../utils/suscripcion";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { useIsMobile } from "../hooks/useIsMobile";
+import {
+  CHIME_PRESETS,
+  getReminderPrefs,
+  saveReminderPrefs,
+  getNotificationSupportInfo,
+  requestBrowserNotificationPermission,
+  playNotificationChime,
+  showDeviceNotification
+} from "../utils/reminderNotifications";
 
 // Importamos el cliente de web sockets para comunicarse con el bot local
 import { io } from "socket.io-client";
@@ -118,11 +127,16 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   }, [db.organizacion, db.empresaConfigs, db.api_settings, db.usuario?.org_id]);
 
   const [showUserModal, setShowUserModal] = useState(false);
-  const [recordatorios, setRecordatorios] = useState(db.recordatorios || {
-    dealSinActividadDias: 7, dealCierraCercanoDias: 3,
-    emailDigestHora: "09:00", emailDigest: true,
-    pushNotif: true, alertaTareaVencida: true,
-  });
+  const [recordatorios, setRecordatorios] = useState(() => ({
+    ...getReminderPrefs(db.usuario),
+    ...(db.recordatorios || {})
+  }));
+  const [notifPermInfo, setNotifPermInfo] = useState(() => getNotificationSupportInfo());
+
+  useEffect(() => {
+    setRecordatorios(getReminderPrefs(db.usuario));
+    setNotifPermInfo(getNotificationSupportInfo());
+  }, [db.usuario?.id, db.usuario?.org_id]);
 
   const [fNuevoUser, setFNuevoUser] = useState({ name: "", email: "", password: "", role: "ventas" });
   const [cargandoUser, setCargandoUser] = useState(false);
@@ -654,8 +668,50 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   };
 
   const guardarRecordatorios = () => {
-    setDb(d => ({ ...d, recordatorios }));
-    sileo.success("Configuración de recordatorios guardada.");
+    const saved = saveReminderPrefs(db.usuario, recordatorios);
+    setRecordatorios(saved);
+    setDb(d => ({ ...d, recordatorios: saved }));
+    sileo.success("Configuración de recordatorios y sonido guardada.");
+  };
+
+  const activarNotifDispositivo = async () => {
+    const res = await requestBrowserNotificationPermission();
+    setNotifPermInfo(getNotificationSupportInfo());
+    if (res.ok) {
+      const saved = saveReminderPrefs(db.usuario, { ...recordatorios, pushNotif: true, soundEnabled: true });
+      setRecordatorios(saved);
+      setDb(d => ({ ...d, recordatorios: saved }));
+      await showDeviceNotification({
+        title: "Notificaciones activadas",
+        body: "Recibirás recordatorios con sonido en este navegador y dispositivo.",
+        tag: "crm-config-welcome",
+        url: "tareas",
+        prefs: saved,
+        forceSound: true
+      });
+      sileo.success("Notificaciones activadas en este dispositivo.");
+    } else if (res.needsIOSInstall) {
+      sileo.info("En iPhone, instala la app con Compartir → Agregar a pantalla de inicio para recibir notificaciones nativas.");
+    } else if (res.permission === "denied") {
+      sileo.error("Permiso bloqueado en tu navegador. Habilítalo desde el candado de la barra de dirección.");
+    }
+  };
+
+  const probarNotifRecordatorio = async () => {
+    const saved = saveReminderPrefs(db.usuario, recordatorios);
+    const res = await showDeviceNotification({
+      title: "Recordatorio de prueba · Ensing CRM",
+      body: "Así sonará y aparecerá cada recordatorio en tu computadora o celular.",
+      tag: `crm-test-cfg-${Date.now()}`,
+      url: "tareas",
+      prefs: saved,
+      forceSound: true
+    });
+    if (res.nativeShown) {
+      sileo.success("Notificación enviada con sonido.");
+    } else if (notifPermInfo.permission !== "granted") {
+      sileo.info("Sonido reproducido. Haz clic en «Activar en este dispositivo» para recibir también la ventana del navegador.");
+    }
   };
 
   const guardarEmpresa = async () => {
@@ -1453,29 +1509,228 @@ END $$;`;
         )}
 
         {tab === "recordatorios" && (
-          <Tarjeta style={{ padding: 32 }}>
-            <div style={{ fontSize: 20, fontWeight: 800, color: T.white, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><Ico k="bell" size={24} style={{ color: T.amber }} /> Recordatorios Inteligentes</div>
-            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 32 }}>
-              <div style={{ padding: 24, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 12 }}>
-                <div style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 4 }}>Deal Sin Actividad</div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                  <Inp type="number" value={recordatorios.dealSinActividadDias} style={{ width: 72 }} onChange={e => setRecordatorios(r => ({ ...r, dealSinActividadDias: +e.target.value }))} />
-                  <span style={{ fontSize: 13, color: T.whiteDim }}>días sin registro</span>
+          <Tarjeta style={{ padding: isMobile ? 16 : 28 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap", marginBottom: 20, paddingBottom: 16, borderBottom: `1px solid ${T.border}` }}>
+              <div>
+                <div style={{ fontSize: isMobile ? 17 : 20, fontWeight: 700, color: T.white, display: "flex", alignItems: "center", gap: 10 }}>
+                  <Ico k="bell" size={20} style={{ color: T.white }} />
+                  <span>Recordatorios y Notificaciones</span>
+                </div>
+                <div style={{ fontSize: 12.5, color: T.whiteDim, marginTop: 4 }}>
+                  Recibe avisos nativos en el navegador (PC y celular) acompañados de un tono suave para tus citas, tareas y negocios.
                 </div>
               </div>
-              <div style={{ padding: 24, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 12 }}>
-                <div style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 12 }}>Notificaciones Globales</div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13, color: T.white, cursor: "pointer" }}>
-                    <input type="checkbox" checked={recordatorios.pushNotif} onChange={e => setRecordatorios(r => ({ ...r, pushNotif: e.target.checked }))} /> Push Notifications (Navegador)
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <span style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: "4px 10px",
+                  borderRadius: 99,
+                  background: notifPermInfo.permission === "granted" ? T.greenS : T.bg0,
+                  color: notifPermInfo.permission === "granted" ? T.green : T.whiteDim,
+                  border: `1px solid ${notifPermInfo.permission === "granted" ? T.green : T.border}`
+                }}>
+                  {notifPermInfo.permission === "granted"
+                    ? "Navegador autorizado"
+                    : notifPermInfo.permission === "denied"
+                      ? "Bloqueado en navegador"
+                      : notifPermInfo.needsIOSInstall
+                        ? "Instalar PWA en iPhone"
+                        : "Sin permiso aún"}
+                </span>
+                {notifPermInfo.permission !== "granted" && notifPermInfo.supported && notifPermInfo.permission !== "denied" && (
+                  <Btn size="sm" onClick={activarNotifDispositivo}>
+                    <Ico k="bell" size={13} /> Activar en este dispositivo
+                  </Btn>
+                )}
+                <Btn variant="secundario" size="sm" onClick={probarNotifRecordatorio}>
+                  <Ico k="volume" size={13} /> Probar sonido y aviso
+                </Btn>
+              </div>
+            </div>
+
+            {notifPermInfo.needsIOSInstall && (
+              <div style={{ marginBottom: 18, padding: "12px 14px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.borderHi}`, fontSize: 12, color: T.whiteDim, lineHeight: 1.5 }}>
+                <strong style={{ color: T.white }}>Nota para iPhone / iPad:</strong> Safari en iOS requiere abrir Ensing CRM como app instalada para mostrar notificaciones del sistema. Toca el botón <strong>Compartir</strong> y elige <strong>Agregar a pantalla de inicio</strong>, luego abre la app y activa las notificaciones aquí.
+              </div>
+            )}
+
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+              {/* BLOQUE 1: SONIDO Y NOTIFICACIÓN DEL NAVEGADOR */}
+              <div style={{ padding: 18, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 10, display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Ico k="volume" size={15} style={{ color: T.whiteDim }} />
+                  Sonido y Aviso del Dispositivo
+                </div>
+
+                <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(recordatorios.pushNotif)}
+                    onChange={async e => {
+                      const checked = e.target.checked;
+                      setRecordatorios(r => ({ ...r, pushNotif: checked }));
+                      if (checked && notifPermInfo.permission === "default") {
+                        await activarNotifDispositivo();
+                      }
+                    }}
+                  />
+                  <span>Mostrar notificación en el navegador (PC y celular)</span>
+                </label>
+
+                <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={recordatorios.soundEnabled !== false}
+                    onChange={e => {
+                      const on = e.target.checked;
+                      setRecordatorios(r => ({ ...r, soundEnabled: on }));
+                      if (on) playNotificationChime(recordatorios.soundTone || "cristal", recordatorios.soundVolume ?? 0.78);
+                    }}
+                  />
+                  <span>Reproducir sonido agradable al llegar recordatorios</span>
+                </label>
+
+                <div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 8 }}>
+                    Tono de notificación (toca para escuchar)
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {CHIME_PRESETS.map(preset => {
+                      const active = (recordatorios.soundTone || "cristal") === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setRecordatorios(r => ({ ...r, soundTone: preset.id, soundEnabled: true }));
+                            playNotificationChime(preset.id, recordatorios.soundVolume ?? 0.78);
+                          }}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 10,
+                            padding: "9px 12px",
+                            borderRadius: 7,
+                            border: `1px solid ${active ? T.teal : T.border}`,
+                            background: active ? T.bg1 : "transparent",
+                            color: T.white,
+                            cursor: "pointer",
+                            textAlign: "left",
+                            fontFamily: "inherit"
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white }}>{preset.label}</div>
+                            <div style={{ fontSize: 11, color: T.whiteDim }}>{preset.desc}</div>
+                          </div>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: active ? T.teal : T.whiteDim, flexShrink: 0 }}>
+                            {active ? "Activo" : "Escuchar"}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: T.whiteDim, marginBottom: 4 }}>
+                    <span>Volumen del tono</span>
+                    <strong style={{ color: T.white }}>{Math.round((recordatorios.soundVolume ?? 0.78) * 100)}%</strong>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="1"
+                    step="0.05"
+                    value={recordatorios.soundVolume ?? 0.78}
+                    onChange={e => setRecordatorios(r => ({ ...r, soundVolume: Number(e.target.value) }))}
+                    onMouseUp={() => playNotificationChime(recordatorios.soundTone || "cristal", recordatorios.soundVolume ?? 0.78)}
+                    onTouchEnd={() => playNotificationChime(recordatorios.soundTone || "cristal", recordatorios.soundVolume ?? 0.78)}
+                    style={{ width: "100%", accentColor: T.teal, cursor: "pointer" }}
+                  />
+                </div>
+              </div>
+
+              {/* BLOQUE 2: REGLAS Y HORARIOS DE RECORDATORIOS */}
+              <div style={{ padding: 18, background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 10, display: "flex", flexDirection: "column", gap: 14 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, display: "flex", alignItems: "center", gap: 8 }}>
+                  <Ico k="clock" size={15} style={{ color: T.whiteDim }} />
+                  Cuándo avisarme
+                </div>
+
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <Campo label="Anticipación en citas / tareas">
+                    <Sel
+                      value={String(recordatorios.minutosAntes ?? 15)}
+                      onChange={e => setRecordatorios(r => ({ ...r, minutosAntes: Number(e.target.value) }))}
+                    >
+                      <option value="0">Solo a la hora exacta</option>
+                      <option value="5">5 minutos antes</option>
+                      <option value="15">15 minutos antes</option>
+                      <option value="30">30 minutos antes</option>
+                      <option value="60">1 hora antes</option>
+                    </Sel>
+                  </Campo>
+                  <Campo label="Hora resumen diario">
+                    <Inp
+                      type="time"
+                      value={recordatorios.emailDigestHora || "09:00"}
+                      onChange={e => setRecordatorios(r => ({ ...r, emailDigestHora: e.target.value }))}
+                    />
+                  </Campo>
+                </div>
+
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <Campo label="Cierre próximo (días antes)">
+                    <Inp
+                      type="number"
+                      min="1"
+                      max="30"
+                      value={recordatorios.dealCierraCercanoDias ?? 3}
+                      onChange={e => setRecordatorios(r => ({ ...r, dealCierraCercanoDias: Math.max(1, +e.target.value || 1) }))}
+                    />
+                  </Campo>
+                  <Campo label="Deal sin actividad (días)">
+                    <Inp
+                      type="number"
+                      min="1"
+                      max="60"
+                      value={recordatorios.dealSinActividadDias ?? 7}
+                      onChange={e => setRecordatorios(r => ({ ...r, dealSinActividadDias: Math.max(1, +e.target.value || 1) }))}
+                    />
+                  </Campo>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: 9, paddingTop: 6, borderTop: `1px solid ${T.border}` }}>
+                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                    <input type="checkbox" checked={recordatorios.alertaActividades !== false} onChange={e => setRecordatorios(r => ({ ...r, alertaActividades: e.target.checked }))} />
+                    <span>Recordatorios de actividades, llamadas y citas</span>
                   </label>
-                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13, color: T.white, cursor: "pointer" }}>
-                    <input type="checkbox" checked={recordatorios.emailDigest} onChange={e => setRecordatorios(r => ({ ...r, emailDigest: e.target.checked }))} /> Daily Email Digest
+                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                    <input type="checkbox" checked={recordatorios.alertaTareaVencida !== false} onChange={e => setRecordatorios(r => ({ ...r, alertaTareaVencida: e.target.checked }))} />
+                    <span>Recordatorios de tareas programadas y vencidas</span>
+                  </label>
+                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                    <input type="checkbox" checked={recordatorios.alertaDealsCierre !== false} onChange={e => setRecordatorios(r => ({ ...r, alertaDealsCierre: e.target.checked }))} />
+                    <span>Avisos de cierres próximos de oportunidades</span>
+                  </label>
+                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                    <input type="checkbox" checked={recordatorios.alertaNuevasNotif !== false} onChange={e => setRecordatorios(r => ({ ...r, alertaNuevasNotif: e.target.checked }))} />
+                    <span>Sonar al recibir leads asignados o automatizaciones</span>
+                  </label>
+                  <label style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                    <input type="checkbox" checked={recordatorios.alertaWhatsApp !== false} onChange={e => setRecordatorios(r => ({ ...r, alertaWhatsApp: e.target.checked }))} />
+                    <span>Aviso sonoro y en segundo plano para WhatsApp</span>
                   </label>
                 </div>
               </div>
             </div>
-            <Btn onClick={guardarRecordatorios} full style={{ padding: '14px' }}><Ico k="check" size={16} /> Guardar Cambios</Btn>
+
+            <Btn onClick={guardarRecordatorios} full style={{ padding: "12px 16px" }}>
+              <Ico k="check" size={15} /> Guardar Preferencias de Recordatorios
+            </Btn>
           </Tarjeta>
         )}
 

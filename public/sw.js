@@ -1,5 +1,5 @@
-// Ensing CRM Service Worker — Network-First seguro para PWA (Android, iPhone y PC)
-const CACHE_NAME = 'ensing-crm-shell-v2';
+// Ensing CRM Service Worker — Network-First seguro + Notificaciones de Recordatorios (Android, iPhone y PC)
+const CACHE_NAME = 'ensing-crm-shell-v3';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
@@ -56,5 +56,28 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     fetch(req).catch(() => caches.match(req))
+  );
+});
+
+// Al tocar una notificación de recordatorio en PC o celular, enfocar el CRM y abrir el módulo correspondiente
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetModulo = event.notification?.data?.url || 'tareas';
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.focus();
+          try {
+            client.postMessage({ type: 'CRM_NAVIGATE', modulo: targetModulo });
+          } catch (_) {}
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow('/');
+      }
+    })
   );
 });

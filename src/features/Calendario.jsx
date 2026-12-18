@@ -1,15 +1,43 @@
 import { useState } from "react";
-import { format, addMonths, subMonths, startOfMonth, endOfMonth, startOfWeek, endOfWeek, isSameMonth, isSameDay, addDays, getDay } from "date-fns";
+import { format, addMonths, subMonths, startOfMonth, endOfMonth, startOfWeek, endOfWeek, isSameMonth, isSameDay, addDays } from "date-fns";
 import { es } from "date-fns/locale";
 import { T } from "../theme";
-import { money } from "../utils";
-import { Btn, Tarjeta, Celda, Chip, EncabezadoSeccion, Ico } from "../components/ui";
+import { money, uid } from "../utils";
+import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico } from "../components/ui";
 import { sileo as toast } from "../utils/sileo";
-import axios from "axios";
-import { sb } from "../hooks/useSupaState";
+import { getNotificationSupportInfo, requestBrowserNotificationPermission, saveReminderPrefs } from "../utils/reminderNotifications";
 
-export const Calendario = ({ db }) => {
+export const Calendario = ({ db, setDb, guardarEnSupa }) => {
   const [currentDate, setCurrentDate] = useState(new Date());
+  const [showNuevaCita, setShowNuevaCita] = useState(false);
+  const [fCita, setFCita] = useState({ tipo: "reunion", titulo: "", fecha: "", contactoId: "", dealId: "", duracion: 30, notas: "" });
+
+  const guardarCita = async () => {
+    if (!fCita.titulo.trim() || !fCita.fecha) return;
+    const nueva = {
+      id: "a" + uid(),
+      tipo: fCita.tipo || "reunion",
+      titulo: fCita.titulo.trim(),
+      fecha: fCita.fecha,
+      duracion: +fCita.duracion || 30,
+      contacto_id: fCita.contactoId || null,
+      deal_id: fCita.dealId || null,
+      responsable: db.usuario?.name || "",
+      notas: fCita.notas || "",
+      hecho: false
+    };
+    if (setDb) setDb(d => ({ ...d, actividades: [nueva, ...(d.actividades || [])] }));
+    if (guardarEnSupa) await guardarEnSupa("actividades", nueva);
+
+    const info = getNotificationSupportInfo();
+    if (info.supported && info.permission === "default") {
+      const perm = await requestBrowserNotificationPermission();
+      if (perm.ok) saveReminderPrefs(db.usuario, { pushNotif: true, soundEnabled: true });
+    }
+    toast.success("Cita y recordatorio programados");
+    setShowNuevaCita(false);
+    setFCita({ tipo: "reunion", titulo: "", fecha: "", contactoId: "", dealId: "", duracion: 30, notas: "" });
+  };
 
   const nextMonth = () => setCurrentDate(addMonths(currentDate, 1));
   const prevMonth = () => setCurrentDate(subMonths(currentDate, 1));
@@ -43,7 +71,8 @@ export const Calendario = ({ db }) => {
 
     // Cierres de Deals
     db.deals?.forEach(d => {
-      if (d.fechaCierre && isSameDay(new Date(d.fechaCierre), dia)) {
+      const cierre = d.fecha_cierre || d.fechaCierre;
+      if (cierre && isSameDay(new Date(cierre), dia)) {
         evts.push({ id: d.id, tipo: "deal", titulo: `Cierre: ${d.titulo}`, color: T.green, icono: "dollar", extra: money(d.valor) });
       }
     });
@@ -124,10 +153,55 @@ export const Calendario = ({ db }) => {
                 toast.success("✅ Solicitud de sincronización enviada.");
               } catch (e) { toast.error("Error al sincronizar: " + e.message); }
             }}><Ico k="refresh" size={14} /> Sincronizar</Btn>
-            <Btn><Ico k="plus" size={14} />Nueva Cita</Btn>
+            <Btn onClick={() => setShowNuevaCita(true)}><Ico k="plus" size={14} />Nueva Cita</Btn>
           </div>
         }
       />
+
+      <Modal open={showNuevaCita} onClose={() => setShowNuevaCita(false)} title="Programar Cita / Recordatorio" width={480}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <Campo label="Título *">
+            <Inp value={fCita.titulo} onChange={e => setFCita(p => ({ ...p, titulo: e.target.value }))} placeholder="Ej: Llamada de seguimiento con cliente..." />
+          </Campo>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Tipo">
+              <Sel value={fCita.tipo} onChange={e => setFCita(p => ({ ...p, tipo: e.target.value }))}>
+                <option value="reunion">Reunión</option>
+                <option value="llamada">Llamada</option>
+                <option value="tarea">Recordatorio</option>
+                <option value="email">Correo</option>
+              </Sel>
+            </Campo>
+            <Campo label="Fecha y hora *">
+              <Inp type="datetime-local" value={fCita.fecha} onChange={e => setFCita(p => ({ ...p, fecha: e.target.value }))} />
+            </Campo>
+          </div>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Contacto">
+              <Sel value={fCita.contactoId} onChange={e => setFCita(p => ({ ...p, contactoId: e.target.value }))}>
+                <option value="">— Ninguno —</option>
+                {(db.contactos || []).map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+              </Sel>
+            </Campo>
+            <Campo label="Negocio / Deal">
+              <Sel value={fCita.dealId} onChange={e => setFCita(p => ({ ...p, dealId: e.target.value }))}>
+                <option value="">— Ninguno —</option>
+                {(db.deals || []).map(d => <option key={d.id} value={d.id}>{d.titulo}</option>)}
+              </Sel>
+            </Campo>
+          </div>
+          <Campo label="Notas">
+            <Inp rows={2} value={fCita.notas} onChange={e => setFCita(p => ({ ...p, notas: e.target.value }))} placeholder="Detalles a recordar..." />
+          </Campo>
+          <div style={{ fontSize: 11.5, color: T.whiteDim, display: "flex", alignItems: "center", gap: 6 }}>
+            <Ico k="bell" size={12} /> Te avisaremos con notificación del navegador y sonido antes y a la hora de la cita.
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowNuevaCita(false)}>Cancelar</Btn>
+            <Btn onClick={guardarCita} disabled={!fCita.titulo.trim() || !fCita.fecha}>Guardar Recordatorio</Btn>
+          </div>
+        </div>
+      </Modal>
 
       <Tarjeta className="crm-scroll-x" style={{ padding: 0 }}>
         <div style={{ minWidth: 640 }}>
