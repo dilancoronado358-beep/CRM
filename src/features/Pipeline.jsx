@@ -570,6 +570,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
 };
 
 export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId }) => {
+  const isMobile = useIsMobile(820);
   const [plActivo, setPlActivo] = useState(localStorage.getItem("crm_active_pipeline") || db.pipelines?.[0]?.id || "");
   useEffect(() => { if (plActivo) localStorage.setItem("crm_active_pipeline", plActivo); }, [plActivo]);
 
@@ -602,6 +603,8 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   const [dragEtapa, setDragEtapa] = useState(null); // para reordenar etapas
   const [filtroRapido, setFiltroRapido] = useState("todos");
   const [selectedIds, setSelectedIds] = useState([]); // Acciones masivas
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [eliminandoBulk, setEliminandoBulk] = useState(false);
 
   // ?? DEEP NAVIGATION: Abrir negocio enfocado desde otros módulos
   useEffect(() => {
@@ -1054,16 +1057,29 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     setSelectedIds([]);
   };
 
-  const handleBulkDelete = async () => {
-    if (!selectedIds.length || !confirm(`¿Eliminar ${selectedIds.length} negocios seleccionados?`)) return;
-    setDb(prev => ({
-      ...prev,
-      deals: prev.deals.filter(d => !selectedIds.includes(d.id))
-    }));
-    for (const id of selectedIds) {
-      await eliminarDeSupa("deals", id);
+  const handleBulkDelete = () => {
+    if (!selectedIds.length) return;
+    setConfirmBulkDelete(true);
+  };
+
+  const ejecutarBulkDelete = async () => {
+    if (!selectedIds.length || eliminandoBulk) return;
+    setEliminandoBulk(true);
+    try {
+      const idsABorrar = [...selectedIds];
+      setDb(prev => ({
+        ...prev,
+        deals: prev.deals.filter(d => !idsABorrar.includes(d.id))
+      }));
+      for (const id of idsABorrar) {
+        await eliminarDeSupa("deals", id);
+      }
+      setSelectedIds([]);
+      setConfirmBulkDelete(false);
+      sileo.success(idsABorrar.length === 1 ? "Lead eliminado correctamente." : `${idsABorrar.length} leads eliminados correctamente.`);
+    } finally {
+      setEliminandoBulk(false);
     }
-    setSelectedIds([]);
   };
 
   const handleBulkImport = async (data) => {
@@ -1803,48 +1819,99 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
 
       {/* BARRA DE ACCIONES MASIVAS */}
       {selectedIds.length > 0 && (
-        <div style={{ 
-          position: "fixed", 
-          bottom: 40, 
-          left: "50%", 
-          transform: "translateX(-50%)", 
-          background: T.bg1, 
-          backdropFilter: "blur(20px)",
-          border: `1px solid ${T.teal}40`, 
-          borderRadius: 24, 
-          padding: "16px 32px", 
-          display: "flex", 
-          alignItems: "center", 
-          gap: 24, 
-          boxShadow: "0 20px 50px rgba(0,0,0,0.3)", 
-          zIndex: 10000, 
-          animation: "pop-up 0.4s cubic-bezier(0.18, 0.89, 0.32, 1.28)" 
+        <div style={isMobile ? {
+          position: "fixed",
+          bottom: "calc(10px + env(safe-area-inset-bottom, 0px))",
+          left: 10,
+          right: 10,
+          background: T.bg1,
+          border: `1px solid ${T.borderHi}`,
+          borderRadius: 12,
+          padding: "11px 12px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+          boxShadow: "0 12px 32px rgba(0,0,0,0.22)",
+          zIndex: 10000
+        } : {
+          position: "fixed",
+          bottom: 24,
+          left: "50%",
+          transform: "translateX(-50%)",
+          maxWidth: "calc(100vw - 32px)",
+          background: T.bg1,
+          border: `1px solid ${T.borderHi}`,
+          borderRadius: 12,
+          padding: "10px 18px",
+          display: "flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 14,
+          boxShadow: "0 14px 36px rgba(0,0,0,0.18)",
+          zIndex: 10000
         }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ fontSize: 14, fontWeight: 900, color: T.teal }}>{selectedIds.length} seleccionados</span>
-            <Btn variant="fantasma" size="xs" onClick={() => setSelectedIds([])} style={{ color: T.whiteDim, fontWeight: 700 }}>Deseleccionar</Btn>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, width: isMobile ? "100%" : "auto" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: T.btnText, background: T.teal, padding: "3px 9px", borderRadius: 6, whiteSpace: "nowrap" }}>
+                {selectedIds.length} {selectedIds.length === 1 ? "seleccionado" : "seleccionados"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                style={{ background: "transparent", border: "none", color: T.whiteDim, fontSize: 12, fontWeight: 600, cursor: "pointer", padding: "4px 6px", whiteSpace: "nowrap" }}
+              >
+                Cancelar
+              </button>
+            </div>
+            {isMobile && (
+              <Btn variant="peligro" size="sm" onClick={handleBulkDelete} style={{ height: 34, borderRadius: 7, padding: "0 12px", flexShrink: 0 }}>
+                <Ico k="trash" size={13} /> Eliminar
+              </Btn>
+            )}
           </div>
 
-          <div style={{ height: 32, width: 1, background: "rgba(0,0,0,0.05)" }} />
+          {!isMobile && <div style={{ height: 24, width: 1, background: T.border }} />}
 
-          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-            <span style={{ fontSize: 11, color: T.whiteFade, fontWeight: 800, letterSpacing: ".05em" }}>ACCIONES:</span>
+          <div style={isMobile ? {
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: 8,
+            width: "100%"
+          } : {
+            display: "flex",
+            gap: 10,
+            alignItems: "center"
+          }}>
+            {!isMobile && <span style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase" }}>Acciones</span>}
 
-            <Sel value="" onChange={e => handleBulkStage(e.target.value)} style={{ width: 160, fontSize: 12, height: 40, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 12, color: T.white }}>
-              <option value="">Cambiar Etapa...</option>
-              {pipeline?.etapas?.map(et => <option key={et.id} value={et.id} style={{ color: T.white }}>{et.nombre}</option>)}
+            <Sel value="" onChange={e => handleBulkStage(e.target.value)} style={{ width: isMobile ? "100%" : 165, fontSize: 12.5, height: 36, background: T.bg2, border: `1px solid ${T.border}`, borderRadius: 7, color: T.white }}>
+              <option value="">{isMobile ? "Etapa..." : "Cambiar Etapa..."}</option>
+              {pipeline?.etapas?.map(et => <option key={et.id} value={et.id}>{et.nombre}</option>)}
             </Sel>
 
-            <Sel value="" onChange={e => handleBulkResp(e.target.value)} style={{ width: 160, fontSize: 12, height: 40, background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 12, color: T.white }}>
-              <option value="">Cambiar Responsable...</option>
-              {(db.usuariosApp || []).filter(u => !u.org_id || u.org_id === db.usuario?.org_id).map(u => <option key={u.id} value={u.name} style={{ color: T.white }}>{u.name}</option>)}
+            <Sel value="" onChange={e => handleBulkResp(e.target.value)} style={{ width: isMobile ? "100%" : 175, fontSize: 12.5, height: 36, background: T.bg2, border: `1px solid ${T.border}`, borderRadius: 7, color: T.white }}>
+              <option value="">{isMobile ? "Responsable..." : "Cambiar Responsable..."}</option>
+              {(db.usuariosApp || []).filter(u => !u.org_id || u.org_id === db.usuario?.org_id).map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
             </Sel>
 
-            <Btn variant="peligro" size="sm" onClick={handleBulkDelete} style={{ height: 40, borderRadius: 12, padding: "0 20px" }}><Ico k="trash" size={14} /> Eliminar</Btn>
+            {!isMobile && (
+              <Btn variant="peligro" size="sm" onClick={handleBulkDelete} style={{ height: 36, borderRadius: 7, padding: "0 14px" }}>
+                <Ico k="trash" size={13} /> Eliminar
+              </Btn>
+            )}
           </div>
-          <style>{`@keyframes pop-up { from { opacity:0; transform:translate(-50%, 40px); } to { opacity:1; transform:translate(-50%, 0); } }`}</style>
         </div>
       )}
+
+      <ConfirmModal
+        open={confirmBulkDelete}
+        onClose={() => !eliminandoBulk && setConfirmBulkDelete(false)}
+        onConfirm={ejecutarBulkDelete}
+        title={selectedIds.length === 1 ? "¿Eliminar lead seleccionado?" : `¿Eliminar ${selectedIds.length} leads seleccionados?`}
+        description="Esta acción eliminará permanentemente los negocios seleccionados del pipeline y no se puede deshacer."
+        confirmText={eliminandoBulk ? "Eliminando..." : "Eliminar"}
+        variant="danger"
+      />
 
       <BulkImport open={showImport} onClose={() => setShowImport(false)} onImport={handleBulkImport} type="deals" />
 
