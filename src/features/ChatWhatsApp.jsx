@@ -7,8 +7,10 @@ import { sileo as toast } from "../utils/sileo";
 import { getApiUrl, uid } from "../utils";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { DEFAULT_WA_TEMPLATES, renderWaTemplate } from "../utils/waTemplates";
+import { WhatsAppTemplatesManager, WhatsAppTemplatePickerModal, WhatsAppSlashBar } from "../components/WhatsAppTemplatesUI";
 
-export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, recargar }) {
+export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, recargar, cargandoFondo }) {
   const isMobile = useIsMobile(820);
   const [waConnected, setWaConnected] = useState(false);
   const [waQR, setWaQR] = useState("");
@@ -17,6 +19,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   const WA_SERVER_URL = getApiUrl(db);
 
   const [chats, setChats] = useState([]);
+  const chatsRef = useRef([]);
+  useEffect(() => { chatsRef.current = chats; }, [chats]);
   const [activeChatId, setActiveChatId] = useState(null);
   const activeChatIdRef = useRef(null);
   useEffect(() => { activeChatIdRef.current = activeChatId; }, [activeChatId]);
@@ -34,7 +38,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   const audioChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
   const cancelRecordingRef = useRef(false);
-  const [tab, setTab] = useState("chats"); // 'chats' o 'automatizacion'
+  const [tab, setTab] = useState("chats"); // 'chats' | 'plantillas' | 'automatizacion'
+  const [showTplPicker, setShowTplPicker] = useState(false);
   const [subTab, setSubTab] = useState("simple"); // 'simple' o 'ia'
   const [showVincularModal, setShowVincularModal] = useState(false);
   const [vincularModo, setVincularModo] = useState("pipeline"); // 'pipeline' | 'existente'
@@ -110,6 +115,14 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       });
       if (selectedAccountId && misCuentas.some(c => c.id === selectedAccountId)) {
         socket.emit('get_whatsapp_chats', { accountId: selectedAccountId, userId: db.usuario?.id });
+        if (activeChatIdRef.current) {
+          socket.emit('whatsapp_get_chat', {
+            accountId: selectedAccountId,
+            userId: db.usuario?.id,
+            chatId: activeChatIdRef.current,
+            org_id: db.usuario?.org_id
+          });
+        }
       }
     };
 
@@ -122,25 +135,46 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     }
 
     socket.on('whatsapp_qr', ({ accountId, qr }) => {
-      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, ready: false, error: "" } }));
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr, ready: false, reconnecting: false, disconnected: true, error: "" } }));
     });
 
     socket.on('whatsapp_ready', ({ accountId, numero, provider }) => {
-      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: true, error: "", numero, provider } }));
-      if (accountId === selectedAccountId && misCuentas.some(c => c.id === accountId)) {
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: true, reconnecting: false, disconnected: false, error: "", numero, provider } }));
+      if (String(accountId) === String(selectedAccountId) && misCuentas.some(c => String(c.id) === String(accountId))) {
         socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
+        if (activeChatIdRef.current) {
+          socket.emit('whatsapp_get_chat', { accountId, userId: db.usuario?.id, chatId: activeChatIdRef.current, org_id: db.usuario?.org_id });
+        }
       }
     });
 
-    socket.on('whatsapp_status', ({ accountId, ready, error, provider, numero }) => {
-      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], ready: Boolean(ready), error: error || "", provider, numero } }));
-      if (ready && accountId === selectedAccountId && misCuentas.some(c => c.id === accountId)) {
-        socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
-      }
+    socket.on('whatsapp_status', ({ accountId, ready, reconnecting, disconnected, error, provider, numero }) => {
+      setWaStatuses(prev => {
+        const wasReady = Boolean(prev[accountId]?.ready);
+        const nextReady = Boolean(ready);
+        if (nextReady && !wasReady && String(accountId) === String(selectedAccountId) && misCuentas.some(c => String(c.id) === String(accountId))) {
+          socket.emit('get_whatsapp_chats', { accountId, userId: db.usuario?.id });
+          if (activeChatIdRef.current) {
+            socket.emit('whatsapp_get_chat', { accountId, userId: db.usuario?.id, chatId: activeChatIdRef.current, org_id: db.usuario?.org_id });
+          }
+        }
+        return {
+          ...prev,
+          [accountId]: {
+            ...prev[accountId],
+            ready: nextReady,
+            reconnecting: Boolean(reconnecting),
+            disconnected: Boolean(disconnected),
+            error: error || "",
+            provider,
+            numero
+          }
+        };
+      });
     });
 
     socket.on('whatsapp_disconnected', ({ accountId, error }) => {
-      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: false, error: error || "" } }));
+      setWaStatuses(prev => ({ ...prev, [accountId]: { ...prev[accountId], qr: "", ready: false, reconnecting: false, disconnected: true, error: error || "" } }));
     });
 
     const normTs = (t) => {
@@ -203,14 +237,19 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
     // Actualización individual de un chat (preservando fijado y nombre real del contacto)
     socket.on('whatsapp_chat_update', ({ accountId: accId, chat }) => {
-      if (accId !== selectedAccountId || !misCuentas.some(c => String(c.id) === String(accId))) return;
+      if (String(accId) !== String(selectedAccountId) || !misCuentas.some(c => String(c.id) === String(accId))) return;
       const cid = chat?.id?._serialized || '';
       if (!cid || cid === 'status@broadcast' || cid.endsWith('@newsletter') || cid.endsWith('@broadcast')) return;
+      const chatPhone = cleanId(chat.phone || cid.split('@')[0]);
       setChats(prev => {
-        const exists = prev.find(c => cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid);
+        const exists = prev.find(c =>
+          cleanId(c.id._serialized) === cleanId(cid) ||
+          c.id._serialized === cid ||
+          (chatPhone.length >= 8 && cleanId(c.phone) === chatPhone)
+        );
         if (exists) {
-          return sortWaChats(prev.map(c => (cleanId(c.id._serialized) === cleanId(cid) || c.id._serialized === cid)
-            ? { ...c, lastMessage: chat.lastMessage || c.lastMessage, timestamp: normTs(chat.timestamp) || normTs(c.timestamp), pinned: chat.pinned !== undefined ? Boolean(chat.pinned) : Boolean(c.pinned) }
+          return sortWaChats(prev.map(c => (c === exists)
+            ? { ...c, phone: c.phone || chat.phone || '', lastMessage: chat.lastMessage || c.lastMessage, timestamp: Math.max(normTs(c.timestamp), normTs(chat.timestamp)), pinned: chat.pinned !== undefined ? Boolean(chat.pinned) : Boolean(c.pinned) }
             : c));
         }
         return sortWaChats([{ ...chat, timestamp: normTs(chat.timestamp) }, ...prev]);
@@ -218,12 +257,31 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     });
 
     socket.on('whatsapp_avatar_res', ({ accountId, id, url }) => {
-      if (accountId === selectedAccountId && url) {
+      if (String(accountId) === String(selectedAccountId) && url) {
         setAvatars(prev => ({ ...prev, [id]: url }));
       }
     });
 
     const cleanId = (id) => String(id || '').replace(/\D/g, '');
+
+    const findMatchingChat = (rawChatId, contactNumber = "") => {
+      const cid = cleanId(rawChatId);
+      const num = cleanId(contactNumber);
+      const tailCid = cid.length >= 9 ? cid.slice(-9) : "";
+      const tailNum = num.length >= 9 ? num.slice(-9) : "";
+      return (chatsRef.current || []).find(c => {
+        const cSer = c.id?._serialized || '';
+        const cClean = cleanId(cSer);
+        const cPhone = cleanId(c.phone);
+        if (rawChatId && cSer === rawChatId) return true;
+        if (cid && cClean === cid) return true;
+        if (cid && cPhone && cPhone === cid) return true;
+        if (num && (cClean === num || cPhone === num)) return true;
+        if (tailNum && ((cPhone && cPhone.endsWith(tailNum)) || (!cSer.endsWith('@lid') && cClean.endsWith(tailNum)))) return true;
+        if (tailCid && !String(rawChatId || '').endsWith('@lid') && cPhone && cPhone.endsWith(tailCid)) return true;
+        return false;
+      });
+    };
 
     const handleBatchMessages = (data) => {
       const msgs = data.messages || data.msgs || data.data || [];
@@ -244,8 +302,11 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       }
       if (!cid || !msgs || msgs.length === 0) return;
 
+      let addedNew = false;
       setMessages(prev => {
         const existing = prev[cid] || [];
+        const prevLastId = existing[existing.length - 1]?.id || null;
+        const prevCount = existing.length;
         const map = new Map(existing.map(m => [m.id, m]));
         msgs.forEach(m => {
           const id = m.id?._serialized || m.id || m._serialized || Math.random().toString(36);
@@ -256,7 +317,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
             fromMe: m.fromMe === true || m.from_me === true || m.key?.fromMe === true,
             body: m.body || m.text || m.content || m.message?.conversation || m.msg?.body || prevMsg.body || "",
             timestamp: Number(m.timestamp || m.t || m.messageTimestamp || prevMsg.timestamp || Math.floor(Date.now() / 1000)),
-            ack: m.ack ?? prevMsg.ack ?? 0,
+            ack: Math.max(Number(m.ack ?? 0), Number(prevMsg.ack ?? 0)),
             hasMedia: Boolean(m.hasMedia || m.has_media || m.mediaData || prevMsg.hasMedia || prevMsg.mediaData),
             type: m.type || prevMsg.type || 'chat',
             mediaData: m.mediaData || m.mediadata || prevMsg.mediaData || null,
@@ -266,9 +327,15 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
           map.set(id, norm);
         });
         const combined = Array.from(map.values()).sort((a, b) => a.timestamp - b.timestamp);
+        const newLastId = combined[combined.length - 1]?.id || null;
+        if (combined.length > prevCount || (newLastId && newLastId !== prevLastId)) {
+          addedNew = true;
+        }
         return { ...prev, [cid]: combined };
       });
-      setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'auto' }), 50);
+      if (addedNew && activeChatIdRef.current && (cid === cleanId(activeChatIdRef.current) || rawId === activeChatIdRef.current)) {
+        setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      }
     };
 
     socket.on('whatsapp_chat_history', handleBatchMessages);
@@ -276,12 +343,15 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     socket.on('whatsapp_chat_messages', handleBatchMessages);
     socket.on('whatsapp_receive_messages', handleBatchMessages);
 
-    socket.on('whatsapp_message', (msg) => {
-      addLog('NEW_MSG', msg);
+    const ingestIncomingMessage = (msg) => {
+      if (!msg) return;
       const msgAccId = msg.account_id || msg.accountId;
       if (!selectedAccountId || !misCuentas.some(c => String(c.id) === String(selectedAccountId))) return;
       if (msgAccId && !misCuentas.some(c => String(c.id) === String(msgAccId))) return;
       if (msgAccId && selectedAccountId && String(msgAccId) !== String(selectedAccountId)) return;
+
+      const rawIdStr = String(msg.id?._serialized || msg.id || '');
+      if (rawIdStr.startsWith('stub_')) return;
 
       const isFromMe = msg.fromMe === true || msg.from_me === true || msg.key?.fromMe === true;
       let rawChatId = msg.chat_id || msg.chatId;
@@ -290,24 +360,29 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       }
 
       const cid = cleanId(rawChatId);
-      if (!cid) return;
+      const contactNum = cleanId(msg.contact_number);
+      if (!cid && !contactNum) return;
+
+      const matchedChat = findMatchingChat(rawChatId, contactNum);
+      const matchedSer = matchedChat?.id?._serialized || null;
+      const matchedClean = matchedSer ? cleanId(matchedSer) : null;
 
       const normalizedMsg = {
-        id: msg.id?._serialized || msg.id || msg.clientId || Math.random().toString(36),
+        id: rawIdStr || msg.clientId || Math.random().toString(36),
         fromMe: isFromMe,
         body: msg.body || msg.text || msg.content || msg.message?.conversation || msg.msg?.body || "",
         timestamp: Number(msg.timestamp || msg.t || msg.messageTimestamp || Math.floor(Date.now() / 1000)),
-        ack: msg.ack || 0,
-        hasMedia: msg.hasMedia || msg.has_media,
+        ack: msg.ack ?? 0,
+        hasMedia: Boolean(msg.hasMedia || msg.has_media || msg.mediaData || msg.mediadata),
         type: msg.type || 'chat',
-        mediaData: msg.mediaData || msg.mediadata,
-        fileName: msg.fileName || msg.file_name,
-        mimeType: msg.mimeType || msg.mimetype || msg.mime_type,
+        mediaData: msg.mediaData || msg.mediadata || null,
+        fileName: msg.fileName || msg.file_name || null,
+        mimeType: msg.mimeType || msg.mimetype || msg.mime_type || null,
         clientId: msg.clientId
       };
 
       setMessages(prev => {
-        const keys = Array.from(new Set([cid, rawChatId].filter(Boolean)));
+        const keys = Array.from(new Set([cid, rawChatId, contactNum, matchedSer, matchedClean].filter(Boolean)));
         const next = { ...prev };
         keys.forEach(k => {
           const chatMsgs = next[k] || [];
@@ -316,17 +391,28 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
           const existsById = newMsgs.findIndex(m => m.id && m.id === normalizedMsg.id);
           const existsByClient = normalizedMsg.clientId ? newMsgs.findIndex(m => m.clientId === normalizedMsg.clientId) : -1;
 
+          const mergePair = (oldM, incM) => ({
+            ...oldM,
+            ...incM,
+            body: incM.body || oldM.body || "",
+            mediaData: incM.mediaData || oldM.mediaData || null,
+            mimeType: incM.mimeType || oldM.mimeType || null,
+            fileName: incM.fileName || oldM.fileName || null,
+            hasMedia: Boolean(incM.hasMedia || oldM.hasMedia || incM.mediaData || oldM.mediaData),
+            ack: Math.max(Number(oldM.ack) || 0, Number(incM.ack) || 0)
+          });
+
           if (existsByClient !== -1) {
-            newMsgs[existsByClient] = { ...newMsgs[existsByClient], ...normalizedMsg };
+            newMsgs[existsByClient] = mergePair(newMsgs[existsByClient], normalizedMsg);
             if (existsById !== -1 && existsById !== existsByClient) {
               newMsgs.splice(existsById, 1);
             }
           } else if (existsById !== -1) {
-            newMsgs[existsById] = { ...newMsgs[existsById], ...normalizedMsg };
+            newMsgs[existsById] = mergePair(newMsgs[existsById], normalizedMsg);
           } else {
             newMsgs.push(normalizedMsg);
           }
-          next[k] = newMsgs;
+          next[k] = newMsgs.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
         });
         return next;
       });
@@ -335,35 +421,104 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         if (!rawChatId || rawChatId === 'status@broadcast' || rawChatId.endsWith('@newsletter') || rawChatId.endsWith('@broadcast')) return prevChats;
         const matchChat = (c) => {
           const cSer = c.id?._serialized || '';
-          return cleanId(cSer) === cid || cSer === rawChatId;
+          const cClean = cleanId(cSer);
+          const cPhone = cleanId(c.phone);
+          return cSer === rawChatId
+            || (cid && cClean === cid)
+            || (matchedSer && cSer === matchedSer)
+            || (contactNum.length >= 8 && (cPhone === contactNum || cClean === contactNum));
         };
         const exists = prevChats.find(matchChat);
         const msgTs = normTs(normalizedMsg.timestamp);
+        const previewBody = normalizedMsg.body || (normalizedMsg.hasMedia ? '📎 Archivo multimedia' : '');
         if (exists) {
           return sortWaChats(prevChats.map(c => {
             if (matchChat(c)) {
-              return { ...c, lastMessage: { body: normalizedMsg.body, timestamp: msgTs }, timestamp: Math.max(normTs(c.timestamp), msgTs) };
+              return { ...c, phone: c.phone || contactNum || '', lastMessage: { body: previewBody, timestamp: msgTs }, timestamp: Math.max(normTs(c.timestamp), msgTs) };
             }
             return c;
           }));
         } else {
-          const phoneNum = rawChatId.split('@')[0];
+          const phoneNum = contactNum || rawChatId.split('@')[0];
           const newChat = {
             id: { _serialized: rawChatId, user: phoneNum },
+            phone: contactNum || '',
             name: msg.contact_name || phoneNum,
             pinned: false,
             timestamp: msgTs,
-            lastMessage: { body: normalizedMsg.body, timestamp: msgTs }
+            lastMessage: { body: previewBody, timestamp: msgTs }
           };
           return sortWaChats([newChat, ...prevChats]);
         }
       });
 
       const currentActive = activeChatIdRef.current;
-      if (currentActive && (cid === cleanId(currentActive) || rawChatId === currentActive || (msg.contact_number && cleanId(msg.contact_number) === cleanId(currentActive)))) {
+      const activeClean = cleanId(currentActive);
+      const isForActive = Boolean(
+        currentActive && (
+          rawChatId === currentActive ||
+          (cid && cid === activeClean) ||
+          (matchedSer && matchedSer === currentActive) ||
+          (contactNum && contactNum === activeClean)
+        )
+      );
+      if (isForActive) {
         setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
       }
+    };
+
+    socket.on('whatsapp_message', (msg) => {
+      addLog('NEW_MSG', msg);
+      ingestIncomingMessage(msg);
     });
+
+    // Respaldo instantáneo vía Supabase Realtime (por si Socket.IO tuvo microcorte móvil o webhook Meta guardó directo en DB)
+    let rtChannel = null;
+    if (selectedAccountId && misCuentas.some(c => String(c.id) === String(selectedAccountId))) {
+      rtChannel = sb
+        .channel(`wa_live_${selectedAccountId}`)
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'whatsapp_messages', filter: `account_id=eq.${selectedAccountId}` },
+          (payload) => {
+            if (payload?.new) ingestIncomingMessage(payload.new);
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'whatsapp_messages', filter: `account_id=eq.${selectedAccountId}` },
+          (payload) => {
+            if (payload?.new) ingestIncomingMessage(payload.new);
+          }
+        )
+        .subscribe();
+    }
+
+    // Re-sincronización ligera y segura al volver a la pestaña/app (con cooldown de 15s para nunca saturar el VPS)
+    let lastFocusSyncAt = 0;
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 15000) return;
+      lastFocusSyncAt = now;
+      if (!socket.connected) socket.connect();
+      else joinAndSync();
+    };
+
+    // Solo consultar estado ligero (sin llamar Puppeteer) cada 5s mientras esté reconectando
+    const statusWatchTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!selectedAccountId || !socket.connected) return;
+      setWaStatuses(curr => {
+        if (!curr[selectedAccountId]?.ready) {
+          socket.emit('get_whatsapp_status', { accountId: selectedAccountId });
+        }
+        return curr;
+      });
+    }, 5000);
+
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
 
     socket.on('whatsapp_message_ack', ({ id, oldId, clientId, chat_id, ack, accountId }) => {
       if (accountId !== selectedAccountId) return;
@@ -431,6 +586,10 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     });
 
     return () => {
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      clearInterval(statusWatchTimer);
+      if (rtChannel) sb.removeChannel(rtChannel);
       if (socketRef.current) socketRef.current.disconnect();
     };
   }, [WA_SERVER_URL, selectedAccountId, db.usuario?.org_id, db.usuario?.id, db.usuario?.role, misCuentasIdsKey]);
@@ -900,10 +1059,26 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       }
     }
 
-    setMessages(prev => ({
-      ...prev,
-      [String(chatId || '').replace(/\D/g, '')]: msgs
-    }));
+    const keyClean = String(chatId || '').replace(/\D/g, '');
+    setMessages(prev => {
+      const existing = prev[keyClean] || [];
+      const map = new Map(existing.map(m => [m.id, m]));
+      msgs.forEach(m => {
+        if (!m?.id || String(m.id).startsWith('stub_')) return;
+        const old = map.get(m.id) || {};
+        map.set(m.id, {
+          ...old,
+          ...m,
+          mediaData: m.mediaData || old.mediaData || null,
+          mimeType: m.mimeType || old.mimeType || null,
+          fileName: m.fileName || old.fileName || null,
+          hasMedia: Boolean(m.hasMedia || old.hasMedia || m.mediaData || old.mediaData),
+          ack: Math.max(Number(old.ack) || 0, Number(m.ack) || 0)
+        });
+      });
+      const merged = Array.from(map.values()).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      return { ...prev, [keyClean]: merged };
+    });
     setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'auto' }), 50);
     setTimeout(() => dummyRef.current?.scrollIntoView({ behavior: 'auto' }), 300);
   };
@@ -939,6 +1114,55 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     toast.success("Sincronización masiva enviada...");
   };
 
+  const waPlantillas = db.whatsapp_plantillas || [];
+
+  // Sembrar las 10 plantillas base comerciales una sola vez por organización (100% editables y eliminables)
+  useEffect(() => {
+    const orgId = db?.usuario?.org_id;
+    if (!orgId || cargandoFondo) return;
+    const seedKey = `wa_tpl_seeded_${orgId}`;
+    if (waPlantillas.length > 0) {
+      try { localStorage.setItem(seedKey, "1"); } catch (_) {}
+      return;
+    }
+    try {
+      if (localStorage.getItem(seedKey)) return;
+      localStorage.setItem(seedKey, "1");
+    } catch (_) {}
+    const starters = DEFAULT_WA_TEMPLATES.map(d => ({
+      id: "wtpl_" + uid(),
+      org_id: orgId,
+      titulo: d.titulo,
+      atajo: d.atajo,
+      categoria: d.categoria,
+      mensaje: d.mensaje,
+      creado_por: db?.usuario?.name || "Sistema",
+      creado: new Date().toISOString()
+    }));
+    guardarEnSupa("whatsapp_plantillas", starters);
+  }, [db?.usuario?.org_id, cargandoFondo, waPlantillas.length]);
+
+  const getActiveTemplateContext = () => {
+    const cExistente = activeChatId ? findContactoByChat(activeChatId) : null;
+    const chatObj = chats?.find(c => c.id?._serialized === activeChatId);
+    const phoneStr = activeChatId ? getChatPhone(activeChatId) : "";
+    return {
+      nombre: cExistente?.nombre || chatObj?.name || "",
+      empresa: cExistente?.empresa || "",
+      vendedor: db?.usuario?.name || "",
+      telefono: cExistente?.telefono || phoneStr || ""
+    };
+  };
+
+  const handleUseTemplateFromManager = (tpl) => {
+    const rendered = renderWaTemplate(tpl.mensaje, getActiveTemplateContext());
+    setInputMsg(rendered);
+    setTab("chats");
+    if (!activeChatId) {
+      toast.info("Plantilla lista. Selecciona un chat para enviarla.");
+    }
+  };
+
   const handleUpdateReglas = () => {
     if (socketRef.current) {
       socketRef.current.emit('whatsapp_update_rules', { rules: db.whatsapp_automations || [], org_id: db.usuario?.org_id });
@@ -949,7 +1173,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: isMobile ? 8 : 10, boxShadow: "var(--shadow-sm)" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(var(--app-height, 100dvh) - 68px)" : "calc(100vh - 96px)", overflow: "hidden", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: isMobile ? 8 : 10, boxShadow: "var(--shadow-sm)" }}>
       <style>{`@keyframes spin { 100% { transform: rotate(360deg); } }`}</style>
 
       {/* HEADER TABS EN WHATSAPP */}
@@ -957,6 +1181,15 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         <button onClick={() => setTab("chats")} style={{ background: "none", border: "none", color: tab === "chats" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "chats" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap" }}>
           Conversaciones
           {tab === "chats" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
+        </button>
+        <button onClick={() => setTab("plantillas")} style={{ background: "none", border: "none", color: tab === "plantillas" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "plantillas" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: 6 }}>
+          Plantillas
+          {waPlantillas.length > 0 && (
+            <span style={{ fontSize: 10, fontWeight: 700, padding: "1px 6px", borderRadius: 99, background: T.bg2, color: T.whiteDim, border: `1px solid ${T.border}` }}>
+              {waPlantillas.length}
+            </span>
+          )}
+          {tab === "plantillas" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
         <button onClick={() => setTab("automatizacion")} style={{ background: "none", border: "none", color: tab === "automatizacion" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "automatizacion" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap" }}>
           {isMobile ? "Bot" : "Bot & Auto-Respuestas"}
@@ -981,7 +1214,17 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       </div>
 
       <div style={{ flex: 1, display: "flex", overflow: "hidden", minHeight: 0 }}>
-        {misCuentas.length === 0 ? (() => {
+        {tab === "plantillas" ? (
+          <WhatsAppTemplatesManager
+            templates={waPlantillas}
+            db={db}
+            setDb={setDb}
+            guardarEnSupa={guardarEnSupa}
+            eliminarDeSupa={eliminarDeSupa}
+            onUseTemplate={handleUseTemplateFromManager}
+            isMobile={isMobile}
+          />
+        ) : misCuentas.length === 0 ? (() => {
           const hayCanalesPrivados = (db.whatsapp_accounts || []).some(a => !a.org_id || !db.usuario?.org_id || String(a.org_id) === String(db.usuario.org_id));
           return (
             <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24, background: T.bg0 }}>
@@ -1141,17 +1384,31 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                     )}
                   </div>
 
-                  {/* OVERLAY DESCONECTADO */}
-                  {selectedAccountId && !waStatuses[selectedAccountId]?.ready && misCuentas.find(a => a.id === selectedAccountId)?.provider !== 'meta' && (
-                    <div style={{ position: "absolute", top: 100, bottom: 0, left: 0, right: 0, background: "rgba(0,0,0,0.85)", backdropFilter: "blur(4px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, textAlign: "center", zIndex: 10 }}>
-                      <div style={{ width: 60, height: 60, borderRadius: "50%", background: T.redS, color: T.red, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 20 }}>
-                        <Ico k="slash" size={30} />
+                  {/* OVERLAY DESCONECTADO (solo si realmente requiere QR o está desvinculado; si está reconectando muestra aviso limpio) */}
+                  {(() => {
+                    const activeAcc = misCuentas.find(a => a.id === selectedAccountId);
+                    const st = waStatuses[selectedAccountId] || {};
+                    if (!selectedAccountId || st.ready || activeAcc?.provider === 'meta') return null;
+                    const needsRelink = Boolean(st.qr || st.disconnected || activeAcc?.estado === 'desconectado');
+                    if (!needsRelink) {
+                      return (
+                        <div style={{ padding: "8px 12px", background: T.bg2, borderTop: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 8, fontSize: 11.5, color: T.whiteDim, flexShrink: 0 }}>
+                          <span style={{ width: 7, height: 7, borderRadius: "50%", background: T.amber, flexShrink: 0 }} />
+                          <span>Reconectando sesión con el servidor...</span>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div style={{ position: "absolute", top: 100, bottom: 0, left: 0, right: 0, background: "rgba(0,0,0,0.85)", backdropFilter: "blur(4px)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 32, textAlign: "center", zIndex: 10 }}>
+                        <div style={{ width: 60, height: 60, borderRadius: "50%", background: T.redS, color: T.red, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 20 }}>
+                          <Ico k="slash" size={30} />
+                        </div>
+                        <div style={{ fontWeight: 800, color: T.white, fontSize: 18, marginBottom: 12 }}>No estás conectado</div>
+                        <p style={{ color: T.whiteDim, fontSize: 13, lineHeight: 1.6, marginBottom: 24 }}>Este canal requiere vinculación para poder ver los chats y enviar mensajes.</p>
+                        <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ background: T.red, color: T.white }}>Ir a Vincular Canal</Btn>
                       </div>
-                      <div style={{ fontWeight: 800, color: T.white, fontSize: 18, marginBottom: 12 }}>No estás conectado</div>
-                      <p style={{ color: T.whiteDim, fontSize: 13, lineHeight: 1.6, marginBottom: 24 }}>Este canal requiere vinculación para poder ver los chats y enviar mensajes.</p>
-                      <Btn variant="primario" onClick={() => { localStorage.setItem("config_active_tab", "wa_channels"); setModulo("config"); }} style={{ background: T.red, color: T.white }}>Ir a Vincular Canal</Btn>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
 
                 {/* VENTANA DE MENSAJES */}
@@ -1214,7 +1471,14 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                         {(() => {
                           const num = String(activeChatId || '').replace(/\D/g, '');
                           const cid = String(activeChatId || '').split('@')[0];
-                          const allMsgs = [...(messages[activeChatId] || []), ...(messages[cid] || []), ...(messages[num] || [])];
+                          const activeChatObj = chats?.find(c => c.id?._serialized === activeChatId);
+                          const phoneKey = String(activeChatObj?.phone || '').replace(/\D/g, '');
+                          const allMsgs = [
+                            ...(messages[activeChatId] || []),
+                            ...(messages[cid] || []),
+                            ...(messages[num] || []),
+                            ...(phoneKey && phoneKey !== num ? (messages[phoneKey] || []) : [])
+                          ];
                           const uniqueMsgsMap = new Map();
 
                           allMsgs.forEach(m => {
@@ -1240,9 +1504,16 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                             if (foundDuplicateKey) {
                               // Si encontramos duplicado, preferimos conservar el real (que tiene un ID más largo y 'ack' correcto)
                               const existing = uniqueMsgsMap.get(foundDuplicateKey);
-                              const preferNew = String(m.id || '').length > String(existing.id || '').length || m.ack > existing.ack;
+                              const preferNew = String(m.id || '').length > String(existing.id || '').length || m.ack > existing.ack || (m.mediaData && !existing.mediaData);
                               if (preferNew) {
-                                uniqueMsgsMap.set(foundDuplicateKey, { ...existing, ...m });
+                                uniqueMsgsMap.set(foundDuplicateKey, {
+                                  ...existing,
+                                  ...m,
+                                  mediaData: m.mediaData || existing.mediaData || null,
+                                  mimeType: m.mimeType || existing.mimeType || null,
+                                  fileName: m.fileName || existing.fileName || null,
+                                  hasMedia: Boolean(m.hasMedia || existing.hasMedia || m.mediaData || existing.mediaData)
+                                });
                               } else {
                                 uniqueMsgsMap.set(foundDuplicateKey, { ...m, ...existing });
                               }
@@ -1331,6 +1602,12 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
 
                       <div style={{ padding: isMobile ? "8px 10px" : "10px 68px 10px 16px", borderTop: `1px solid ${T.border}`, background: T.bg1 }}>
+                        <WhatsAppSlashBar
+                          inputValue={inputMsg}
+                          templates={waPlantillas}
+                          context={getActiveTemplateContext()}
+                          onPick={(rendered) => setInputMsg(rendered)}
+                        />
                         {stagedMedia && (
                           <div style={{ padding: "8px 12px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
                             <Ico k={stagedMedia.isImage ? "image" : "note"} size={16} style={{ color: T.white }} />
@@ -1354,18 +1631,29 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                             </div>
                           </div>
                         ) : (
-                          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                             <input type="file" ref={fileInputRef} onChange={handleFileUpload} style={{ display: 'none' }} />
-                            <Btn variant="secundario" onClick={() => fileInputRef.current?.click()} style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6 }}>
+                            <Btn variant="secundario" onClick={() => fileInputRef.current?.click()} title="Adjuntar imagen, video o documento" style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6, flexShrink: 0 }}>
                               <Ico k="paperclip" size={15} />
                             </Btn>
-                            <Inp value={inputMsg} onChange={e => setInputMsg(e.target.value)} placeholder="Escribe un mensaje..." style={{ flex: 1, height: 36 }} onKeyDown={e => e.key === 'Enter' && handleSend()} />
+                            <Btn variant="secundario" onClick={() => setShowTplPicker(true)} title="Insertar plantilla de mensaje (o escribe /)" style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6, flexShrink: 0 }}>
+                              <Ico k="template" size={15} />
+                            </Btn>
+                            <Inp
+                              value={inputMsg}
+                              onChange={e => setInputMsg(e.target.value)}
+                              placeholder={isMobile ? "Mensaje o /atajo..." : "Escribe un mensaje o /atajo para usar plantilla..."}
+                              style={{ flex: 1, height: 36 }}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' && !inputMsg.startsWith('/')) handleSend();
+                              }}
+                            />
                             {!inputMsg.trim() && !stagedMedia ? (
-                              <Btn variant="secundario" onClick={startVoiceRecording} title="Grabar nota de voz" style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6 }}>
+                              <Btn variant="secundario" onClick={startVoiceRecording} title="Grabar nota de voz" style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6, flexShrink: 0 }}>
                                 <Ico k="mic" size={15} />
                               </Btn>
                             ) : (
-                              <Btn variant="primario" onClick={handleSend} style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6 }}>
+                              <Btn variant="primario" onClick={handleSend} style={{ width: 36, height: 36, padding: 0, justifyContent: "center", borderRadius: 6, flexShrink: 0 }}>
                                 <Ico k="send" size={15} />
                               </Btn>
                             )}
@@ -1486,6 +1774,15 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
           </>
         )}
       </div>
+
+      <WhatsAppTemplatePickerModal
+        open={showTplPicker}
+        onClose={() => setShowTplPicker(false)}
+        templates={waPlantillas}
+        context={getActiveTemplateContext()}
+        onPick={(rendered) => setInputMsg(rendered)}
+        onManage={() => setTab("plantillas")}
+      />
 
       <Modal open={showVincularModal} onClose={() => setShowVincularModal(false)} title="Vincular a Pipeline" width={520}>
         <div style={{ display: "flex", gap: 6, marginBottom: 18, padding: 3, background: T.bg2, borderRadius: 8, border: `1px solid ${T.border}` }}>

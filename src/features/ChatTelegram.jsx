@@ -627,7 +627,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
   const activeMsgs = activeChatId ? (messages[String(activeChatId)] || []) : [];
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: isMobile ? "calc(var(--app-height, 100dvh) - 68px)" : "calc(100vh - 96px)", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden" }}>
       {/* HEADER */}
       <div style={{ minHeight: 52, padding: isMobile ? "8px 12px" : "0 18px", borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8, flexShrink: 0, background: T.bg1 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>

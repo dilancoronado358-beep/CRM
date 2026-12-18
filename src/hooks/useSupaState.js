@@ -338,12 +338,13 @@ export function useSupaState() {
             estadoFondo[tabla] = resFondo[i].value.data;
           }
         });
-        // Desempaquetar landing_pages, formularios_publicos, automatizaciones y finanzas_gastos almacenados en landing_pages
+        // Desempaquetar landing_pages, formularios_publicos, automatizaciones, finanzas_gastos y whatsapp_plantillas almacenados en landing_pages
         if (Array.isArray(estadoFondo.landing_pages)) {
           const lps = [];
           const fms = Array.isArray(estadoFondo.formularios_publicos) ? [...estadoFondo.formularios_publicos] : [];
           const auts = Array.isArray(estadoFondo.automatizaciones) ? [...estadoFondo.automatizaciones] : [];
           const gsts = Array.isArray(estadoFondo.finanzas_gastos) ? [...estadoFondo.finanzas_gastos] : [];
+          const watpls = [];
           estadoFondo.landing_pages.forEach(row => {
             const cfg = (row.config && typeof row.config === "object") ? row.config : {};
             const cnt = (row.contenido && typeof row.contenido === "object") ? row.contenido : {};
@@ -370,6 +371,16 @@ export function useSupaState() {
               if (!gsts.find(g => g.id === row.id)) {
                 gsts.push({ ...cfg, id: row.id });
               }
+            } else if (cfg.__type === "wa_template") {
+              if (!watpls.find(w => w.id === row.id)) {
+                watpls.push({
+                  ...cfg,
+                  id: row.id,
+                  titulo: row.nombre || cfg.titulo || "Plantilla",
+                  mensaje: cfg.mensaje ?? cnt.mensaje ?? "",
+                  activo: row.activa ?? cfg.activo ?? true
+                });
+              }
             } else {
               lps.push({
                 ...cnt,
@@ -385,6 +396,7 @@ export function useSupaState() {
           estadoFondo.formularios_publicos = fms;
           estadoFondo.automatizaciones = auts;
           estadoFondo.finanzas_gastos = gsts;
+          estadoFondo.whatsapp_plantillas = watpls;
         }
         setDb(d => {
           const nuevoEstado = { ...d, ...estadoFondo };
@@ -393,7 +405,7 @@ export function useSupaState() {
             const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
             cacheData._org_id = oi;
             cacheData._user_id = userId || nuevoEstado.usuario?.id || null;
-            [...TABLAS_CRITICAS, ...TABLAS_FONDO].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
+            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
           } catch (e) { }
           return nuevoEstado;
@@ -944,6 +956,18 @@ export function useSupaState() {
           contenido: { monto: payload.monto || 0 },
           config: { __type: "gasto", __org_id: payload.org_id || activeOrgId, ...payload }
         };
+      } else if (tabla === "whatsapp_plantillas") {
+        targetTable = "landing_pages";
+        const packTpl = (p) => ({
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `watpl-${p.id}`,
+          nombre: p.titulo || p.nombre || "Plantilla WhatsApp",
+          activa: p.activo !== false,
+          contenido: { mensaje: p.mensaje || "" },
+          config: { __type: "wa_template", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        dbPayload = isBatch ? payload.map(packTpl) : packTpl(payload);
       } else if (tabla === "landing_pages") {
         dbPayload = {
           id: payload.id,
@@ -1039,10 +1063,10 @@ export function useSupaState() {
       }
 
       const registroParaEstado = isBatch
-        ? (Array.isArray(confirmado) ? confirmado : payload)
+        ? (tabla === "whatsapp_plantillas" ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
         : tabla === "organizacion"
           ? hydrateOrg(confirmado || stateRecord)
-          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos")
+          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas")
             ? stateRecord
             : (confirmado || payload);
 
@@ -1081,15 +1105,17 @@ export function useSupaState() {
       let token = await getValidToken(false);
       const targetTable = tabla === "plantillasEmail"
         ? "plantillasemail"
-        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos")
+        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas")
           ? "landing_pages"
           : tabla;
+      const encodedId = encodeURIComponent(String(id));
 
-      const doDelete = (authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${id}`, {
+      const doDelete = (authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${encodedId}`, {
         method: "DELETE",
         headers: {
           "apikey": SUPA_KEY,
-          ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {})
+          ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
+          "Prefer": "return=representation"
         }
       });
 
@@ -1097,6 +1123,7 @@ export function useSupaState() {
       if (res.status === 401) {
         const refreshedToken = await getValidToken(true);
         if (refreshedToken) {
+          token = refreshedToken;
           res = await doDelete(refreshedToken);
         }
       }
@@ -1105,23 +1132,48 @@ export function useSupaState() {
         const errData = await res.json().catch(() => ({}));
         const errorMsg = errData.message || errData.error || errData.details || "Error al eliminar";
         console.warn(`Error eliminando de ${tabla}:`, errorMsg);
+        toast.error(`No se pudo eliminar en ${tabla}: ${errorMsg}`);
         return { error: new Error(errorMsg) };
-      } else {
-        setDb((d) => {
-          const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
-          const nuevaLista = lista.filter((r) => r.id !== id);
-          // Actualizar el sessionStorage para que F5 no muestre el elemento borrado
-          try {
-            const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
-            cache[tabla] = (cache[tabla] || []).filter(r => r.id !== id);
-            sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-          } catch (e) { }
-          return { ...d, [tabla]: nuevaLista };
-        });
-        return { error: null };
       }
+
+      // Verificar si RLS bloqueó silenciosamente el DELETE (HTTP 200 con [] mientras la fila sigue existiendo)
+      let deletedRows = null;
+      try { deletedRows = await res.json(); } catch (_) {}
+      if (Array.isArray(deletedRows) && deletedRows.length === 0) {
+        try {
+          const checkRes = await fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${encodedId}&select=id`, {
+            headers: {
+              "apikey": SUPA_KEY,
+              ...(token ? { "Authorization": `Bearer ${token}` } : {})
+            }
+          });
+          if (checkRes.ok) {
+            const stillThere = await checkRes.json().catch(() => []);
+            if (Array.isArray(stillThere) && stillThere.length > 0) {
+              const errMsg = `Supabase bloqueó la eliminación en ${tabla} (política RLS).`;
+              console.error(`🔴 ${errMsg}`);
+              toast.error(errMsg);
+              return { error: new Error(errMsg) };
+            }
+          }
+        } catch (_) {}
+      }
+
+      setDb((d) => {
+        const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
+        const nuevaLista = lista.filter((r) => r.id !== id);
+        // Actualizar el sessionStorage para que F5 no muestre el elemento borrado
+        try {
+          const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+          cache[tabla] = (cache[tabla] || []).filter(r => r.id !== id);
+          sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
+        } catch (e) { }
+        return { ...d, [tabla]: nuevaLista };
+      });
+      return { error: null };
     } catch (e) {
       console.warn("Supabase no disponible:", e.message);
+      toast.error("Error de conexión al eliminar el registro.");
       return { error: e };
     }
   };

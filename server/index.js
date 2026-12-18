@@ -12,6 +12,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const nodemailer = require('nodemailer');
 const imaps = require('imap-simple');
 const { simpleParser } = require('mailparser');
+const { execSync } = require('child_process');
 const logFile = (msg) => {
   try {
     const t = new Date().toISOString();
@@ -34,16 +35,56 @@ const syncingAccounts = {};
 let latestQRUrl = "";
 let clientReady = false;
 
-// Caché en memoria (LRU simple, máx. 150 items) para que audios/imágenes/videos carguen al instante al cambiar de pestaña
+// Caché en memoria (LRU estricto por tamaño: máx. 25 MB y 35 archivos para evitar OOM en VPS de 1 GB)
 const mediaCache = new Map();
+let mediaCacheBytes = 0;
+const MEDIA_CACHE_MAX_ITEMS = 35;
+const MEDIA_CACHE_MAX_BYTES = 25 * 1024 * 1024;
+const MEDIA_ITEM_MAX_BYTES = 6 * 1024 * 1024;
+
 function cacheMedia(id, payload) {
   if (!id || !payload?.mediaData) return;
-  if (mediaCache.size >= 150) {
-    const firstKey = mediaCache.keys().next().value;
-    if (firstKey) mediaCache.delete(firstKey);
+  const itemBytes = Buffer.byteLength(String(payload.mediaData), 'utf8');
+  if (itemBytes > MEDIA_ITEM_MAX_BYTES) return; // No retener videos/archivos gigantes en RAM
+  if (mediaCache.has(id)) {
+    const prev = mediaCache.get(id);
+    mediaCacheBytes = Math.max(0, mediaCacheBytes - (prev._bytes || 0));
+    mediaCache.delete(id);
   }
-  mediaCache.set(id, payload);
+  while (mediaCache.size >= MEDIA_CACHE_MAX_ITEMS || (mediaCacheBytes + itemBytes > MEDIA_CACHE_MAX_BYTES && mediaCache.size > 0)) {
+    const oldestKey = mediaCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = mediaCache.get(oldestKey);
+    mediaCacheBytes = Math.max(0, mediaCacheBytes - (oldest?._bytes || 0));
+    mediaCache.delete(oldestKey);
+  }
+  mediaCache.set(id, { ...payload, _bytes: itemBytes });
+  mediaCacheBytes += itemBytes;
 }
+
+// Limpiar procesos Chromium huérfanos y SingletonLock de una sesión antes de iniciar Puppeteer
+function cleanupStaleSessionBrowser(accountId) {
+  if (!accountId) return;
+  const safeId = String(accountId).replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return;
+  if (process.platform === 'linux') {
+    try {
+      execSync(`pkill -9 -f "[s]ession-${safeId}" 2>/dev/null || true`, { stdio: 'ignore', timeout: 3000 });
+    } catch (_) {}
+  }
+  const sessionDir = path.join(__dirname, '.wwebjs_auth', `session-${safeId}`);
+  ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort'].forEach(f => {
+    try {
+      const fp = path.join(sessionDir, f);
+      if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    } catch (_) {}
+  });
+}
+
+// Deduplicación de consultas pesadas a Puppeteer para no saturar memoria ni CPU
+const chatsCache = new Map(); // accountId -> { ts, list }
+const chatsInFlight = new Map(); // accountId -> Promise
+const chatHistoryInFlight = new Map(); // `${accountId}:${chatId}` -> Promise
 
 
 // Configuración AI
@@ -316,14 +357,15 @@ async function initWhatsAppAccount(acc, forceReload = false) {
   const orgId = acc.org_id;
 
   if (whatsappInstances[accountId]) {
-    if (!forceReload && (whatsappInstances[accountId].ready || whatsappInstances[accountId].waReady)) {
-      logFile(`⚠️ [WA] La cuenta ${accountId} ya está inicializada y lista.`);
+    if (!forceReload && (whatsappInstances[accountId].ready || whatsappInstances[accountId].waReady || whatsappInstances[accountId].initializing)) {
+      logFile(`⚠️ [WA] La cuenta ${accountId} ya está inicializada o iniciando.`);
       return whatsappInstances[accountId];
     } else if (whatsappInstances[accountId].provider === 'meta') {
       delete whatsappInstances[accountId];
     } else {
-      logFile(`🔄 [WA] La cuenta ${accountId} está atascada. Forzando reinicio para regenerar QR...`);
+      logFile(`🔄 [WA] La cuenta ${accountId} está atascada. Forzando reinicio limpio...`);
       try { await whatsappInstances[accountId].client?.destroy?.(); } catch (e) { }
+      cleanupStaleSessionBrowser(accountId);
       delete whatsappInstances[accountId];
     }
   }
@@ -395,6 +437,7 @@ async function initWhatsAppAccount(acc, forceReload = false) {
   }
 
   logFile(`🚀 [WA] Inicializando cuenta ${accountId} (Org: ${orgId})...`);
+  cleanupStaleSessionBrowser(accountId);
 
   // Cada cuenta usa su propia carpeta de sesión aislada
   const client = new Client({
@@ -413,7 +456,7 @@ async function initWhatsAppAccount(acc, forceReload = false) {
     }
   });
 
-  const instance = { client, ready: false, qr: "", orgId, accountId };
+  const instance = { client, ready: false, waReady: false, initializing: true, disconnected: false, qr: "", orgId, accountId, accSnapshot: acc };
   whatsappInstances[accountId] = instance;
 
   client.on('loading_screen', (percent, message) => {
@@ -426,6 +469,9 @@ async function initWhatsAppAccount(acc, forceReload = false) {
       instance.qr = qrDataUrl;
       instance.raw_qr = qr;
       instance.ready = false;
+      instance.waReady = false;
+      instance.initializing = false;
+      instance.disconnected = true;
       logFile(`✨ [WA] QR generado para cuenta ${accountId} (Enviando a sala org_${orgId})`);
 
       // Imprimir el QR directamente en la terminal para que sea lo primero que se vea
@@ -447,7 +493,10 @@ async function initWhatsAppAccount(acc, forceReload = false) {
     instance.raw_qr = "";
     instance.waReady = true;
     instance.ready = true;
+    instance.initializing = false;
+    instance.disconnected = false;
     io.to(`org_${orgId}`).emit('whatsapp_ready', { accountId, numero });
+    io.to(`org_${orgId}`).emit('whatsapp_status', { accountId, ready: true, provider: 'wwebjs', numero });
     supabase.from('whatsapp_accounts').update({ estado: 'conectado', numero }).eq('id', accountId).then(({ error }) => { if (error) logFile(`❌ Error DB update auth: ${error.message}`); });
     // Notificar al frontend para que cargue chats desde Supabase YA
     io.to(`org_${orgId}`).emit('whatsapp_chats_ready', { accountId });
@@ -467,6 +516,11 @@ async function initWhatsAppAccount(acc, forceReload = false) {
       .eq('id', accountId)
       .then(({ error }) => { if (error) logFile(`❌ Error DB update ready: ${error.message}`); });
     instance.waReady = true;
+    instance.ready = true;
+    instance.initializing = false;
+    instance.disconnected = false;
+    io.to(`org_${orgId}`).emit('whatsapp_ready', { accountId, numero });
+    io.to(`org_${orgId}`).emit('whatsapp_status', { accountId, ready: true, provider: 'wwebjs', numero });
 
     // Ahora sí podemos obtener chats de WhatsApp y guardarlos en Supabase
     try {
@@ -525,7 +579,39 @@ async function initWhatsAppAccount(acc, forceReload = false) {
     }
   });
 
-  client.on('auth_failure', (msg) => logFile(`❌ [WA] Fallo de autenticación en ${accountId}: ${msg}`));
+  client.on('auth_failure', (msg) => {
+    instance.ready = false;
+    instance.waReady = false;
+    instance.initializing = false;
+    instance.disconnected = true;
+    logFile(`❌ [WA] Fallo de autenticación en ${accountId}: ${msg}`);
+    io.to(`org_${orgId}`).emit('whatsapp_disconnected', { accountId, error: 'Sesión expirada. Escanea el código QR nuevamente.' });
+  });
+
+  client.on('disconnected', async (reason) => {
+    logFile(`⚠️ [WA Disconnected] ${accountId}: ${reason}`);
+    instance.ready = false;
+    instance.waReady = false;
+    instance.initializing = false;
+    const isLogout = String(reason || '').toUpperCase() === 'LOGOUT';
+    instance.disconnected = isLogout;
+    if (isLogout) {
+      supabase.from('whatsapp_accounts').update({ estado: 'desconectado' }).eq('id', accountId).then(() => { }).catch(() => { });
+      io.to(`org_${orgId}`).emit('whatsapp_disconnected', { accountId, error: 'Sesión cerrada desde el teléfono.' });
+    } else {
+      io.to(`org_${orgId}`).emit('whatsapp_status', { accountId, ready: false, reconnecting: true, provider: 'wwebjs' });
+      // Auto-reconexión segura en 6s tras microcorte de red/navegador
+      setTimeout(async () => {
+        if (whatsappInstances[accountId] === instance && !instance.ready) {
+          logFile(`🔄 [WA Auto-Reconnect] Reiniciando sesión ${accountId}...`);
+          try { await client.destroy(); } catch (_) {}
+          cleanupStaleSessionBrowser(accountId);
+          delete whatsappInstances[accountId];
+          initWhatsAppAccount(acc, true).catch(() => {});
+        }
+      }, 6000);
+    }
+  });
 
   client.on('message_create', async (msg) => {
     if (msg.isStatus || msg.from === 'status@broadcast' || msg.to === 'status@broadcast') return;
@@ -542,18 +628,21 @@ async function initWhatsAppAccount(acc, forceReload = false) {
 
     logFile(`📩 [WA] ${msg.fromMe ? 'ENVIADO' : 'RECIBIDO'} en ${accountId} | OrgRoom: org_${orgId} | Chat: ${finalChatId} | "${(msg.body || '').substring(0, 50)}"`);
 
-    const activeDealId = await getActiveDealId(finalChatId);
+    const withTimeout = (promise, ms, fallback = null) =>
+      Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(fallback), ms))]).catch(() => fallback);
 
-    // Extraer nombre e información del destinatario/chat (NO del propio usuario cuando fromMe === true)
+    const activeDealId = await withTimeout(getActiveDealId(finalChatId), 2000, null);
+
+    // Extraer nombre e información del destinatario/chat sin bloquear la entrega en vivo
     let contactName = null;
     let contactNumber = finalChatId.split('@')[0];
     try {
-      const chatObj = await msg.getChat();
+      const chatObj = await withTimeout(msg.getChat(), 2000, null);
       if (chatObj?.name) contactName = chatObj.name;
       if (!msg.fromMe) {
-        const contact = await msg.getContact();
-        contactName = contactName || contact.name || contact.pushname || contact.shortName || null;
-        if (contact.number) contactNumber = contact.number;
+        const contact = await withTimeout(msg.getContact(), 2000, null);
+        contactName = contactName || contact?.name || contact?.pushname || contact?.shortName || null;
+        if (contact?.number) contactNumber = contact.number;
       }
     } catch (err) { }
 
@@ -562,59 +651,73 @@ async function initWhatsAppAccount(acc, forceReload = false) {
       finalId = typeof msg.id === 'string' ? msg.id : `msg_${Date.now()}_${Math.random().toString(36).substring(7)}`;
     }
 
-    let mediaDataUrl = null;
-    let mediaMime = null;
-    let mediaFilename = null;
-    if (msg.hasMedia && ['ptt', 'audio', 'image', 'video', 'sticker', 'document'].includes(msg.type)) {
-      try {
-        const media = await msg.downloadMedia();
-        if (media && media.data && media.data.length < 18 * 1024 * 1024) {
-          mediaMime = media.mimetype || (msg.type === 'document' ? 'application/pdf' : msg.type === 'video' ? 'video/mp4' : msg.type === 'image' || msg.type === 'sticker' ? 'image/jpeg' : 'audio/ogg; codecs=opus');
-          mediaDataUrl = `data:${mediaMime};base64,${media.data}`;
-          mediaFilename = media.filename || (msg.type === 'document' ? (msg.body || 'documento.pdf') : msg.type === 'video' ? 'video.mp4' : msg.type === 'image' ? 'imagen.jpg' : 'nota_de_voz.ogg');
-          cacheMedia(finalId, { mediaData: mediaDataUrl, mimeType: mediaMime, fileName: mediaFilename, type: msg.type });
-        }
-      } catch (mErr) {
-        logFile(`⚠️ [WA DownloadMedia Live] ${accountId}: ${mErr.message}`);
-      }
-    }
+    const roomOrgId = orgId || instance.orgId || '00000000-0000-0000-0000-000000000001';
+    const roomName = `org_${roomOrgId}`;
+    const msgTs = msg.timestamp || msg.t || Math.floor(Date.now() / 1000);
 
-    const msgData = {
+    const baseMsgData = {
       id: finalId,
       chat_id: finalChatId,
+      chatId: finalChatId,
       body: msg.body || '',
       from_me: msg.fromMe ? true : false,
-      timestamp: msg.timestamp || msg.t || Math.floor(Date.now() / 1000),
+      fromMe: msg.fromMe ? true : false,
+      timestamp: msgTs,
       ack: msg.ack || 0,
       has_media: msg.hasMedia || false,
       hasMedia: msg.hasMedia || false,
       type: msg.type || 'chat',
-      mediaData: mediaDataUrl,
-      mimeType: mediaMime,
-      fileName: mediaFilename,
+      mediaData: null,
+      mimeType: null,
+      fileName: null,
       deal_id: activeDealId || null,
       account_id: accountId,
+      accountId,
       contact_name: contactName,
       contact_number: contactNumber
     };
 
-    // Emitir el mensaje en tiempo real al frontend
-    const roomName = `org_${orgId}`;
+    // Emitir de inmediato al frontend ANTES de descargar multimedia pesada (cero latencia)
     const roomSockets = io.sockets.adapter.rooms.get(roomName);
     const roomSize = roomSockets ? roomSockets.size : 0;
-    logFile(`📡 [WA] Emitiendo a sala ${roomName} (${roomSize} clientes conectados)`);
-    io.to(roomName).emit('whatsapp_message', msgData);
+    logFile(`📡 [WA] Emitiendo en vivo a sala ${roomName} (${roomSize} clientes conectados)`);
+    io.to(roomName).emit('whatsapp_message', baseMsgData);
 
     // También emitir actualización del chat en la lista lateral
     io.to(roomName).emit('whatsapp_chat_update', {
       accountId,
       chat: {
         id: { _serialized: finalChatId, user: contactNumber || finalChatId.split('@')[0] },
+        phone: String(contactNumber || '').replace(/\D/g, ''),
         name: contactName || contactNumber || finalChatId.split('@')[0],
-        timestamp: msgData.timestamp,
-        lastMessage: { body: msg.body || '' }
+        timestamp: msgTs,
+        lastMessage: { body: msg.body || (msg.hasMedia ? '📎 Archivo multimedia' : '') }
       }
     });
+
+    // Descargar multimedia (si aplica) y re-emitir el mismo ID ya hidratado con mediaData
+    let mediaDataUrl = null;
+    let mediaMime = null;
+    let mediaFilename = null;
+    if (msg.hasMedia && ['ptt', 'audio', 'image', 'video', 'sticker', 'document'].includes(msg.type)) {
+      try {
+        const media = await withTimeout(msg.downloadMedia(), 10000, null);
+        if (media && media.data && media.data.length < 8 * 1024 * 1024) {
+          mediaMime = media.mimetype || (msg.type === 'document' ? 'application/pdf' : msg.type === 'video' ? 'video/mp4' : msg.type === 'image' || msg.type === 'sticker' ? 'image/jpeg' : 'audio/ogg; codecs=opus');
+          mediaDataUrl = `data:${mediaMime};base64,${media.data}`;
+          mediaFilename = media.filename || (msg.type === 'document' ? (msg.body || 'documento.pdf') : msg.type === 'video' ? 'video.mp4' : msg.type === 'image' ? 'imagen.jpg' : 'nota_de_voz.ogg');
+          cacheMedia(finalId, { mediaData: mediaDataUrl, mimeType: mediaMime, fileName: mediaFilename, type: msg.type });
+          io.to(roomName).emit('whatsapp_message', {
+            ...baseMsgData,
+            mediaData: mediaDataUrl,
+            mimeType: mediaMime,
+            fileName: mediaFilename
+          });
+        }
+      } catch (mErr) {
+        logFile(`⚠️ [WA DownloadMedia Live] ${accountId}: ${mErr.message}`);
+      }
+    }
 
     // Persistencia en base de datos
     const persistData = {
@@ -622,12 +725,14 @@ async function initWhatsAppAccount(acc, forceReload = false) {
       chat_id: finalChatId,
       body: msg.body || '',
       from_me: msg.fromMe ? true : false,
-      timestamp: msg.timestamp || msg.t || Math.floor(Date.now() / 1000),
+      timestamp: msgTs,
       ack: msg.ack || 0,
       has_media: msg.hasMedia || false,
       deal_id: activeDealId || null,
       account_id: accountId,
-      org_id: orgId
+      contact_name: contactName,
+      contact_number: contactNumber,
+      org_id: roomOrgId
     };
 
     const { error: upsertErr } = await supabase.from('whatsapp_messages').upsert(persistData, { onConflict: 'id' });
@@ -658,9 +763,32 @@ async function initWhatsAppAccount(acc, forceReload = false) {
       .eq('id', msg.id._serialized);
   });
 
-  client.initialize().catch(e => logFile(`❌ [WA Init Fail] ${accountId}: ${e.message}`));
+  client.initialize().catch(async (e) => {
+    instance.initializing = false;
+    logFile(`❌ [WA Init Fail] ${accountId}: ${e.message}`);
+    // Auto-recuperación si quedó un proceso Chromium huérfano bloqueando el perfil
+    if (/already running|Target closed|Protocol error|Navigation/i.test(String(e?.message || '')) && !instance._retriedOnce) {
+      logFile(`🛠️ [WA Self-Heal] Limpiando Chromium huérfano y reintentando ${accountId} en 3s...`);
+      try { await client.destroy(); } catch (_) {}
+      cleanupStaleSessionBrowser(accountId);
+      delete whatsappInstances[accountId];
+      setTimeout(() => {
+        initWhatsAppAccount(acc, true).then(newInst => { if (newInst) newInst._retriedOnce = true; }).catch(() => {});
+      }, 3000);
+    }
+  });
   return instance;
 }
+
+// Cierre ordenado para no dejar procesos Chromium huérfanos al reiniciar PM2
+async function gracefulShutdown(sig) {
+  logFile(`🛑 [${sig}] Cerrando sesiones Chromium de WhatsApp ordenadamente...`);
+  const entries = Object.values(whatsappInstances);
+  await Promise.allSettled(entries.map(inst => inst?.client?.destroy?.()));
+  process.exit(0);
+}
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 // Cargar todas las cuentas al arrancar el servidor
 async function bootWhatsAppAccounts() {
@@ -1403,9 +1531,16 @@ loadAutoRules();
 io.on('connection', (socket) => {
   console.log('🔌 Nuevo cliente socket conectado:', socket.id);
 
+  // Unirse automáticamente a la sala de la organización desde handshake.query para cero pérdida de mensajes
+  const qOrgId = socket.handshake?.query?.org_id;
+  if (qOrgId && qOrgId !== 'undefined' && qOrgId !== 'null') {
+    socket.join(`org_${qOrgId}`);
+    logFile(`👤 [Socket] Auto-unido a sala org_${qOrgId}`);
+  }
+
   // Unirse a la sala de la organización para recibir eventos segmentados
   socket.on('join_org', (orgId) => {
-    if (orgId) {
+    if (orgId && orgId !== 'undefined' && orgId !== 'null') {
       socket.join(`org_${orgId}`);
       logFile(`👤 [Socket] Cliente unido a sala org_${orgId}`);
     }
@@ -1468,13 +1603,6 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('join_org', (orgId) => {
-    if (orgId) {
-      socket.join(`org_${orgId}`);
-      console.log(`🔌 Cliente unido a la sala: org_${orgId}`);
-    }
-  });
-
   socket.on('get_whatsapp_status', async (data) => {
     const { accountId } = data || {};
     if (!accountId) return;
@@ -1498,12 +1626,18 @@ io.on('connection', (socket) => {
       const numero = instance.client?.info?.wid?.user || null;
       if (instance.waReady || instance.ready) {
         socket.emit('whatsapp_ready', { accountId, numero, provider: 'wwebjs' });
-        socket.emit('whatsapp_status', { accountId, ready: true, provider: 'wwebjs', numero });
+        socket.emit('whatsapp_status', { accountId, ready: true, reconnecting: false, disconnected: false, provider: 'wwebjs', numero });
       } else if (instance.qr) {
         socket.emit('whatsapp_qr', { accountId, qr: instance.qr, raw_qr: instance.raw_qr });
-        socket.emit('whatsapp_status', { accountId, ready: false, provider: 'wwebjs' });
+        socket.emit('whatsapp_status', { accountId, ready: false, reconnecting: false, disconnected: true, provider: 'wwebjs' });
       } else {
-        socket.emit('whatsapp_status', { accountId, ready: false, provider: 'wwebjs' });
+        socket.emit('whatsapp_status', {
+          accountId,
+          ready: false,
+          reconnecting: Boolean(instance.initializing || !instance.disconnected),
+          disconnected: Boolean(instance.disconnected),
+          provider: 'wwebjs'
+        });
       }
     }
   });
@@ -1555,6 +1689,19 @@ io.on('connection', (socket) => {
     };
 
     try {
+      const cachedList = chatsCache.get(accountId);
+      if (cachedList && (Date.now() - cachedList.ts) < 6000) {
+        socket.emit('whatsapp_chats_list', { accountId, chats: cachedList.list });
+        return;
+      }
+
+      if (chatsInFlight.has(accountId)) {
+        const list = await chatsInFlight.get(accountId);
+        socket.emit('whatsapp_chats_list', { accountId, chats: list });
+        return;
+      }
+
+      const loadPromise = (async () => {
       const dbChats = new Map();
 
       // 1. Cargar metadatos y respaldo desde Supabase (ignorando filas stub_ y mensajes vacíos de sistema)
@@ -1773,7 +1920,17 @@ io.on('connection', (socket) => {
       }
 
       const list = finalChats || Array.from(dbChats.values()).filter(c => c.timestamp > 0).sort(sortWaChats);
-      socket.emit('whatsapp_chats_list', { accountId, chats: list });
+      chatsCache.set(accountId, { ts: Date.now(), list });
+      return list;
+      })();
+
+      chatsInFlight.set(accountId, loadPromise);
+      try {
+        const list = await loadPromise;
+        socket.emit('whatsapp_chats_list', { accountId, chats: list });
+      } finally {
+        chatsInFlight.delete(accountId);
+      }
     } catch (e) {
       logFile(`❌ [WA GetChats Error] ${accountId}: ${e.message}`);
       socket.emit('whatsapp_chats_list', { accountId, chats: [] });
@@ -1839,42 +1996,52 @@ io.on('connection', (socket) => {
       socket.emit('whatsapp_chat_history', { accountId, chatId, messages: [] });
       return;
     }
+    const histKey = `${accountId}:${chatId}`;
     try {
+      if (chatHistoryInFlight.has(histKey)) {
+        const shared = await chatHistoryInFlight.get(histKey);
+        socket.emit('whatsapp_chat_history', { accountId, chatId, messages: shared });
+        return;
+      }
+
+      const histPromise = (async () => {
       const { data: dbMsgs } = await supabase
         .from('whatsapp_messages')
         .select('*')
         .eq('chat_id', chatId)
         .eq('account_id', accountId)
         .order('timestamp', { ascending: true })
-        .limit(100);
+        .limit(80);
 
       const merged = new Map();
       (dbMsgs || [])
         .filter(m => !String(m.id || '').startsWith('stub_') && (m.body || m.has_media || m.media_url || m.mediaData))
         .forEach(m => {
           const cached = mediaCache.get(m.id);
-          merged.set(m.id, cached ? { ...m, hasMedia: true, ...cached } : { ...m, hasMedia: !!(m.has_media || m.hasMedia || m.mediaData) });
+          merged.set(m.id, cached ? { ...m, hasMedia: true, mediaData: cached.mediaData, mimeType: cached.mimeType, fileName: cached.fileName, type: cached.type } : { ...m, hasMedia: !!(m.has_media || m.hasMedia || m.mediaData) });
         });
 
-      // Traer los últimos 30 mensajes en vivo desde WhatsApp Web (solo WWebJS) para hidratar siempre imágenes, videos y audios
+      // Traer los últimos 25 mensajes en vivo desde WhatsApp Web (solo WWebJS) con tope de memoria seguro
       if (instance.provider !== 'meta' && instance.client && typeof instance.client.getChatById === 'function' && (instance.ready || instance.waReady)) {
         try {
           const chat = await instance.client.getChatById(chatId);
-          const waMsgs = await chat.fetchMessages({ limit: 30 });
+          const waMsgs = await chat.fetchMessages({ limit: 25 });
+          let downloadedInBatch = 0;
           for (const m of (waMsgs || [])) {
             const id = m.id?._serialized || `wa_${m.timestamp}_${Math.random().toString(36).slice(2, 7)}`;
             const existing = merged.get(id);
             let mediaObj = existing?.mediaData ? { mediaData: existing.mediaData, mimeType: existing.mimeType, fileName: existing.fileName, type: existing.type } : mediaCache.get(id);
 
-            if (!mediaObj && m.hasMedia && ['ptt', 'audio', 'image', 'video', 'sticker', 'document'].includes(m.type)) {
+            if (!mediaObj && downloadedInBatch < 8 && m.hasMedia && ['ptt', 'audio', 'image', 'video', 'sticker', 'document'].includes(m.type)) {
               try {
                 const media = await m.downloadMedia();
-                if (media && media.data && media.data.length < 18 * 1024 * 1024) {
+                if (media && media.data && media.data.length < 8 * 1024 * 1024) {
                   const mediaMime = media.mimetype || (m.type === 'document' ? 'application/pdf' : m.type === 'video' ? 'video/mp4' : m.type === 'image' || m.type === 'sticker' ? 'image/jpeg' : 'audio/ogg; codecs=opus');
                   const mediaDataUrl = `data:${mediaMime};base64,${media.data}`;
                   const mediaFilename = media.filename || (m.type === 'document' ? (m.body || 'documento.pdf') : m.type === 'video' ? 'video.mp4' : m.type === 'image' ? 'imagen.jpg' : 'audio.mp3');
                   mediaObj = { mediaData: mediaDataUrl, mimeType: mediaMime, fileName: mediaFilename, type: m.type };
                   cacheMedia(id, mediaObj);
+                  downloadedInBatch++;
                 }
               } catch (e) { }
             }
@@ -1884,7 +2051,7 @@ io.on('connection', (socket) => {
                 ...existing,
                 hasMedia: !!(existing.hasMedia || m.hasMedia || mediaObj),
                 type: existing.type || m.type || 'chat',
-                ...(mediaObj || {})
+                ...(mediaObj ? { mediaData: mediaObj.mediaData, mimeType: mediaObj.mimeType, fileName: mediaObj.fileName, type: mediaObj.type || existing.type || m.type } : {})
               });
             } else {
               merged.set(id, {
@@ -1909,8 +2076,16 @@ io.on('connection', (socket) => {
         }
       }
 
-      const resultMsgs = Array.from(merged.values()).sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
-      socket.emit('whatsapp_chat_history', { accountId, chatId, messages: resultMsgs });
+      return Array.from(merged.values()).sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+      })();
+
+      chatHistoryInFlight.set(histKey, histPromise);
+      try {
+        const resultMsgs = await histPromise;
+        socket.emit('whatsapp_chat_history', { accountId, chatId, messages: resultMsgs });
+      } finally {
+        chatHistoryInFlight.delete(histKey);
+      }
     } catch (e) {
       logFile(`❌ [WA GetChat Error] ${accountId}: ${e.message}`);
       socket.emit('whatsapp_chat_history', { accountId, chatId, messages: [] });

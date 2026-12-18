@@ -54,6 +54,7 @@ import { ChatFacebook } from "./features/ChatFacebook";
 // Qualifi Bot AI
 import { QualifiBot } from "./components/QualifiBot";
 import { SubscriptionBanner, SubscriptionLockScreen, RenewalModal } from "./components/SubscriptionGuard";
+import { usePwaInstall, PwaInstallModal } from "./components/PwaInstallButton";
 import { OWNER_ORG_ID, evaluateOrgAccess } from "./utils/suscripcion";
 import { canAccessWhatsAppAccount } from "./utils/whatsappAccess";
 
@@ -265,6 +266,7 @@ const DICT = {
 
 export default function App() {
   const { db, setDb, session, estadoSupa, cargando, cargandoFondo, isAppReady, guardarEnSupa, eliminarDeSupa, sendBroadcast, isRecoveryMode, setIsRecoveryMode, recargar } = useSupaState();
+  const pwa = usePwaInstall();
   
   const currentThemeId = resolveThemeId(db?.usuario?.tema || localStorage.getItem("crm_theme") || "light");
   const logoUrl = currentThemeId === 'light'
@@ -733,7 +735,7 @@ export default function App() {
   const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
 
   return (
-    <div style={{ display: "flex", height: "100dvh", minHeight: "100vh", width: "100vw", maxWidth: "100%", overflow: "hidden", background: T.bg0, color: T.white, position: "relative" }}>
+    <div style={{ display: "flex", height: "var(--app-height, 100dvh)", width: "100vw", maxWidth: "100%", overflow: "hidden", background: T.bg0, color: T.white, position: "relative" }}>
       {/* BACKDROP MÓVIL PARA EL MENÚ DRAWER */}
       {isMobile && mobileMenuOpen && (
         <div
@@ -839,6 +841,36 @@ export default function App() {
           ))}
         </div>
 
+        {/* BOTÓN INSTALAR APP (PWA: Android, iPhone y PC) */}
+        {!pwa.installed && (
+          <div style={{ padding: (isMobile || menuAbierto) ? "10px 10px 12px" : "8px", borderTop: `1px solid ${T.border}`, flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => { if (isMobile) setMobileMenuOpen(false); pwa.triggerInstall(); }}
+              title="Instalar Ensing CRM en tu dispositivo"
+              style={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: (isMobile || menuAbierto) ? "center" : "center",
+                gap: 8,
+                padding: (isMobile || menuAbierto) ? "8px 10px" : "8px",
+                borderRadius: 6,
+                border: `1px solid ${T.borderHi}`,
+                background: T.bg0,
+                color: T.white,
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit"
+              }}
+            >
+              <Ico k="download" size={14} style={{ color: T.white, flexShrink: 0 }} />
+              {(isMobile || menuAbierto) && <span>Instalar App</span>}
+            </button>
+          </div>
+        )}
+
       </div>
       )}
 
@@ -942,6 +974,17 @@ export default function App() {
                     <Ico k="cog" size={15} /> Configuración de perfil
                   </button>
 
+                  {!pwa.installed && (
+                    <button
+                      onClick={() => { setShowUserMenu(false); pwa.triggerInstall(); }}
+                      style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", background: "transparent", border: "none", color: T.whiteOff, fontSize: 13, fontWeight: 500, borderRadius: 6, cursor: "pointer", textAlign: "left", transition: "background .15s", marginTop: 2 }}
+                      onMouseEnter={e => { e.currentTarget.style.background = T.bg2; e.currentTarget.style.color = T.white; }}
+                      onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteOff; }}
+                    >
+                      <Ico k="download" size={15} /> Instalar App (PC / Celular)
+                    </button>
+                  )}
+
                   <button 
                     onClick={() => { setShowLogoutConfirm(true); setShowUserMenu(false); }}
                     style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "8px 10px", background: "transparent", border: "none", color: T.red, fontSize: 13, fontWeight: 500, borderRadius: 6, cursor: "pointer", textAlign: "left", transition: "background .15s", marginTop: 2 }}
@@ -983,6 +1026,14 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {/* MODAL GUÍA DE INSTALACIÓN PWA (Android / iPhone / PC) */}
+      <PwaInstallModal
+        open={pwa.showGuide}
+        onClose={() => pwa.setShowGuide(false)}
+        isIOS={pwa.isIOS}
+        isAndroid={pwa.isAndroid}
+      />
 
       {/* MODAL RENOVACIÓN DE SUSCRIPCIÓN */}
       <RenewalModal

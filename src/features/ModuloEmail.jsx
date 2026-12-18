@@ -441,7 +441,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: isMobile ? "calc(100dvh - 76px)" : "calc(100vh - 96px)", background: T.bg1, borderRadius: isMobile ? 8 : 10, overflow: "hidden", border: `1px solid ${T.border}`, boxShadow: "var(--shadow-sm)", position: "relative" }}>
+    <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", height: isMobile ? "calc(var(--app-height, 100dvh) - 68px)" : "calc(100vh - 96px)", background: T.bg1, borderRadius: isMobile ? 8 : 10, overflow: "hidden", border: `1px solid ${T.border}`, boxShadow: "var(--shadow-sm)", position: "relative" }}>
       {/* 1. SIDEBAR CORREOS (Barra superior compacta en móvil, lateral en escritorio) */}
       {isMobile ? (
         <div style={{ background: T.bg0, borderBottom: `1px solid ${T.border}`, padding: "10px 10px 8px", display: "flex", flexDirection: "column", gap: 8, flexShrink: 0 }}>

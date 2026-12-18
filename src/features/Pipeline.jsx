@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { T } from "../theme";
 import { uid, money, fdate, getApiUrl } from "../utils";
-import { Chip, Btn, Inp, Sel, LocalInput, Campo, Modal, SidePanel, Tarjeta, SelColor, EncabezadoSeccion, ControlSegmentado, MenuVistas, Ico, Barra, Vacio, MenuDatos } from "../components/ui";
+import { Chip, Btn, Inp, Sel, LocalInput, Campo, Modal, ConfirmModal, SidePanel, Tarjeta, SelColor, EncabezadoSeccion, ControlSegmentado, MenuVistas, Ico, Barra, Vacio, MenuDatos } from "../components/ui";
 import { BulkImport } from "../components/BulkImport";
 import { sileo } from "../utils/sileo";
 import { exportToExcel } from "../utils/export";
@@ -573,12 +573,15 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   const [plActivo, setPlActivo] = useState(localStorage.getItem("crm_active_pipeline") || db.pipelines?.[0]?.id || "");
   useEffect(() => { if (plActivo) localStorage.setItem("crm_active_pipeline", plActivo); }, [plActivo]);
 
-  // Si db.pipelines carga después y plActivo está vacío, inicializar con el primero
+  // Si db.pipelines carga después o plActivo apunta a un pipeline eliminado, inicializar con el primero
   useEffect(() => {
-    if (!plActivo && db.pipelines?.length > 0) {
+    if (db.pipelines?.length > 0 && (!plActivo || !db.pipelines.some(p => p.id === plActivo))) {
       setPlActivo(db.pipelines[0].id);
     }
   }, [db.pipelines, plActivo]);
+
+  const [plAEliminar, setPlAEliminar] = useState(null);
+  const [eliminandoPL, setEliminandoPL] = useState(false);
 
   const [tab, setTab] = useState("kanban");
   const [showConfetti, setShowConfetti] = useState(false);
@@ -746,7 +749,63 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   }, [editDeal?.id, showDealForm]);
 
 
-  const actPipeline = up => setDb(d => ({ ...d, pipelines: d.pipelines.map(p => p.id === up.id ? up : p) }));
+  const actPipeline = (up, persist = false) => {
+    setDb(d => ({ ...d, pipelines: d.pipelines.map(p => p.id === up.id ? up : p) }));
+    if (persist) {
+      guardarEnSupa("pipelines", up);
+    }
+  };
+
+  const confirmarEliminarPipeline = async (plTarget) => {
+    const pl = plTarget || plAEliminar;
+    if (!pl || eliminandoPL) return;
+    const restantes = (db.pipelines || []).filter(p => p.id !== pl.id);
+    if (restantes.length === 0) {
+      sileo.error("Debe existir al menos un pipeline activo en el CRM.");
+      setPlAEliminar(null);
+      return;
+    }
+
+    setEliminandoPL(true);
+    try {
+      const destino = restantes.find(p => p.es_principal) || restantes[0];
+      const primeraEtapaDestino = destino?.etapas?.[0]?.id || "";
+
+      // Si el pipeline tenía deals, reasignarlos primero al pipeline destino para no dejarlos huérfanos
+      const dealsAfectados = (db.deals || []).filter(d => d.pipeline_id === pl.id);
+      if (dealsAfectados.length > 0 && destino) {
+        const reasignados = dealsAfectados.map(d => ({
+          ...d,
+          pipeline_id: destino.id,
+          etapa_id: primeraEtapaDestino
+        }));
+        await guardarEnSupa("deals", reasignados);
+      }
+
+      // Eliminar definitivamente en Supabase (y actualizar db + sessionStorage)
+      const { error } = await eliminarDeSupa("pipelines", pl.id);
+      if (error) {
+        sileo.error("No se pudo eliminar el pipeline: " + error.message);
+        return;
+      }
+
+      // Si era el pipeline principal, promover al pipeline destino como principal
+      if (pl.es_principal && destino) {
+        await guardarEnSupa("pipelines", { ...destino, es_principal: true });
+      }
+
+      // Si era el pipeline seleccionado actualmente, cambiar al siguiente disponible
+      if (plActivo === pl.id && destino) {
+        setPlActivo(destino.id);
+        localStorage.setItem("crm_active_pipeline", destino.id);
+      }
+
+      sileo.success(`Pipeline "${pl.nombre}" eliminado correctamente.`);
+      setPlAEliminar(null);
+    } finally {
+      setEliminandoPL(false);
+    }
+  };
 
 
   const crearPipeline = async () => {
@@ -1566,12 +1625,16 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
         <div style={{ maxWidth: 800 }}>
           {db.pipelines.map(pl => (
             <Tarjeta key={pl.id} style={{ padding: 24, marginBottom: 20 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20 }}>
-                <div style={{ width: 14, height: 14, borderRadius: "50%", background: pl.color }} />
-                <span style={{ fontWeight: 800, fontSize: 16, color: T.white, flex: 1 }}>{pl.nombre}</span>
+              <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20, flexWrap: "wrap" }}>
+                <div style={{ width: 14, height: 14, borderRadius: "50%", background: pl.color, flexShrink: 0 }} />
+                <span style={{ fontWeight: 800, fontSize: 16, color: T.white, flex: 1, minWidth: 140 }}>{pl.nombre}</span>
                 {pl.es_principal && <Chip label="Principal" color={T.teal} />}
                 <span style={{ fontSize: 13, color: T.whiteDim, fontWeight: 600 }}>{db.deals.filter(d => d.pipeline_id === pl.id).length} deals</span>
-                {!pl.es_principal && <Btn variant="peligro" size="sm" onClick={() => { if (confirm("¿Eliminar pipeline?")) setDb(d => ({ ...d, pipelines: d.pipelines.filter(p => p.id !== pl.id) })); }}><Ico k="trash" size={12} />Eliminar</Btn>}
+                {(db.pipelines?.length || 0) > 1 && (
+                  <Btn variant="peligro" size="sm" onClick={() => setPlAEliminar(pl)}>
+                    <Ico k="trash" size={12} />Eliminar
+                  </Btn>
+                )}
               </div>
               <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
                 {pl.etapas.map((et, idx) => (
@@ -1587,21 +1650,21 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
                       const toIdx = etapas.findIndex(e => e.id === et.id);
                       const [moved] = etapas.splice(fromIdx, 1);
                       etapas.splice(toIdx, 0, moved);
-                      actPipeline({ ...pl, etapas: etapas.map((e, i) => ({ ...e, orden: i })) });
+                      actPipeline({ ...pl, etapas: etapas.map((e, i) => ({ ...e, orden: i })) }, true);
                       setDragEtapa(null);
                     }}
                     style={{ cursor: "grab" }}>
                     {etEditando === et.id ? (
                       <div style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: 16, minWidth: 200, boxShadow: "0 4px 15px rgba(0,0,0,0.05)" }}>
                         <Inp value={et.nombre} onChange={e => actPipeline({ ...pl, etapas: pl.etapas.map(s => s.id === et.id ? { ...s, nombre: e.target.value } : s) })} style={{ marginBottom: 12 }} />
-                        <div style={{ marginBottom: 12 }}><SelColor value={et.color} onChange={c => actPipeline({ ...pl, etapas: pl.etapas.map(s => s.id === et.id ? { ...s, color: c } : s) })} /></div>
+                        <div style={{ marginBottom: 12 }}><SelColor value={et.color} onChange={c => actPipeline({ ...pl, etapas: pl.etapas.map(s => s.id === et.id ? { ...s, color: c } : s) }, true)} /></div>
                         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
                           <span style={{ fontSize: 11, color: T.whiteDim, fontWeight: 700 }}>Prob %</span>
                           <Inp type="number" value={et.probabilidad} onChange={e => actPipeline({ ...pl, etapas: pl.etapas.map(s => s.id === et.id ? { ...s, probabilidad: +e.target.value } : s) })} style={{ flex: 1 }} />
                         </div>
                         <div style={{ display: "flex", gap: 8 }}>
-                          <Btn variant="exito" size="sm" onClick={() => setEtEditando(null)}>OK</Btn>
-                          {!et.es_ganado && !et.es_perdido && <Btn variant="peligro" size="sm" onClick={() => { actPipeline({ ...pl, etapas: pl.etapas.filter(s => s.id !== et.id) }); setEtEditando(null); }}>Del</Btn>}
+                          <Btn variant="exito" size="sm" onClick={async () => { await guardarEnSupa("pipelines", pl); setEtEditando(null); sileo.success("Etapa guardada."); }}>OK</Btn>
+                          {!et.es_ganado && !et.es_perdido && <Btn variant="peligro" size="sm" onClick={() => { actPipeline({ ...pl, etapas: pl.etapas.filter(s => s.id !== et.id) }, true); setEtEditando(null); }}>Del</Btn>}
                         </div>
                       </div>
                     ) : (
@@ -1784,6 +1847,25 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       )}
 
       <BulkImport open={showImport} onClose={() => setShowImport(false)} onImport={handleBulkImport} type="deals" />
+
+      <ConfirmModal
+        open={!!plAEliminar}
+        onClose={() => !eliminandoPL && setPlAEliminar(null)}
+        onConfirm={() => confirmarEliminarPipeline(plAEliminar)}
+        title={`¿Eliminar pipeline "${plAEliminar?.nombre || ""}"?`}
+        description={(() => {
+          if (!plAEliminar) return "";
+          const nDeals = (db.deals || []).filter(d => d.pipeline_id === plAEliminar.id).length;
+          const destino = (db.pipelines || []).filter(p => p.id !== plAEliminar.id).find(p => p.es_principal)
+            || (db.pipelines || []).find(p => p.id !== plAEliminar.id);
+          if (nDeals > 0 && destino) {
+            return `Se eliminará definitivamente de la base de datos. Sus ${nDeals} oportunidad(es) se moverán automáticamente a "${destino.nombre}" para no perder datos.`;
+          }
+          return "El pipeline se eliminará de forma permanente de la base de datos y no volverá a aparecer al recargar.";
+        })()}
+        confirmText={eliminandoPL ? "Eliminando..." : "Eliminar Pipeline"}
+        variant="danger"
+      />
     </div>
   );
 };

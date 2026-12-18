@@ -6,6 +6,7 @@ import { sb } from "../hooks/useSupaState";
 import { getApiUrl } from "../utils";
 import { sileo as toast } from "../utils/sileo";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
+import { WhatsAppTemplatePickerModal, WhatsAppSlashBar } from "../components/WhatsAppTemplatesUI";
 
 export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo }) {
   const WA_SERVER_URL = getApiUrl(db);
@@ -33,6 +34,23 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(false);
   const [waReady, setWaReady] = useState(false);
+  const [showTplPicker, setShowTplPicker] = useState(false);
+
+  const waPlantillas = db?.whatsapp_plantillas || [];
+  const leadTplContext = useMemo(() => {
+    const dealObj = (db?.deals || []).find(d => d.id === dealId);
+    const contactObj = (db?.contactos || []).find(c =>
+      (dealObj?.contacto_id && c.id === dealObj.contacto_id) ||
+      (cleanPhone && String(c.telefono || "").replace(/\D/g, "").endsWith(cleanPhone.slice(-9)))
+    );
+    const empObj = (db?.empresas || []).find(e => dealObj?.empresa_id && e.id === dealObj.empresa_id);
+    return {
+      nombre: contactObj?.nombre || nombre || "",
+      empresa: empObj?.nombre || contactObj?.empresa || "",
+      vendedor: db?.usuario?.name || "",
+      telefono: telefono || contactObj?.telefono || ""
+    };
+  }, [db?.deals, db?.contactos, db?.empresas, db?.usuario?.name, dealId, cleanPhone, nombre, telefono]);
   const [inputMsg, setInputMsg] = useState("");
   const [stagedMedia, setStagedMedia] = useState(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
@@ -231,10 +249,18 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     });
 
     socket.on("whatsapp_message", (msg) => {
-      if (msg.accountId && msg.accountId !== selectedAccountId) return;
+      const msgAccId = msg.accountId || msg.account_id;
+      if (msgAccId && String(msgAccId) !== String(selectedAccountId)) return;
       const rawCid = msg.chat_id || msg.chatId || (msg.fromMe ? msg.to : msg.from) || "";
       const cidNum = String(rawCid).split("@")[0].replace(/\D/g, "");
-      if (cidNum !== cleanPhone && rawCid !== resolvedChatIdRef.current) return;
+      const contactNum = String(msg.contact_number || "").replace(/\D/g, "");
+      const last9 = cleanPhone.slice(-9);
+      const matchesPhone =
+        cidNum === cleanPhone ||
+        rawCid === resolvedChatIdRef.current ||
+        (contactNum && (contactNum === cleanPhone || (last9.length === 9 && contactNum.endsWith(last9)))) ||
+        (last9.length === 9 && cidNum.endsWith(last9));
+      if (!matchesPhone) return;
 
       if (rawCid.includes("@") && rawCid !== resolvedChatIdRef.current) {
         setResolvedChatId(rawCid);
@@ -265,7 +291,33 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       );
     });
 
+    // Respaldo instantáneo vía Supabase Realtime (cero carga a Puppeteer)
+    const rtLead = sb
+      .channel(`wa_lead_${selectedAccountId}_${cleanPhone}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "whatsapp_messages", filter: `account_id=eq.${selectedAccountId}` },
+        (payload) => {
+          const msg = payload?.new;
+          if (!msg) return;
+          const rawCid = msg.chat_id || "";
+          const cidNum = String(rawCid).split("@")[0].replace(/\D/g, "");
+          const contactNum = String(msg.contact_number || "").replace(/\D/g, "");
+          const last9 = cleanPhone.slice(-9);
+          const matchesPhone =
+            cidNum === cleanPhone ||
+            rawCid === resolvedChatIdRef.current ||
+            (contactNum && (contactNum === cleanPhone || (last9.length === 9 && contactNum.endsWith(last9)))) ||
+            (last9.length === 9 && cidNum.endsWith(last9));
+          if (matchesPhone) {
+            setMessages(prev => mergeMessages(prev, normalizeMessages([msg])));
+          }
+        }
+      )
+      .subscribe();
+
     return () => {
+      sb.removeChannel(rtLead);
       socket.disconnect();
       socketRef.current = null;
     };
@@ -636,12 +688,19 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
         </div>
       )}
 
-      {/* BARRA DE ENVÍO (TEXTO + ARCHIVOS + IMÁGENES + AUDIO) */}
-      <div style={{ padding: "10px 12px", background: T.bg1, borderTop: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 8, position: "relative", flexShrink: 0 }}>
+      {/* BARRA DE ENVÍO (TEXTO + PLANTILLAS + ARCHIVOS + IMÁGENES + AUDIO) */}
+      <div style={{ padding: "8px 12px 10px", background: T.bg1, borderTop: `1px solid ${T.border}`, display: "flex", flexDirection: "column", position: "relative", flexShrink: 0 }}>
+        <WhatsAppSlashBar
+          inputValue={inputMsg}
+          templates={waPlantillas}
+          context={leadTplContext}
+          onPick={(rendered) => setInputMsg(rendered)}
+        />
+        <div style={{ display: "flex", alignItems: "center", gap: 6, position: "relative" }}>
         <input type="file" ref={fileInputRef} hidden onChange={handleFileChange} />
 
         {showAttachMenu && (
-          <div style={{ position: "absolute", bottom: 52, left: 12, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: 5, boxShadow: "0 8px 24px rgba(0,0,0,0.12)", display: "flex", flexDirection: "column", gap: 2, zIndex: 20, minWidth: 165 }}>
+          <div style={{ position: "absolute", bottom: 42, left: 0, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: 5, boxShadow: "0 8px 24px rgba(0,0,0,0.12)", display: "flex", flexDirection: "column", gap: 2, zIndex: 20, minWidth: 165 }}>
             <button onClick={() => handleAttachPick("image")} style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 10px", background: "transparent", border: "none", borderRadius: 5, color: T.white, fontSize: 12, fontWeight: 500, cursor: "pointer", textAlign: "left" }} onMouseEnter={e => e.currentTarget.style.background = T.bg2} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
               <Ico k="image" size={13} /> Imagen o Video
             </button>
@@ -676,11 +735,20 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
               <Ico k="plus" size={14} />
             </button>
 
+            <button
+              type="button"
+              onClick={() => setShowTplPicker(true)}
+              title="Insertar plantilla de mensaje (o escribe /)"
+              style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.whiteDim, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+            >
+              <Ico k="template" size={13} />
+            </button>
+
             <input
               value={inputMsg}
               onChange={e => setInputMsg(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}
-              placeholder={stagedMedia ? "Agregar comentario (opcional)..." : "Escribir mensaje de WhatsApp..."}
+              onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !inputMsg.startsWith("/")) { e.preventDefault(); handleSend(); } }}
+              placeholder={stagedMedia ? "Agregar comentario (opcional)..." : "Escribe un mensaje o /atajo..."}
               style={{ flex: 1, height: 32, padding: "0 10px", borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, fontSize: 12.5, outline: "none" }}
             />
 
@@ -703,7 +771,17 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
             )}
           </>
         )}
+        </div>
       </div>
+
+      <WhatsAppTemplatePickerModal
+        open={showTplPicker}
+        onClose={() => setShowTplPicker(false)}
+        templates={waPlantillas}
+        context={leadTplContext}
+        onPick={(rendered) => setInputMsg(rendered)}
+        onManage={setModulo ? () => setModulo("whatsapp") : undefined}
+      />
 
       {/* LIGHTBOX PARA IMÁGENES */}
       <Modal open={!!lightboxImg} onClose={() => setLightboxImg(null)} title="Vista previa" width={740}>

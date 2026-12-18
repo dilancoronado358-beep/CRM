@@ -54,6 +54,7 @@ export const JSONB_ORG_FIELD = {
   formularios_publicos: "config",
   automatizaciones: "config",
   finanzas_gastos: "config",
+  whatsapp_plantillas: "config",
   auditoria: "detalles",
   whatsapp_automations: "trigger_conditions",
 };
