@@ -433,15 +433,18 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   const eliminarWhatsAppAcc = (id) => {
     setConfirmDlg({
       title: "Eliminar canal de WhatsApp",
-      description: "Esta acción eliminará el canal permanentemente de tu organización. ¿Deseas continuar?",
+      description: "Esta acción desconectará y eliminará el canal y su historial de mensajes permanentemente de tu organización. ¿Deseas continuar?",
       confirmText: "Eliminar canal",
       variant: "danger",
       onConfirm: async () => {
+        try { socketRef.current?.emit('whatsapp_logout', { accountId: id }); } catch (_) {}
         const { error } = await eliminarDeSupa("whatsapp_accounts", id);
         if (!error) {
+          try { await sb.from("whatsapp_messages").delete().eq("account_id", id); } catch (_) {}
           setDb(prev => ({
             ...prev,
-            whatsapp_accounts: (prev.whatsapp_accounts || []).filter(a => a.id !== id)
+            whatsapp_accounts: (prev.whatsapp_accounts || []).filter(a => a.id !== id),
+            whatsapp_messages: (prev.whatsapp_messages || []).filter(m => String(m.account_id) !== String(id))
           }));
           window.emitCrmSync?.("crm_wa_account_updated", { action: "delete", org_id: db.usuario?.org_id, id });
           sileo.success("Canal eliminado.");
@@ -768,7 +771,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
         });
         if (error) {
           if (String(error.message || "").toLowerCase().includes("rate limit")) {
-            throw new Error("Supabase alcanzó el límite de correos por hora (2/hora). Configura la clave Secret (service_role) en el VPS o desactiva 'Confirm email' en Supabase Authentication.");
+            throw new Error("Se alcanzó el límite temporal de creación de usuarios. Intenta nuevamente en unos minutos o contacta a soporte.");
           }
           throw error;
         }

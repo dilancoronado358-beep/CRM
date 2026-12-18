@@ -27,7 +27,7 @@ const OPERATORS = [
 // ─── 16 REGLAS REALES (100% IMPLEMENTADAS EN automationRunner.js) ────────────
 const ALL_RULES = [
   // COMUNICACIÓN
-  { cat: "comunicacion", id: "enviar_wa", label: "Enviar mensaje de WhatsApp", sub: "Envía un mensaje automático de WhatsApp al contacto del deal usando tu VPS.", icon: "phone" },
+  { cat: "comunicacion", id: "enviar_wa", label: "Enviar mensaje de WhatsApp", sub: "Envía un mensaje automático de WhatsApp al contacto del deal.", icon: "phone" },
   { cat: "comunicacion", id: "enviar_email", label: "Enviar correo electrónico", sub: "Envía un email automático desde tu cuenta conectada al cliente del deal.", icon: "mail" },
   { cat: "comunicacion", id: "run_webhook", label: "Ejecutar Webhook (Make / Zapier / n8n)", sub: "Envía el deal y contacto en JSON por POST a una URL externa.", icon: "link" },
 

@@ -27,6 +27,8 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
   }, [db?.whatsapp_accounts, db?.usuario]);
 
   const [selectedAccountId, setSelectedAccountId] = useState(misCuentas[0]?.id || null);
+  const selectedAccountIdRef = useRef(selectedAccountId);
+  useEffect(() => { selectedAccountIdRef.current = selectedAccountId; }, [selectedAccountId]);
   const [resolvedChatId, setResolvedChatId] = useState(cleanPhone ? `${cleanPhone}@c.us` : "");
   const resolvedChatIdRef = useRef(resolvedChatId);
   useEffect(() => { resolvedChatIdRef.current = resolvedChatId; }, [resolvedChatId]);
@@ -65,14 +67,18 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     }
   }, [misCuentas, selectedAccountId]);
 
-  // Resolver el chat_id exacto (@c.us vs @lid) desde Supabase primero (solo en cuentas autorizadas)
+  const misCuentasIdsKey = misCuentas.map(c => c.id).join(",");
+
+  // Resolver el chat_id exacto (@c.us vs @lid) desde Supabase aislado estrictamente al canal seleccionado
   useEffect(() => {
-    const allowedIds = misCuentas.map(c => c.id);
-    if (!cleanPhone || allowedIds.length === 0) {
+    const isAllowed = selectedAccountId && misCuentas.some(c => String(c.id) === String(selectedAccountId));
+    if (!cleanPhone || !isAllowed) {
       setResolvedChatId("");
       setMessages([]);
       return;
     }
+    const reqAccountId = selectedAccountId;
+    setMessages([]);
     let cancelled = false;
     const resolveFromDb = async () => {
       setLoading(true);
@@ -80,13 +86,13 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
         let q = sb
           .from("whatsapp_messages")
           .select("*")
-          .in("account_id", allowedIds)
+          .eq("account_id", reqAccountId)
           .or(`chat_id.ilike.%${cleanPhone}%,contact_number.ilike.%${cleanPhone}%`)
           .order("timestamp", { ascending: true })
           .limit(100);
         if (db?.usuario?.org_id) q = q.eq("org_id", db.usuario.org_id);
         const { data } = await q;
-        if (cancelled) return;
+        if (cancelled || String(selectedAccountIdRef.current) !== String(reqAccountId)) return;
 
         if (data && data.length > 0) {
           const detectedId = data[data.length - 1].chat_id;
@@ -108,7 +114,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     };
     resolveFromDb();
     return () => { cancelled = true; };
-  }, [cleanPhone, db?.usuario?.org_id]);
+  }, [cleanPhone, selectedAccountId, misCuentasIdsKey, db?.usuario?.org_id]);
 
   const normalizeMessages = (arr) => {
     return (arr || [])
@@ -239,7 +245,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     });
 
     socket.on("whatsapp_chat_history", ({ accountId, chatId, messages: hist }) => {
-      if (accountId && accountId !== selectedAccountId) return;
+      if (!accountId || String(accountId) !== String(selectedAccountId)) return;
       const cidNum = String(chatId || "").split("@")[0].replace(/\D/g, "");
       if (cidNum !== cleanPhone && chatId !== resolvedChatIdRef.current) return;
       if (Array.isArray(hist)) {
@@ -250,7 +256,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
 
     socket.on("whatsapp_message", (msg) => {
       const msgAccId = msg.accountId || msg.account_id;
-      if (msgAccId && String(msgAccId) !== String(selectedAccountId)) return;
+      if (!msgAccId || String(msgAccId) !== String(selectedAccountId)) return;
       const rawCid = msg.chat_id || msg.chatId || (msg.fromMe ? msg.to : msg.from) || "";
       const cidNum = String(rawCid).split("@")[0].replace(/\D/g, "");
       const contactNum = String(msg.contact_number || "").replace(/\D/g, "");
@@ -269,7 +275,8 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
       setMessages(prev => mergeMessages(prev, normalizeMessages([msg])));
     });
 
-    socket.on("whatsapp_message_ack", ({ id, oldId, clientId, ack }) => {
+    socket.on("whatsapp_message_ack", ({ id, oldId, clientId, ack, accountId }) => {
+      if (accountId && String(accountId) !== String(selectedAccountId)) return;
       setMessages(prev =>
         prev.map(m =>
           (id && m.id === id) || (oldId && m.id === oldId) || (clientId && (m.clientId === clientId || m.id === clientId))
@@ -280,7 +287,7 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
     });
 
     socket.on("whatsapp_send_error", ({ accountId, clientId, id, error }) => {
-      if (accountId && String(accountId) !== String(selectedAccountId)) return;
+      if (!accountId || String(accountId) !== String(selectedAccountId)) return;
       toast.error(error || "No se pudo enviar el mensaje de WhatsApp.");
       setMessages(prev =>
         prev.map(m =>

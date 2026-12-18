@@ -59,6 +59,12 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
 
   const pendingTasks = useMemo(() => globalTasks.filter(t => t.estado !== 'completada'), [globalTasks]);
 
+  const allowedWaIds = useMemo(
+    () => getAccessibleWhatsAppAccounts(db?.whatsapp_accounts, db?.usuario).map(a => String(a.id)),
+    [db?.whatsapp_accounts, db?.usuario]
+  );
+  const allowedWaIdsKey = allowedWaIds.join(",");
+
   useEffect(() => {
     socketRef.current = io(WA_SERVER_URL, { 
       auth: { org_id: db.usuario?.org_id },
@@ -66,6 +72,8 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
       transports: ['websocket'] 
     });
     socketRef.current.on('whatsapp_message', (msg) => {
+      const msgAccId = msg.account_id || msg.accountId;
+      if (!msgAccId || !allowedWaIds.includes(String(msgAccId))) return;
       if ((cleanPhone && msg.chat_id?.includes(cleanPhone)) || (cleanPhone && msg.chatid?.includes(cleanPhone)) || msg.deal_id === deal?.id) {
         setTimeout(cargarTimeline, 1500);
       }
@@ -74,11 +82,11 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
       setItems(prev => prev.map(it => it.id === id ? { ...it, ack } : it));
     });
     return () => { if (socketRef.current) socketRef.current.disconnect(); };
-  }, [telefono, deal?.id]);
+  }, [telefono, deal?.id, allowedWaIdsKey]);
 
   useEffect(() => {
     cargarTimeline();
-  }, [telefono, deal?.id, deal?.notas, (db?.tareas || []).length, (db?.actividades || []).length, (db?.auditoria || []).length]);
+  }, [telefono, deal?.id, deal?.notas, allowedWaIdsKey, (db?.tareas || []).length, (db?.actividades || []).length, (db?.auditoria || []).length]);
 
   const cargarTimeline = async () => {
     setLoading(true);
@@ -107,11 +115,14 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
        });
     }
 
-    // 3. WhatsApps (Supabase)
-    if (cleanPhone || deal?.id) {
+    // 3. WhatsApps (Supabase - solo cuentas de WhatsApp activas y autorizadas)
+    if (allowedWaIds.length > 0 && (cleanPhone || deal?.id)) {
       try {
         let waData = [];
-        let q1 = sb.from('whatsapp_messages').select('*').eq('org_id', db.usuario?.org_id);
+        let q1 = sb.from('whatsapp_messages')
+          .select('*')
+          .eq('org_id', db.usuario?.org_id)
+          .in('account_id', allowedWaIds);
         if (deal?.id && cleanPhone) {
           q1 = q1.or(`deal_id.eq.${deal.id},chat_id.ilike.%${cleanPhone}%`);
         } else if (deal?.id) {

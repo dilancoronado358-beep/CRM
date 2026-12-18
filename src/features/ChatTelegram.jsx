@@ -6,7 +6,7 @@ import { sileo as toast } from "../utils/sileo";
 import { io } from "socket.io-client";
 import { useIsMobile } from "../hooks/useIsMobile";
 
-export function ChatTelegram({ db, setDb, guardarEnSupa }) {
+export function ChatTelegram({ db, setDb, guardarEnSupa, esAdminGlobal = false }) {
   const isMobile = useIsMobile(820);
   const API_URL = getApiUrl(db);
   const orgId = db.usuario?.org_id || "default";
@@ -106,7 +106,7 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
         }
       }
     } catch (e) {
-      setQrError("No se pudo conectar con el servidor de Telegram en el VPS.");
+      setQrError("No se pudo conectar con el servicio de Telegram.");
     } finally {
       setStatusLoading(false);
     }
@@ -493,10 +493,10 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
               </div>
               <div>
                 <div style={{ fontSize: 16, fontWeight: 700, color: T.white, letterSpacing: "-0.01em" }}>Vincular Telegram por Código QR</div>
-                <div style={{ fontSize: 12, color: T.whiteDim }}>Conecta tu cuenta real de Telegram en tiempo real a través de tu servidor VPS</div>
+                <div style={{ fontSize: 12, color: T.whiteDim }}>Conecta tu cuenta de Telegram y gestiona tus conversaciones en tiempo real</div>
               </div>
             </div>
-            {configured && !showConfigEdit && (
+            {esAdminGlobal && configured && !showConfigEdit && (
               <Btn variant="secundario" size="sm" onClick={() => setShowConfigEdit(true)}>
                 <Ico k="cog" size={13} /> Credenciales API
               </Btn>
@@ -504,40 +504,52 @@ export function ChatTelegram({ db, setDb, guardarEnSupa }) {
           </div>
 
           {statusLoading ? (
-            <div style={{ padding: 48, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Verificando estado de Telegram en el VPS...</div>
-          ) : (!configured || showConfigEdit) ? (
-            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 20, alignItems: "start" }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".04em" }}>
-                  Activación única (requerido por Telegram)
+            <div style={{ padding: 48, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Verificando estado de conexión de Telegram...</div>
+          ) : (!configured || (esAdminGlobal && showConfigEdit)) ? (
+            esAdminGlobal ? (
+              <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.1fr 1fr", gap: 20, alignItems: "start" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".04em" }}>
+                    Configuración inicial de plataforma (solo administrador principal)
+                  </div>
+                  <div style={{ fontSize: 12.5, color: T.whiteDim, lineHeight: 1.55 }}>
+                    Ingresa una única vez el <strong>API ID</strong> y <strong>API Hash</strong> de Telegram para habilitar el inicio de sesión por código QR en toda la plataforma. Esta pantalla no es visible para otros usuarios.
+                  </div>
+                  <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8, fontSize: 12, color: T.whiteOff }}>
+                    <div><strong>1.</strong> Entra a <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer" style={{ color: T.white, fontWeight: 700 }}>my.telegram.org/apps</a> e inicia sesión con tu cuenta de Telegram.</div>
+                    <div><strong>2.</strong> Abre <strong>API development tools</strong> y crea una app (Nombre: <code>EnsingCRM</code>, Short name: <code>ensingcrm</code>, Plataforma: <code>Web</code>).</div>
+                    <div><strong>3.</strong> Copia <strong>App api_id</strong> y <strong>App api_hash</strong> y guárdalos aquí.</div>
+                  </div>
                 </div>
-                <div style={{ fontSize: 12.5, color: T.whiteDim, lineHeight: 1.55 }}>
-                  Para generar el código QR oficial de inicio de sesión, Telegram solicita un <strong>API ID</strong> y un <strong>API Hash</strong> gratuitos de tu cuenta. Solo se ingresan una vez y quedan guardados en tu VPS.
-                </div>
-                <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8, fontSize: 12, color: T.whiteOff }}>
-                  <div><strong>1.</strong> Entra a <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer" style={{ color: T.white, fontWeight: 700 }}>my.telegram.org/apps</a> e inicia sesión con tu número de Telegram.</div>
-                  <div><strong>2.</strong> Abre <strong>API development tools</strong> y crea una app (Nombre: <code>EnsingCRM</code>, Short name: <code>ensingcrm</code>, Plataforma: <code>Web</code>).</div>
-                  <div><strong>3.</strong> Copia <strong>App api_id</strong> y <strong>App api_hash</strong> y pégalos aquí al lado.</div>
-                </div>
-              </div>
 
-              <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
-                <Campo label="App api_id (solo números)">
-                  <Inp value={apiId} onChange={e => setApiId(e.target.value)} placeholder="Ej. 24819203" />
-                </Campo>
-                <Campo label="App api_hash">
-                  <Inp value={apiHash} onChange={e => setApiHash(e.target.value)} placeholder="Ej. 0123456789abcdef0123456789abcdef" style={{ fontFamily: "monospace", fontSize: 12 }} />
-                </Campo>
-                <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-                  {configured && (
-                    <Btn variant="secundario" size="sm" onClick={() => setShowConfigEdit(false)}>Cancelar</Btn>
-                  )}
-                  <Btn variant="primario" size="sm" onClick={handleSaveConfig} disabled={savingCfg || !apiId.trim() || !apiHash.trim()} style={{ flex: 1, justifyContent: "center" }}>
-                    {savingCfg ? "Guardando..." : "Guardar y Generar Código QR"}
-                  </Btn>
+                <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 8, padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
+                  <Campo label="App api_id (solo números)">
+                    <Inp value={apiId} onChange={e => setApiId(e.target.value)} placeholder="Ej. 24819203" />
+                  </Campo>
+                  <Campo label="App api_hash">
+                    <Inp value={apiHash} onChange={e => setApiHash(e.target.value)} placeholder="Ej. 0123456789abcdef0123456789abcdef" style={{ fontFamily: "monospace", fontSize: 12 }} />
+                  </Campo>
+                  <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                    {configured && (
+                      <Btn variant="secundario" size="sm" onClick={() => setShowConfigEdit(false)}>Cancelar</Btn>
+                    )}
+                    <Btn variant="primario" size="sm" onClick={handleSaveConfig} disabled={savingCfg || !apiId.trim() || !apiHash.trim()} style={{ flex: 1, justifyContent: "center" }}>
+                      {savingCfg ? "Guardando..." : "Guardar y Generar Código QR"}
+                    </Btn>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div style={{ padding: "36px 20px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+                <div style={{ width: 42, height: 42, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, color: T.white, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  <Ico k="paper-plane" size={18} />
+                </div>
+                <div style={{ fontSize: 15, fontWeight: 700, color: T.white }}>Canal de Telegram aún no habilitado</div>
+                <div style={{ fontSize: 12.5, color: T.whiteDim, maxWidth: 420, lineHeight: 1.55 }}>
+                  El servicio de mensajería de Telegram está pendiente de activación. Contacta al administrador de tu cuenta para habilitarlo.
+                </div>
+              </div>
+            )
           ) : (
             <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "290px 1fr", gap: 24, alignItems: "center" }}>
               {/* CUADRO QR */}

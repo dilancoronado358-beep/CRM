@@ -78,6 +78,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   };
 
   const [selectedAccountId, setSelectedAccountId] = useState(null);
+  const selectedAccountIdRef = useRef(null);
+  useEffect(() => { selectedAccountIdRef.current = selectedAccountId; }, [selectedAccountId]);
   const [waStatuses, setWaStatuses] = useState({}); // { [accId]: { ready, qr } }
 
   // Filtrar cuentas a las que el usuario tiene acceso (Privado = solo dueño)
@@ -295,8 +297,9 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       const rawId = data.chatId || data.chat_id || data.id || data.from;
       const cid = cleanId(rawId);
 
-      if (dataAccId && !misCuentas.some(c => String(c.id) === String(dataAccId))) return;
-      if (dataAccId && selectedAccountId && String(dataAccId) !== String(selectedAccountId)) {
+      if (!selectedAccountId || !dataAccId) return;
+      if (!misCuentas.some(c => String(c.id) === String(dataAccId))) return;
+      if (String(dataAccId) !== String(selectedAccountId) || String(dataAccId) !== String(selectedAccountIdRef.current)) {
         addLog('BATCH_REJECTED_ACC_MISMATCH', { rec: dataAccId, active: selectedAccountId });
         return;
       }
@@ -304,11 +307,13 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
       let addedNew = false;
       setMessages(prev => {
-        const existing = prev[cid] || [];
+        const existing = (prev[cid] || []).filter(m => !String(m?.id || '').startsWith('snippet-'));
         const prevLastId = existing[existing.length - 1]?.id || null;
         const prevCount = existing.length;
         const map = new Map(existing.map(m => [m.id, m]));
         msgs.forEach(m => {
+          const itemAcc = m.account_id || m.accountId;
+          if (itemAcc && String(itemAcc) !== String(selectedAccountId)) return;
           const id = m.id?._serialized || m.id || m._serialized || Math.random().toString(36);
           const prevMsg = map.get(id) || {};
           const norm = {
@@ -346,9 +351,10 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     const ingestIncomingMessage = (msg) => {
       if (!msg) return;
       const msgAccId = msg.account_id || msg.accountId;
-      if (!selectedAccountId || !misCuentas.some(c => String(c.id) === String(selectedAccountId))) return;
-      if (msgAccId && !misCuentas.some(c => String(c.id) === String(msgAccId))) return;
-      if (msgAccId && selectedAccountId && String(msgAccId) !== String(selectedAccountId)) return;
+      if (!selectedAccountId || !msgAccId) return;
+      if (!misCuentas.some(c => String(c.id) === String(selectedAccountId))) return;
+      if (!misCuentas.some(c => String(c.id) === String(msgAccId))) return;
+      if (String(msgAccId) !== String(selectedAccountId) || String(msgAccId) !== String(selectedAccountIdRef.current)) return;
 
       const rawIdStr = String(msg.id?._serialized || msg.id || '');
       if (rawIdStr.startsWith('stub_')) return;
@@ -521,7 +527,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     window.addEventListener('focus', onVisibilityOrFocus);
 
     socket.on('whatsapp_message_ack', ({ id, oldId, clientId, chat_id, ack, accountId }) => {
-      if (accountId !== selectedAccountId) return;
+      if (!accountId || String(accountId) !== String(selectedAccountId)) return;
 
       setMessages(prev => {
         const cid = cleanId(chat_id);
@@ -548,7 +554,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     });
 
     socket.on('whatsapp_send_error', ({ accountId, chatId, clientId, id, error }) => {
-      if (accountId && String(accountId) !== String(selectedAccountId)) return;
+      if (!accountId || String(accountId) !== String(selectedAccountId)) return;
       toast.error(error || "No se pudo enviar el mensaje de WhatsApp.");
       setMessages(prev => {
         const cid = cleanId(chatId);
@@ -573,7 +579,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       });
     });
 
-    socket.on('whatsapp_phone_resolved', ({ chatId, phone }) => {
+    socket.on('whatsapp_phone_resolved', ({ accountId, chatId, phone }) => {
+      if (accountId && String(accountId) !== String(selectedAccountId)) return;
       if (!chatId || !phone) return;
       const cleanP = String(phone).replace(/\D/g, '');
       const rawLid = String(chatId).split('@')[0].replace(/\D/g, '');
@@ -599,6 +606,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     setChats([]);
     setActiveChatId(null);
     setMessages({});
+    setAvatars({});
     setSyncError("");
     // Si ya sabemos que está lista, pedimos chats de inmediato
     if (selectedAccountId && waStatuses[selectedAccountId]?.ready && misCuentas.some(c => c.id === selectedAccountId)) {
@@ -1009,26 +1017,35 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
   };
 
   const selectChat = async (chatId) => {
-    addLog('SELECT_CHAT', { chatId });
-    const num = String(chatId || '').replace(/\D/g, '');
+    const reqAccountId = selectedAccountId;
+    if (!reqAccountId || !chatId) return;
+    addLog('SELECT_CHAT', { chatId, accountId: reqAccountId });
     setActiveChatId(chatId);
 
     if (socketRef.current) {
-      const payload = { accountId: selectedAccountId, userId: db.usuario?.id, chatId, chatId_serialized: chatId, org_id: db.usuario?.org_id };
+      const payload = { accountId: reqAccountId, userId: db.usuario?.id, chatId, chatId_serialized: chatId, org_id: db.usuario?.org_id };
       addLog('FORCE_SYNC_EMIT', payload);
       socketRef.current.emit('whatsapp_get_chat', payload);
       socketRef.current.emit('whatsapp_get_messages', payload);
       if (String(chatId || '').endsWith('@lid')) {
-        socketRef.current.emit('whatsapp_resolve_phone', { accountId: selectedAccountId, chatId });
+        socketRef.current.emit('whatsapp_resolve_phone', { accountId: reqAccountId, chatId });
       }
     }
 
-    // 🔥 BÚSQUEDA DEFINITIVA (Schema verificado!)
-    const { data } = await sb.from("whatsapp_messages")
+    // Consulta estrictamente aislada por canal (account_id) y organización (org_id)
+    let q = sb.from("whatsapp_messages")
       .select("*")
       .eq('chat_id', chatId)
+      .eq('account_id', reqAccountId)
       .order('timestamp', { ascending: false })
       .limit(60);
+    if (db.usuario?.org_id) {
+      q = q.eq('org_id', db.usuario.org_id);
+    }
+    const { data } = await q;
+
+    // Evitar fuga de historial si el usuario cambió de canal mientras respondía la DB
+    if (String(selectedAccountIdRef.current) !== String(reqAccountId)) return;
 
     let msgs = [];
     if (data && data.length > 0) {

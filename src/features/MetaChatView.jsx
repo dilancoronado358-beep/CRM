@@ -47,7 +47,7 @@ const CHANNEL_META = {
     sourceTag: "Facebook Messenger",
     dealTag: "facebook",
     connectTitle: "Conectar Facebook Messenger",
-    connectSubtitle: "Recibe y responde los mensajes reales de tu Fanpage de Facebook en tiempo real desde tu VPS",
+    connectSubtitle: "Recibe y responde los mensajes reales de tu Fanpage de Facebook en tiempo real",
     tokenLabel: "Page Access Token (o User Token con pages_messaging)",
     tokenPlaceholder: "EAA...",
     idLabel: "Page ID (opcional — se detecta automáticamente)",
@@ -135,7 +135,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
         setChatWarning(data.error);
       }
     } catch (e) {
-      setChatWarning("No se pudo sincronizar con el servidor Meta en el VPS.");
+      setChatWarning("No se pudo sincronizar con el servicio de Meta.");
     } finally {
       setLoadingChats(false);
     }
@@ -161,7 +161,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
         if (acc) fetchChats();
       }
     } catch (_) {
-      setConnectError("No se pudo contactar con el servidor en el VPS.");
+      setConnectError("No se pudo contactar con el servidor de mensajería.");
     } finally {
       setLoadingStatus(false);
     }
@@ -273,7 +273,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
       setVerifyToken(data.verifyToken || verifyToken);
       setEditingOAuth(false);
       setAppSecretInput("");
-      toast.success("Credenciales de Meta App guardadas en el VPS.");
+      toast.success("Credenciales de Meta App guardadas correctamente.");
     } catch (e) {
       setConnectError(e.message);
       toast.error(e.message);
@@ -601,7 +601,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
           </div>
 
           {loadingStatus ? (
-            <div style={{ padding: 48, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Verificando conexión en el servidor VPS...</div>
+            <div style={{ padding: 48, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Verificando conexión...</div>
           ) : (
             <>
               {/* PESTAÑAS DE MÉTODO */}
@@ -739,7 +739,7 @@ export function MetaChatView({ channel = "instagram", db, setDb, guardarEnSupa }
         {/* BARRA COMPACTA DE WEBHOOK */}
         <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, padding: "12px 18px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
           <div style={{ fontSize: 12, color: T.whiteDim }}>
-            <strong style={{ color: T.white }}>Webhook HTTPS listo en tu VPS:</strong>{" "}
+            <strong style={{ color: T.white }}>Webhook HTTPS activo:</strong>{" "}
             <code style={{ color: T.white, fontSize: 11.5 }}>{webhookUrl}</code>{" · "}
             Token: <code style={{ color: T.white, fontSize: 11.5 }}>{verifyToken}</code>
           </div>
