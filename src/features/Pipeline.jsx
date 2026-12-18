@@ -12,7 +12,15 @@ import { Cotizaciones } from "./Cotizaciones";
 import { sb } from "../hooks/useSupaState";
 import { useIsMobile } from "../hooks/useIsMobile";
 
-import { executeRules } from "../automationRunner";
+import { executeRules, executeFieldRules } from "../automationRunner";
+import {
+  canConfigureLeadSettings,
+  getFieldOptions,
+  getFieldStageConfig,
+  packFieldOptions,
+  isFieldVisibleInStage,
+  getFieldVisibilityLabel
+} from "../utils/customFields";
 
 const calculateLeadScore = (db, deal) => {
   let score = 0;
@@ -34,7 +42,7 @@ const calculateLeadScore = (db, deal) => {
   return Math.min(100, score);
 };
 
-const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardarEnSupa, ejecutarAutomaciones, setModulo, setShowConfigCampos, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, setFocusContactoId }) => {
+const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardarEnSupa, ejecutarAutomaciones, ejecutarAutomacionesPorCampo, canManageLeads, setModulo, setShowConfigCampos, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, setFocusContactoId }) => {
   const isMobile = useIsMobile(900);
   const customFieldsDef = db.campos_personalizados || [];
   const [rightTab, setRightTab] = useState("timeline");
@@ -44,6 +52,63 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
   const plActual = db.pipelines?.find(p => p.id === f.pipeline_id);
   const stages = plActual?.etapas || [];
   const currentEtIdx = stages.findIndex(s => s.id === f.etapa_id);
+
+  // Campos visibles según la etapa actual del lead (aparición progresiva)
+  const visibleCustomFields = customFieldsDef.filter(cf => isFieldVisibleInStage(cf, plActual, f.etapa_id));
+  const hiddenStageFieldsCount = customFieldsDef.filter(cf => {
+    const cfg = getFieldStageConfig(cf);
+    if (cfg.modo === "siempre") return false;
+    if (cfg.pipeline_id && plActual?.id && String(cfg.pipeline_id) !== String(plActual.id)) return false;
+    return !isFieldVisibleInStage(cf, plActual, f.etapa_id);
+  }).length;
+
+  const commitCustomField = async (cf, rawValue) => {
+    const prevCustomFields = f.custom_fields || {};
+    const prevDealSnapshot = editDeal
+      ? ((db.deals || []).find(dl => dl.id === editDeal.id) || { ...editDeal, custom_fields: prevCustomFields })
+      : null;
+    const nextCustomFields = { ...prevCustomFields, [cf.id]: rawValue };
+    const nextF = { ...f, custom_fields: nextCustomFields };
+    setF(nextF);
+    if (editDeal) {
+      const updatedDeal = { ...editDeal, ...nextF, custom_fields: nextCustomFields };
+      setDb(d => ({ ...d, deals: (d.deals || []).map(dl => dl.id === editDeal.id ? updatedDeal : dl) }));
+      await guardarEnSupa("deals", updatedDeal);
+      if (ejecutarAutomacionesPorCampo) {
+        await ejecutarAutomacionesPorCampo(updatedDeal, prevDealSnapshot);
+      }
+    }
+  };
+
+  const renderCustomFieldInput = (cf) => {
+    const val = f.custom_fields?.[cf.id] ?? "";
+    const cfg = getFieldStageConfig(cf);
+    const cleanOpts = getFieldOptions(cf);
+    const labelText = cfg.requerido ? `${cf.nombre} *` : cf.nombre;
+
+    return (
+      <Campo key={cf.id} label={labelText}>
+        {cf.tipo === "lista" ? (
+          <Sel value={val} onChange={e => commitCustomField(cf, e.target.value)} style={inputStyle}>
+            <option value="">— Seleccionar —</option>
+            {cleanOpts.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+          </Sel>
+        ) : cf.tipo === "si_no" ? (
+          <Sel value={val} onChange={e => commitCustomField(cf, e.target.value)} style={inputStyle}>
+            <option value="">— Seleccionar —</option>
+            <option value="Sí">Sí</option>
+            <option value="No">No</option>
+          </Sel>
+        ) : cf.tipo === "fecha" ? (
+          <LocalInput type="date" value={val} onCommit={v => commitCustomField(cf, v)} style={inputStyle} />
+        ) : (cf.tipo === "numero" || cf.tipo === "dinero") ? (
+          <LocalInput type="number" value={val} onCommit={v => commitCustomField(cf, v)} style={inputStyle} placeholder={cf.tipo === "dinero" ? "0.00" : "0"} />
+        ) : (
+          <LocalInput value={val} onCommit={v => commitCustomField(cf, v)} style={inputStyle} placeholder={`Completar ${cf.nombre}...`} />
+        )}
+      </Campo>
+    );
+  };
 
   const selContacto = db.contactos?.find(c => c.id === f.contacto_id);
 
@@ -255,23 +320,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                     }} style={inputStyle} placeholder="vip, prospecto, urgente" />
                   </Campo>
                   
-                  {customFieldsDef.filter(cf => cf.seccion === "detalles").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
-                    const val = f.custom_fields?.[cf.id] || "";
-                    const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
-                    const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
-                    return (
-                      <Campo key={cf.id} label={cf.nombre}>
-                        {cf.tipo === "lista" ? (
-                          <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} style={inputStyle}>
-                            <option value="">— Seleccionar —</option>
-                            {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-                          </Sel>
-                        ) : (
-                          <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={inputStyle} />
-                        )}
-                      </Campo>
-                    );
-                  })}
+                  {visibleCustomFields.filter(cf => cf.seccion === "detalles").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(renderCustomFieldInput)}
                </div>
              </div>
           </div>
@@ -338,23 +387,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                  </Sel>
                </Campo>
 
-               {customFieldsDef.filter(cf => cf.seccion === "relaciones").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
-                  const val = f.custom_fields?.[cf.id] || "";
-                  const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
-                  const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
-                  return (
-                    <Campo key={cf.id} label={cf.nombre}>
-                      {cf.tipo === "lista" ? (
-                        <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} style={inputStyle}>
-                          <option value="">— Seleccionar —</option>
-                          {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-                        </Sel>
-                      ) : (
-                        <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={inputStyle} />
-                      )}
-                    </Campo>
-                  );
-                })}
+               {visibleCustomFields.filter(cf => cf.seccion === "relaciones").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(renderCustomFieldInput)}
              </div>
            </div>
 
@@ -382,35 +415,32 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
                    <Ico k="cog" size={13} style={{ color: T.whiteDim }} />
                    Atributos Personalizados
                  </div>
-                 <Btn variant="secundario" size="sm" onClick={() => setShowConfigCampos(true)} style={{ height: 24, padding: "0 8px", fontSize: 11 }}>
-                    Gestionar
-                 </Btn>
+                 {canManageLeads && (
+                   <Btn variant="secundario" size="sm" onClick={() => setShowConfigCampos(true)} style={{ height: 24, padding: "0 8px", fontSize: 11 }}>
+                      Gestionar
+                   </Btn>
+                 )}
               </div>
               <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                 {customFieldsDef.filter(cf => (cf.seccion || "avanzado") === "avanzado").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(cf => {
-                   const val = f.custom_fields?.[cf.id] || "";
-                   const handleChange = (v) => setF(prev => ({ ...prev, custom_fields: { ...(prev.custom_fields || {}), [cf.id]: v } }));
-                   const handleBlur = async () => { if (editDeal) await guardarEnSupa("deals", { ...editDeal, custom_fields: f.custom_fields }); };
-                   return (
-                     <Campo key={cf.id} label={cf.nombre}>
-                       {cf.tipo === "lista" ? (
-                         <Sel value={val} onChange={e => handleChange(e.target.value)} onBlur={handleBlur} style={inputStyle}>
-                           <option value="">— Seleccionar —</option>
-                           {cf.opciones?.map(opt => <option key={opt} value={opt}>{opt}</option>)}
-                         </Sel>
-                       ) : (
-                         <LocalInput value={val} onCommit={v => { handleChange(v); handleBlur(); }} style={inputStyle} />
-                       )}
-                     </Campo>
-                   );
-                 })}
-                 {customFieldsDef.filter(cf => (cf.seccion || "avanzado") === "avanzado").length === 0 && (
-                   <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px", background: T.bg0, borderRadius: 6, border: `1px dashed ${T.borderHi}` }}>
-                     <span style={{ color: T.whiteDim, fontSize: 12 }}>Sin campos adicionales configurados.</span>
-                     <Btn variant="secundario" size="sm" onClick={() => setShowConfigCampos(true)} style={{ height: 26, padding: "0 10px", fontSize: 11 }}>Configurar</Btn>
+                 {visibleCustomFields.filter(cf => (cf.seccion || "avanzado") === "avanzado").sort((a,b) => (a.orden || 0) - (b.orden || 0)).map(renderCustomFieldInput)}
+                 {visibleCustomFields.filter(cf => (cf.seccion || "avanzado") === "avanzado").length === 0 && (
+                   <div style={{ gridColumn: "1 / -1", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "8px 10px", background: T.bg0, borderRadius: 6, border: `1px dashed ${T.borderHi}` }}>
+                     <span style={{ color: T.whiteDim, fontSize: 12 }}>
+                       {hiddenStageFieldsCount > 0
+                         ? `${hiddenStageFieldsCount} ${hiddenStageFieldsCount === 1 ? "campo adicional aparecerá" : "campos adicionales aparecerán"} en etapas posteriores.`
+                         : "Sin campos adicionales configurados para esta etapa."}
+                     </span>
+                     {canManageLeads && (
+                       <Btn variant="secundario" size="sm" onClick={() => setShowConfigCampos(true)} style={{ height: 26, padding: "0 10px", fontSize: 11, flexShrink: 0 }}>Configurar</Btn>
+                     )}
                    </div>
                  )}
               </div>
+              {hiddenStageFieldsCount > 0 && visibleCustomFields.filter(cf => (cf.seccion || "avanzado") === "avanzado").length > 0 && (
+                <div style={{ marginTop: 8, fontSize: 11, color: T.whiteDim }}>
+                  + {hiddenStageFieldsCount} {hiddenStageFieldsCount === 1 ? "campo adicional se habilitará" : "campos adicionales se habilitarán"} al avanzar de etapa.
+                </div>
+              )}
            </div>
 
            {/* SECTION 5: DOCUMENTOS */}
@@ -571,6 +601,7 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
 
 export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId }) => {
   const isMobile = useIsMobile(820);
+  const canManageLeads = canConfigureLeadSettings(db.usuario);
   const [plActivo, setPlActivo] = useState(localStorage.getItem("crm_active_pipeline") || db.pipelines?.[0]?.id || "");
   useEffect(() => { if (plActivo) localStorage.setItem("crm_active_pipeline", plActivo); }, [plActivo]);
 
@@ -585,6 +616,9 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   const [eliminandoPL, setEliminandoPL] = useState(false);
 
   const [tab, setTab] = useState("kanban");
+  useEffect(() => {
+    if (!canManageLeads && tab === "configurar") setTab("kanban");
+  }, [canManageLeads, tab]);
   const [showConfetti, setShowConfetti] = useState(false);
 
   const [showNuevoPL, setShowNuevoPL] = useState(false);
@@ -598,7 +632,19 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   const [showNuevaEt, setShowNuevaEt] = useState(false);
   const [nuevaEt, setNuevaEt] = useState({ nombre: "", color: T.teal, probabilidad: 50 });
   const [showConfigCampos, setShowConfigCampos] = useState(false);
-  const [nuevoCampo, setNuevoCampo] = useState({ nombre: "", tipo: "cadena", opciones: "", seccion: "avanzado", orden: 0 });
+  const defaultCampoState = () => ({
+    nombre: "",
+    tipo: "cadena",
+    opciones: [],
+    seccion: "avanzado",
+    orden: 0,
+    vis_modo: "siempre",
+    vis_pipeline_id: plActivo || db.pipelines?.[0]?.id || "",
+    vis_etapa_id: "",
+    vis_etapa_ids: [],
+    requerido: false
+  });
+  const [nuevoCampo, setNuevoCampo] = useState(defaultCampoState);
   const [editandoCampo, setEditandoCampo] = useState(null); // ID del campo siendo editado
   const [dragEtapa, setDragEtapa] = useState(null); // para reordenar etapas
   const [filtroRapido, setFiltroRapido] = useState("todos");
@@ -671,6 +717,22 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       await executeRules(db, deal, nuevaEtapaId, { guardarEnSupa, eliminarDeSupa, fromStageId });
     } catch (err) {
       console.error("Error al ejecutar automatizaciones dinámicas:", err);
+    }
+  };
+
+  const ejecutarAutomacionesPorCampo = async (deal, prevDeal) => {
+    try {
+      const results = await executeFieldRules(db, deal, prevDeal, { guardarEnSupa, eliminarDeSupa });
+      const ran = (results || []).filter(r => r.ok && !r.skipped);
+      if (ran.length > 0) {
+        sileo.success(
+          ran.length === 1
+            ? `Automatización ejecutada: ${ran[0].rule?.nombre}`
+            : `${ran.length} automatizaciones ejecutadas al completar campo.`
+        );
+      }
+    } catch (err) {
+      console.error("Error al ejecutar automatizaciones por campo:", err);
     }
   };
 
@@ -913,6 +975,8 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       await guardarEnSupa("deals", act);
       if (act.etapa_id && act.etapa_id !== prevDeal.etapa_id) {
         await ejecutarAutomaciones(act, act.etapa_id, prevDeal.etapa_id);
+      } else {
+        await ejecutarAutomacionesPorCampo(act, prevDeal);
       }
     } else {
       const nv = { 
@@ -944,19 +1008,45 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       setDb(d => ({ ...d, deals: [nv, ...d.deals] }));
       await guardarEnSupa("deals", nv);
       await ejecutarAutomaciones(nv, nv.etapa_id, "");
+      await ejecutarAutomacionesPorCampo(nv, null);
     }
     setShowDealForm(false); setEditDeal(null); setPreEtapa(null);
   };
 
   const crearCampo = async () => {
+    if (!canManageLeads) return sileo.error("Solo Administradores y Managers pueden configurar campos de leads.");
     if (!nuevoCampo.nombre.trim()) return;
-    
+
+    const cleanOpts = nuevoCampo.tipo === "lista"
+      ? (Array.isArray(nuevoCampo.opciones)
+          ? nuevoCampo.opciones
+          : String(nuevoCampo.opciones || "").split(",").map(o => o.trim()).filter(Boolean))
+      : [];
+
+    const visModo = nuevoCampo.vis_modo || "siempre";
+    const visPlId = nuevoCampo.vis_pipeline_id || plActivo || db.pipelines?.[0]?.id || "";
+    const plVis = (db.pipelines || []).find(p => String(p.id) === String(visPlId)) || (db.pipelines || [])[0];
+    const visEtapaId = visModo === "desde_etapa" ? (nuevoCampo.vis_etapa_id || plVis?.etapas?.[0]?.id || "") : "";
+    const visEtapaIds = visModo === "solo_etapas" ? (nuevoCampo.vis_etapa_ids || []) : [];
+
+    if (visModo === "solo_etapas" && visEtapaIds.length === 0) {
+      return sileo.error("Selecciona al menos una etapa donde aparecerá este campo.");
+    }
+
+    const stageCfg = {
+      modo: visModo,
+      pipeline_id: visModo === "siempre" ? "" : visPlId,
+      etapa_id: visEtapaId,
+      etapa_ids: visEtapaIds,
+      requerido: Boolean(nuevoCampo.requerido)
+    };
+
     // Si estamos editando, mantenemos el ID original
     const campo = {
       id: editandoCampo || ("cf" + uid()),
-      nombre: nuevoCampo.nombre,
+      nombre: nuevoCampo.nombre.trim(),
       tipo: nuevoCampo.tipo,
-      opciones: nuevoCampo.tipo === "lista" ? (typeof nuevoCampo.opciones === 'string' ? nuevoCampo.opciones.split(",").map(o => o.trim()).filter(Boolean) : nuevoCampo.opciones) : [],
+      opciones: packFieldOptions(cleanOpts, stageCfg),
       entidad: "deal",
       seccion: nuevoCampo.seccion || "avanzado",
       orden: editandoCampo ? nuevoCampo.orden : (db.campos_personalizados?.length || 0)
@@ -973,13 +1063,14 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     });
     
     await guardarEnSupa("campos_personalizados", campo);
+    sileo.success(editandoCampo ? "Campo actualizado correctamente." : "Campo creado correctamente.");
 
-    setNuevoCampo({ nombre: "", tipo: "cadena", opciones: "", seccion: "avanzado", orden: 0 });
+    setNuevoCampo(defaultCampoState());
     setEditandoCampo(null);
-    setShowConfigCampos(false); 
   };
 
   const moverCampo = async (id, dir) => {
+    if (!canManageLeads) return;
     const list = [...(db.campos_personalizados || [])].sort((a, b) => (a.orden || 0) - (b.orden || 0));
     const idx = list.findIndex(c => c.id === id);
     if (idx === -1) return;
@@ -1005,17 +1096,25 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   };
 
   const prepararEdicionCampo = (cf) => {
+    if (!canManageLeads) return;
+    const cfg = getFieldStageConfig(cf);
     setEditandoCampo(cf.id);
     setNuevoCampo({ 
       nombre: cf.nombre, 
       tipo: cf.tipo, 
-      opciones: Array.isArray(cf.opciones) ? cf.opciones : [],
+      opciones: getFieldOptions(cf),
       seccion: cf.seccion || "avanzado",
-      orden: cf.orden || 0
+      orden: cf.orden || 0,
+      vis_modo: cfg.modo || "siempre",
+      vis_pipeline_id: cfg.pipeline_id || plActivo || db.pipelines?.[0]?.id || "",
+      vis_etapa_id: cfg.etapa_id || "",
+      vis_etapa_ids: cfg.etapa_ids || [],
+      requerido: Boolean(cfg.requerido)
     });
   };
 
   const eliminarCampo = async (id) => {
+    if (!canManageLeads) return;
     if (!confirm("¿Eliminar este campo global? Se borrarán sus valores en todos los deals.")) return;
     setDb(d => ({ ...d, campos_personalizados: d.campos_personalizados.filter(c => c.id !== id) }));
     await eliminarDeSupa("campos_personalizados", id);
@@ -1142,6 +1241,248 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     exportToExcel(data, `pipeline_${pipeline?.nombre || "ventas"}`, "Negocios");
   };
 
+  const renderConfigCamposModal = () => {
+    if (!canManageLeads) return null;
+    const plVis = (db.pipelines || []).find(p => String(p.id) === String(nuevoCampo.vis_pipeline_id)) || pipeline || (db.pipelines || [])[0];
+    const etapasVis = plVis?.etapas || [];
+    const currentOpts = Array.isArray(nuevoCampo.opciones)
+      ? nuevoCampo.opciones
+      : (nuevoCampo.opciones ? String(nuevoCampo.opciones).split(",").map(o => o.trim()).filter(Boolean) : []);
+
+    return (
+      <Modal open={showConfigCampos} onClose={() => { setShowConfigCampos(false); setEditandoCampo(null); setNuevoCampo(defaultCampoState()); }} title="Configurar Campos de Leads" width={560}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={{ background: T.bg0, padding: 14, borderRadius: 8, border: `1px solid ${T.border}` }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h4 style={{ margin: 0, fontSize: 12.5, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".04em" }}>
+                {editandoCampo ? "Editar Campo" : "Crear Nuevo Campo"}
+              </h4>
+              {editandoCampo && (
+                <Btn variant="fantasma" size="xs" onClick={() => { setEditandoCampo(null); setNuevoCampo(defaultCampoState()); }} style={{ color: T.red }}>
+                  Cancelar edición
+                </Btn>
+              )}
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 11 }}>
+              <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+                <Campo label="Nombre del Campo">
+                  <Inp value={nuevoCampo.nombre} onChange={e => setNuevoCampo(p => ({ ...p, nombre: e.target.value }))} placeholder="Ej: Verificación de Pago" />
+                </Campo>
+                <Campo label="Sección en el Lead">
+                  <Sel value={nuevoCampo.seccion || "avanzado"} onChange={e => setNuevoCampo(p => ({ ...p, seccion: e.target.value }))}>
+                    <option value="detalles">Información Central</option>
+                    <option value="relaciones">Relaciones</option>
+                    <option value="avanzado">Atributos Personalizados</option>
+                  </Sel>
+                </Campo>
+              </div>
+
+              <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <Campo label="Tipo de Dato">
+                  <Sel value={nuevoCampo.tipo} onChange={e => setNuevoCampo(p => ({ ...p, tipo: e.target.value }))}>
+                    <option value="cadena">Texto</option>
+                    <option value="lista">Lista desplegable</option>
+                    <option value="fecha">Fecha</option>
+                    <option value="dinero">Dinero ($)</option>
+                    <option value="numero">Número</option>
+                    <option value="si_no">Sí / No</option>
+                  </Sel>
+                </Campo>
+                <Campo label="Aparición por Etapa">
+                  <Sel
+                    value={nuevoCampo.vis_modo || "siempre"}
+                    onChange={e => {
+                      const nextModo = e.target.value;
+                      const firstEtId = etapasVis[0]?.id || "";
+                      setNuevoCampo(p => ({
+                        ...p,
+                        vis_modo: nextModo,
+                        vis_pipeline_id: p.vis_pipeline_id || plVis?.id || "",
+                        vis_etapa_id: p.vis_etapa_id || firstEtId,
+                        vis_etapa_ids: p.vis_etapa_ids?.length ? p.vis_etapa_ids : (firstEtId ? [firstEtId] : [])
+                      }));
+                    }}
+                  >
+                    <option value="siempre">Todas las etapas</option>
+                    <option value="desde_etapa">Desde una etapa en adelante</option>
+                    <option value="solo_etapas">Solo en etapas seleccionadas</option>
+                  </Sel>
+                </Campo>
+              </div>
+
+              {(nuevoCampo.vis_modo === "desde_etapa" || nuevoCampo.vis_modo === "solo_etapas") && (
+                <div style={{ padding: 12, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 7, display: "flex", flexDirection: "column", gap: 10 }}>
+                  <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: nuevoCampo.vis_modo === "desde_etapa" ? "1fr 1fr" : "1fr", gap: 10 }}>
+                    <Campo label="Pipeline">
+                      <Sel
+                        value={nuevoCampo.vis_pipeline_id || plVis?.id || ""}
+                        onChange={e => {
+                          const pid = e.target.value;
+                          const targetPl = (db.pipelines || []).find(p => String(p.id) === String(pid));
+                          const firstEt = targetPl?.etapas?.[0]?.id || "";
+                          setNuevoCampo(p => ({
+                            ...p,
+                            vis_pipeline_id: pid,
+                            vis_etapa_id: firstEt,
+                            vis_etapa_ids: firstEt ? [firstEt] : []
+                          }));
+                        }}
+                      >
+                        {(db.pipelines || []).map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+                      </Sel>
+                    </Campo>
+
+                    {nuevoCampo.vis_modo === "desde_etapa" && (
+                      <Campo label="Aparece desde la etapa">
+                        <Sel
+                          value={nuevoCampo.vis_etapa_id || etapasVis[0]?.id || ""}
+                          onChange={e => setNuevoCampo(p => ({ ...p, vis_etapa_id: e.target.value }))}
+                        >
+                          {etapasVis.map((et, idx) => (
+                            <option key={et.id} value={et.id}>{idx + 1}. {et.nombre}</option>
+                          ))}
+                        </Sel>
+                      </Campo>
+                    )}
+                  </div>
+
+                  {nuevoCampo.vis_modo === "solo_etapas" && (
+                    <div>
+                      <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 6 }}>
+                        Selecciona las etapas donde será visible
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                        {etapasVis.map(et => {
+                          const checked = (nuevoCampo.vis_etapa_ids || []).includes(et.id);
+                          return (
+                            <button
+                              key={et.id}
+                              type="button"
+                              onClick={() => {
+                                setNuevoCampo(p => {
+                                  const curr = p.vis_etapa_ids || [];
+                                  const next = curr.includes(et.id) ? curr.filter(x => x !== et.id) : [...curr, et.id];
+                                  return { ...p, vis_etapa_ids: next };
+                                });
+                              }}
+                              style={{
+                                padding: "5px 10px",
+                                borderRadius: 6,
+                                fontSize: 11.5,
+                                fontWeight: 600,
+                                cursor: "pointer",
+                                border: `1px solid ${checked ? T.teal : T.border}`,
+                                background: checked ? T.teal : T.bg0,
+                                color: checked ? T.btnText : T.whiteDim,
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5
+                              }}
+                            >
+                              {checked && <Ico k="check" size={11} />}
+                              {et.nombre}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ fontSize: 11, color: T.whiteDim, lineHeight: 1.45 }}>
+                    {nuevoCampo.vis_modo === "desde_etapa"
+                      ? "El campo permanecerá oculto en etapas anteriores y aparecerá automáticamente al llegar a esta etapa y siguientes."
+                      : "El campo aparecerá únicamente cuando el lead se encuentre en las etapas marcadas."}
+                  </div>
+                </div>
+              )}
+
+              {nuevoCampo.tipo === "lista" && (
+                <Campo label="Opciones de la Lista">
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <Inp
+                      placeholder="Escribe una opción y pulsa Enter..."
+                      onKeyDown={e => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          const val = e.target.value.trim();
+                          if (val && !currentOpts.includes(val)) {
+                            setNuevoCampo(p => ({ ...p, opciones: [...currentOpts, val] }));
+                          }
+                          e.target.value = "";
+                        }
+                      }}
+                    />
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, minHeight: 36, padding: "7px 10px", background: T.bg1, border: `1px dashed ${T.borderHi}`, borderRadius: 6 }}>
+                      {currentOpts.map((opt, i) => (
+                        <div key={i} style={{ display: "inline-flex", alignItems: "center", gap: 6, background: T.bg2, color: T.white, padding: "3px 9px", borderRadius: 5, fontSize: 11.5, fontWeight: 600, border: `1px solid ${T.border}` }}>
+                          {opt}
+                          <button type="button" onClick={() => setNuevoCampo(p => ({ ...p, opciones: currentOpts.filter(o => o !== opt) }))} style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 0, display: "flex" }}>
+                            <Ico k="x" size={10} />
+                          </button>
+                        </div>
+                      ))}
+                      {currentOpts.length === 0 && (
+                        <span style={{ fontSize: 11.5, color: T.whiteDim }}>Sin opciones añadidas...</span>
+                      )}
+                    </div>
+                  </div>
+                </Campo>
+              )}
+
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.white, cursor: "pointer", userSelect: "none" }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(nuevoCampo.requerido)}
+                  onChange={e => setNuevoCampo(p => ({ ...p, requerido: e.target.checked }))}
+                />
+                <span>Marcar como campo requerido (*) al aparecer en la etapa</span>
+              </label>
+
+              <Btn onClick={crearCampo} disabled={!nuevoCampo.nombre.trim()} style={{ marginTop: 4 }}>
+                {editandoCampo ? "Guardar cambios del campo" : "Crear campo de lead"}
+              </Btn>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>
+              Campos configurados ({(db.campos_personalizados || []).length})
+            </div>
+            {[...(db.campos_personalizados || [])].sort((a, b) => (a.orden || 0) - (b.orden || 0)).map((cf, idx, arr) => {
+              const visLabel = getFieldVisibilityLabel(cf, db.pipelines);
+              const cfg = getFieldStageConfig(cf);
+              return (
+                <div key={cf.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, background: T.bg1, padding: "9px 12px", borderRadius: 7, border: `1px solid ${T.border}` }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, color: T.white, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span>{cf.nombre}{cfg.requerido ? " *" : ""}</span>
+                      <span style={{ fontSize: 10, fontWeight: 600, padding: "1px 6px", borderRadius: 4, background: cfg.modo === "siempre" ? T.bg2 : T.teal, color: cfg.modo === "siempre" ? T.whiteDim : T.btnText, border: `1px solid ${cfg.modo === "siempre" ? T.border : T.teal}` }}>
+                        {visLabel}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 10.5, color: T.whiteDim, marginTop: 2, textTransform: "uppercase" }}>
+                      {cf.seccion || "avanzado"} · {cf.tipo}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 4, alignItems: "center", flexShrink: 0 }}>
+                    <div style={{ display: "flex", flexDirection: "column" }}>
+                      <button disabled={idx === 0} onClick={() => moverCampo(cf.id, -1)} style={{ background: "none", border: "none", color: idx === 0 ? T.whiteFade : T.white, cursor: "pointer", padding: 0 }}><Ico k="chevron-down" size={10} style={{ transform: "rotate(180deg)" }} /></button>
+                      <button disabled={idx === arr.length - 1} onClick={() => moverCampo(cf.id, 1)} style={{ background: "none", border: "none", color: idx === arr.length - 1 ? T.whiteFade : T.white, cursor: "pointer", padding: 0 }}><Ico k="chevron-down" size={10} /></button>
+                    </div>
+                    <Btn variant="fantasma" size="sm" onClick={() => prepararEdicionCampo(cf)} style={{ color: T.whiteDim }} title="Editar"><Ico k="edit" size={12} /></Btn>
+                    <Btn variant="fantasma" size="sm" onClick={() => eliminarCampo(cf.id)} style={{ color: T.red }} title="Eliminar"><Ico k="trash" size={12} /></Btn>
+                  </div>
+                </div>
+              );
+            })}
+            {(!db.campos_personalizados || db.campos_personalizados.length === 0) && <Vacio text="No hay campos personalizados." />}
+          </div>
+        </div>
+      </Modal>
+    );
+  };
+
   if (showDealForm) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1171,6 +1512,8 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
           onCancelar={() => { setShowDealForm(false); setEditDeal(null); }}
           guardarEnSupa={guardarEnSupa}
           ejecutarAutomaciones={ejecutarAutomaciones}
+          ejecutarAutomacionesPorCampo={ejecutarAutomacionesPorCampo}
+          canManageLeads={canManageLeads}
           setModulo={setModulo}
           setShowConfigCampos={setShowConfigCampos}
           focusEmailId={focusEmailId}
@@ -1180,39 +1523,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
           setFocusContactoId={setFocusContactoId}
         />
 
-        <Modal open={showConfigCampos} onClose={() => setShowConfigCampos(false)} title="Configurar Campos Globales" width={500}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-            <div style={{ background: T.bg2, padding: 16, borderRadius: 10, border: `1px solid ${T.border}` }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-                <h4 style={{ margin: 0, fontSize: 13, color: T.white }}>{editandoCampo ? "Editar Campo" : "Crear Nuevo Campo"}</h4>
-                {editandoCampo && <Btn variant="fantasma" size="sm" onClick={() => { setEditandoCampo(null); setNuevoCampo({ nombre: "", tipo: "cadena", opciones: "", seccion: "avanzado", orden: 0 }); }} style={{ color: T.red }}>Cancelar Edición</Btn>}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 12 }}>
-                  <Campo label="Nombre del Campo"><Inp value={nuevoCampo.nombre} onChange={e => setNuevoCampo(p => ({ ...p, nombre: e.target.value }))} placeholder="Ej: Canal de Origen" /></Campo>
-                  <Campo label="Sección">
-                    <Sel value={nuevoCampo.seccion || "avanzado"} onChange={e => setNuevoCampo(p => ({ ...p, seccion: e.target.value }))}>
-                      <option value="detalles">Detalles</option>
-                      <option value="relaciones">Relaciones</option>
-                      <option value="avanzado">Avanzado</option>
-                    </Sel>
-                  </Campo>
-                </div>
-                <Campo label="Tipo de Dato">
-                  <Sel value={nuevoCampo.tipo} onChange={e => setNuevoCampo(p => ({ ...p, tipo: e.target.value }))}>
-                    <option value="cadena">Cadena (Texto)</option>
-                    <option value="lista">Lista (Selección)</option>
-                    <option value="fecha">Fecha</option>
-                    <option value="dinero">Dinero</option>
-                    <option value="numero">Número</option>
-                    <option value="si_no">Sí/No</option>
-                  </Sel>
-                </Campo>
-                <Btn onClick={crearCampo} disabled={!nuevoCampo.nombre.trim()} style={{ marginTop: 8 }}>{editandoCampo ? "Guardar Cambios" : "Crear campo global"}</Btn>
-              </div>
-            </div>
-          </div>
-        </Modal>
+        {renderConfigCamposModal()}
       </div>
     );
   }
@@ -1252,8 +1563,10 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       <EncabezadoSeccion title="Pipeline CRM" sub="Gestiona tus oportunidades en etapas visuales"
         actions={
            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <MenuVistas value={tab} onChange={setTab} />
-            <Btn variant="secundario" onClick={() => setShowConfigCampos(true)} title="Configurar Campos Globales"><Ico k="cog" size={14} /> Campos</Btn>
+            <MenuVistas value={tab} onChange={setTab} canConfigure={canManageLeads} />
+            {canManageLeads && (
+              <Btn variant="secundario" onClick={() => setShowConfigCampos(true)} title="Configurar Campos de Leads"><Ico k="cog" size={14} /> Campos</Btn>
+            )}
             <MenuDatos onImport={() => setShowImport(true)} onExport={handleExport} />
             <Btn onClick={() => { setEditDeal(null); setPreEtapa(null); setShowDealForm(true); }}><Ico k="plus" size={14} />Nuevo Deal</Btn>
           </div>
@@ -1333,10 +1646,12 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
           </button>
         </div>
 
-        <Btn variant="secundario" size="sm" onClick={() => {
-            if(!checkPlanLimit(db, "pipelines")) return sileo.error(getPlanLimitError("pipelines"));
-            setShowNuevoPL(true);
-          }} style={{ height: 34, padding: "0 12px" }}><Ico k="plus" size={13} /> Nuevo Pipeline</Btn>
+        {canManageLeads && (
+          <Btn variant="secundario" size="sm" onClick={() => {
+              if(!checkPlanLimit(db, "pipelines")) return sileo.error(getPlanLimitError("pipelines"));
+              setShowNuevoPL(true);
+            }} style={{ height: 34, padding: "0 12px" }}><Ico k="plus" size={13} /> Nuevo Pipeline</Btn>
+        )}
       </div>
 
       {showFiltros && (
@@ -1720,102 +2035,8 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
         </div>
       )}
 
-      {/* CONFIGURACIÓN DE CAMPOS PERSONALIZADOS */}
-      <Modal open={showConfigCampos} onClose={() => setShowConfigCampos(false)} title="Configurar Campos Globales" width={500}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-          <div style={{ background: T.bg2, padding: 16, borderRadius: 10, border: `1px solid ${T.border}` }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-              <h4 style={{ margin: 0, fontSize: 13, color: T.white }}>{editandoCampo ? "Editar Campo" : "Crear Nuevo Campo"}</h4>
-              {editandoCampo && <Btn variant="fantasma" size="xs" onClick={() => { setEditandoCampo(null); setNuevoCampo({ nombre: "", tipo: "cadena", opciones: "", seccion: "avanzado", orden: 0 }); }} style={{ color: T.red }}>Cancelar Edición</Btn>}
-            </div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 12 }}>
-                <Campo label="Nombre del Campo"><Inp value={nuevoCampo.nombre} onChange={e => setNuevoCampo(p => ({ ...p, nombre: e.target.value }))} placeholder="Eje: Canal de Origen" /></Campo>
-                <Campo label="Sección">
-                  <Sel value={nuevoCampo.seccion || "avanzado"} onChange={e => setNuevoCampo(p => ({ ...p, seccion: e.target.value }))}>
-                    <option value="detalles">Detalles</option>
-                    <option value="relaciones">Relaciones</option>
-                    <option value="avanzado">Avanzado</option>
-                  </Sel>
-                </Campo>
-              </div>
-              <Campo label="Tipo de Dato">
-                <Sel value={nuevoCampo.tipo} onChange={e => setNuevoCampo(p => ({ ...p, tipo: e.target.value }))}>
-                  <option value="cadena">Cadena (Texto)</option>
-                  <option value="lista">Lista (Selección)</option>
-                  <option value="fecha">Fecha</option>
-                  <option value="dinero">Dinero</option>
-                  <option value="numero">Número</option>
-                  <option value="si_no">Sí/No</option>
-                </Sel>
-              </Campo>
-              {nuevoCampo.tipo === "lista" && (
-                <Campo label="Opciones de la Lista">
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <Inp 
-                        placeholder="Escribe una opción y pulsa Enter..." 
-                        onKeyDown={e => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            const val = e.target.value.trim();
-                            if (val) {
-                              const currentOptions = Array.isArray(nuevoCampo.opciones) ? nuevoCampo.opciones : (nuevoCampo.opciones ? nuevoCampo.opciones.split(",").map(o => o.trim()).filter(Boolean) : []);
-                              if (!currentOptions.includes(val)) {
-                                setNuevoCampo(p => ({ ...p, opciones: [...currentOptions, val] }));
-                              }
-                              e.target.value = "";
-                            }
-                          }
-                        }}
-                        style={{ fontSize: 13 }}
-                      />
-                    </div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, minHeight: 40, padding: "8px 12px", background: "rgba(255,255,255,0.02)", border: `1px dashed ${T.borderHi}`, borderRadius: 12 }}>
-                      {(Array.isArray(nuevoCampo.opciones) ? nuevoCampo.opciones : (nuevoCampo.opciones ? nuevoCampo.opciones.split(",").map(o => o.trim()).filter(Boolean) : [])).map((opt, i) => (
-                        <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, background: T.tealSoft, color: T.teal, padding: "4px 10px", borderRadius: 8, fontSize: 11, fontWeight: 800, border: `1px solid ${T.teal}30` }}>
-                          {opt}
-                          <div onClick={() => {
-                            const currentOptions = Array.isArray(nuevoCampo.opciones) ? nuevoCampo.opciones : (nuevoCampo.opciones ? nuevoCampo.opciones.split(",").map(o => o.trim()).filter(Boolean) : []);
-                            setNuevoCampo(p => ({ ...p, opciones: currentOptions.filter(o => o !== opt) }));
-                          }} style={{ cursor: "pointer", display: "flex", opacity: 0.6 }} onMouseEnter={e => e.currentTarget.style.opacity = 1} onMouseLeave={e => e.currentTarget.style.opacity = 0.6}>
-                            <Ico k="x" size={10} />
-                          </div>
-                        </div>
-                      ))}
-                      {(!nuevoCampo.opciones || (Array.isArray(nuevoCampo.opciones) && nuevoCampo.opciones.length === 0)) && (
-                        <span style={{ fontSize: 11, color: T.whiteDim, opacity: 0.5, fontStyle: "italic" }}>Sin opciones añadidas...</span>
-                      )}
-                    </div>
-                  </div>
-                </Campo>
-              )}
-              <Btn onClick={crearCampo} disabled={!nuevoCampo.nombre.trim()} style={{ marginTop: 8 }}>{editandoCampo ? "Guardar Cambios" : "Crear campo global"}</Btn>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <h4 style={{ margin: 0, fontSize: 13, color: T.whiteDim }}>Campos Existentes</h4>
-            {[...(db.campos_personalizados || [])].sort((a,b) => (a.orden || 0) - (b.orden || 0)).map((cf, idx, arr) => (
-              <div key={cf.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: T.bg1, padding: "10px 14px", borderRadius: 8, border: `1px solid ${T.borderHi}` }}>
-                <div>
-                  <div style={{ fontSize: 13, fontWeight: 700, color: T.white }}>{cf.nombre}</div>
-                  <div style={{ fontSize: 10, color: T.teal, fontWeight: 800, textTransform: "uppercase" }}>{cf.seccion || "avanzado"} • {cf.tipo}</div>
-                </div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <div style={{ display: "flex", flexDirection: "column" }}>
-                    <button disabled={idx === 0} onClick={() => moverCampo(cf.id, -1)} style={{ background: "none", border: "none", color: idx === 0 ? T.whiteFade : T.teal, cursor: "pointer", padding: 0 }}><Ico k="chevron-down" size={10} style={{ transform: "rotate(180deg)" }} /></button>
-                    <button disabled={idx === arr.length - 1} onClick={() => moverCampo(cf.id, 1)} style={{ background: "none", border: "none", color: idx === arr.length - 1 ? T.whiteFade : T.teal, cursor: "pointer", padding: 0 }}><Ico k="chevron-down" size={10} /></button>
-                  </div>
-                  <Btn variant="fantasma" size="sm" onClick={() => prepararEdicionCampo(cf)} style={{ color: T.whiteDim }}><Ico k="edit" size={12} /></Btn>
-                  <Btn variant="fantasma" size="sm" onClick={() => eliminarCampo(cf.id)} style={{ color: T.red }}><Ico k="trash" size={12} /></Btn>
-                </div>
-              </div>
-            ))}
-            {(!db.campos_personalizados || db.campos_personalizados.length === 0) && <Vacio text="No hay campos personalizados." />}
-          </div>
-        </div>
-      </Modal>
+      {/* CONFIGURACIÓN DE CAMPOS PERSONALIZADOS (Solo Admin y Manager) */}
+      {renderConfigCamposModal()}
 
       {/* BARRA DE ACCIONES MASIVAS */}
       {selectedIds.length > 0 && (

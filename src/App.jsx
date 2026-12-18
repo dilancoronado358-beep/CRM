@@ -57,6 +57,7 @@ import { SubscriptionBanner, SubscriptionLockScreen, RenewalModal } from "./comp
 import { usePwaInstall, PwaInstallModal } from "./components/PwaInstallButton";
 import { OWNER_ORG_ID, evaluateOrgAccess } from "./utils/suscripcion";
 import { canAccessWhatsAppAccount } from "./utils/whatsappAccess";
+import { canConfigureLeadSettings } from "./utils/customFields";
 
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 // DICCIONARIO GLOBAL COMPLETO  (es = clave, en/ru/fr = traducciones)
@@ -657,7 +658,7 @@ export default function App() {
     { id: "calendario", label: t("Calendario Global"), role: t("Herramientas"), comp: Calendario },
     { id: "documentos", label: t("Gestión Documental"), role: t("Sistema"), comp: Documentos },
     { id: "email_sequences", label: t("Secuencias Email"), role: t("Comunicación"), comp: EmailSequences },
-    { id: "workflows", label: t("Automatizaciones"), role: t("Sistema"), comp: Automatizaciones },
+    { id: "workflows", label: t("Automatizaciones"), role: t("Sistema"), comp: Automatizaciones, managerOrAdminOnly: true },
     { id: "notas", label: t("Notas Internas"), role: t("Herramientas"), comp: Notas },
     { id: "playbook", label: t("Sales Playbook"), role: t("Herramientas"), comp: Playbook },
     { id: "reportes", label: t("Reportes Analíticos"), role: t("Herramientas"), comp: Reportes },
@@ -667,8 +668,9 @@ export default function App() {
     { id: "websites", label: t("Landing Pages"), role: t("Captación Leads"), comp: Websites },
     { id: "soporte", label: t("Soporte ENSING"), role: t("Sistema"), comp: Soporte },
   ].filter(m => {
-    // 1. Permisos Administrativos (adminOnly)
+    // 1. Permisos Administrativos (adminOnly / managerOrAdminOnly)
     if (m.adminOnly && db.usuario?.role !== "admin") return false;
+    if (m.managerOrAdminOnly && !canConfigureLeadSettings(db.usuario)) return false;
 
     // 1b. Permisos Asistente Ensing
     if (m.reqQualifi && !checkPlanLimit(db, "qualifi")) return false;

@@ -1,4 +1,5 @@
 import { uid, uuid, getApiUrl } from "./utils.js";
+import { sendCrmEmail } from "./utils/emailSender.js";
 
 const LOGS_KEY = "crm_auto_logs";
 const TEST_MODE_KEY = "crm_auto_test_mode";
@@ -50,9 +51,9 @@ export const matchCondition = (fieldValue, operator, targetValue) => {
 /**
  * REEMPLAZO DE VARIABLES EN TEXTO
  */
-export const replaceVars = (text, deal = {}, contacto = null, empresa = null) => {
+export const replaceVars = (text, deal = {}, contacto = null, empresa = null, customFieldsDef = []) => {
   if (!text) return "";
-  return String(text)
+  let out = String(text)
     .replace(/{titulo}/g, deal.titulo || "")
     .replace(/{nombre}/g, contacto?.nombre || deal.titulo || "Cliente")
     .replace(/{cliente}/g, contacto?.nombre || deal.titulo || "Cliente")
@@ -62,6 +63,16 @@ export const replaceVars = (text, deal = {}, contacto = null, empresa = null) =>
     .replace(/{monto}/g, String(deal.valor ?? 0))
     .replace(/{valor}/g, String(deal.valor ?? 0))
     .replace(/{responsable}/g, deal.responsable || "");
+
+  // Reemplazar variables de campos personalizados por ID o nombre ({cf_id} o {NOMBRE DEL CAMPO})
+  const cfVals = deal.custom_fields || {};
+  (customFieldsDef || []).forEach(cf => {
+    if (!cf?.id) return;
+    const valStr = String(cfVals[cf.id] ?? "");
+    out = out.split(`{${cf.id}}`).join(valStr);
+    if (cf.nombre) out = out.split(`{${cf.nombre}}`).join(valStr);
+  });
+  return out;
 };
 
 const getFieldValue = (deal, contacto, empresa, fieldId, ctx = {}) => {
@@ -121,7 +132,7 @@ export const executeSingleRule = async (db, rule, deal, helpers = {}) => {
 
   // 2. Modo Prueba: simula sin modificar ni enviar mensajes reales
   if (testMode) {
-    const msgPreview = cfg.mensaje ? ` · "${replaceVars(cfg.mensaje, deal, contacto, empresa).slice(0, 60)}"` : "";
+    const msgPreview = cfg.mensaje ? ` · "${replaceVars(cfg.mensaje, deal, contacto, empresa, db.campos_personalizados).slice(0, 60)}"` : "";
     const detail = `Simulado en Modo Prueba (${rule.tipo})${msgPreview}`;
     pushLog({ rule_id: rule.id, rule_nombre: rule.nombre, tipo: rule.tipo, deal_titulo: deal.titulo || "Sin título", ok: true, test_mode: true, detalle: detail });
     return { ok: true, simulated: true, detail };
@@ -135,7 +146,7 @@ export const executeSingleRule = async (db, rule, deal, helpers = {}) => {
 
     switch (rule.tipo) {
       case "enviar_wa": {
-        const texto = replaceVars(cfg.mensaje || `Hola {nombre}, damos seguimiento a tu solicitud "{titulo}".`, deal, contacto, empresa);
+        const texto = replaceVars(cfg.mensaje || `Hola {nombre}, damos seguimiento a tu solicitud "{titulo}".`, deal, contacto, empresa, db.campos_personalizados);
         const phone = contacto?.telefono;
         if (!phone) throw new Error("El contacto vinculado no tiene número de teléfono");
         const accId = cfg.account_id || db.whatsapp_accounts?.[0]?.id || "";
@@ -153,18 +164,24 @@ export const executeSingleRule = async (db, rule, deal, helpers = {}) => {
       case "enviar_email": {
         const toEmail = contacto?.email;
         if (!toEmail) throw new Error("El contacto vinculado no tiene email");
-        const accId = cfg.account_id || (db.email_accounts || []).find(a => a.active)?.id || db.email_accounts?.[0]?.id;
-        if (!accId) throw new Error("No hay ninguna cuenta de correo conectada en Configuración");
-        const subject = replaceVars(cfg.asunto || `Seguimiento: {titulo}`, deal, contacto, empresa);
-        const body = replaceVars(cfg.mensaje || `Hola {nombre}, gracias por tu interés.`, deal, contacto, empresa);
-        const html = cfg.html ? replaceVars(cfg.html, deal, contacto, empresa) : undefined;
-        const r = await fetch(`${apiBase}/api/email/send`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ accountId: accId, to: toEmail, subject, body, html, dealId: deal.id, contactoId: contacto?.id })
+        const accObj = (db.email_accounts || []).find(a => a.id === cfg.account_id)
+          || (db.email_accounts || []).find(a => a.active)
+          || db.email_accounts?.[0];
+        if (!accObj) throw new Error("No hay ninguna cuenta de correo conectada en Configuración");
+        const subject = replaceVars(cfg.asunto || `Seguimiento: {titulo}`, deal, contacto, empresa, db.campos_personalizados);
+        const body = replaceVars(cfg.mensaje || `Hola {nombre}, gracias por tu interés.`, deal, contacto, empresa, db.campos_personalizados);
+        const html = cfg.html ? replaceVars(cfg.html, deal, contacto, empresa, db.campos_personalizados) : undefined;
+        await sendCrmEmail({
+          db,
+          account: accObj,
+          accountId: accObj.id,
+          to: toEmail,
+          subject,
+          body,
+          html,
+          dealId: deal.id,
+          contactoId: contacto?.id
         });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || j.error) throw new Error(j.error || `Error HTTP ${r.status}`);
         detail = `Email enviado a ${toEmail}`;
         break;
       }
@@ -373,7 +390,7 @@ export const executeSingleRule = async (db, rule, deal, helpers = {}) => {
 };
 
 /**
- * MOTOR DE AUTOMATIZACIÓN (Ejecuta todas las reglas activas de una etapa)
+ * MOTOR DE AUTOMATIZACIÓN (Ejecuta todas las reglas activas al cambiar de etapa)
  */
 export const executeRules = async (db, deal, stageId, helpers = {}) => {
   const prevStageId = helpers.fromStageId !== undefined
@@ -382,7 +399,9 @@ export const executeRules = async (db, deal, stageId, helpers = {}) => {
 
   const rules = (db.automatizaciones || []).filter(r => {
     if (!r || r.activo === false || r.pipeline_id !== deal.pipeline_id) return false;
-    if (r.etapa_id === stageId) return true;
+    const disp = r.config?.disparador || "ambos";
+    if (disp === "campo_completado") return false;
+    if (r.etapa_id === stageId || r.etapa_id === "*") return true;
     // También disparar si la regla tiene una condición explícita de cambio de etapa hacia stageId
     const conds = r.config?.condiciones || [];
     return conds.some(c =>
@@ -400,6 +419,63 @@ export const executeRules = async (db, deal, stageId, helpers = {}) => {
       rule,
       { ...deal, etapa_id: stageId, etapa_anterior: prevStageId },
       { ...helpers, fromStageId: prevStageId, toStageId: stageId }
+    );
+    results.push({ rule, ...r });
+  }
+  return results;
+};
+
+/**
+ * MOTOR DE AUTOMATIZACIÓN POR CAMPO COMPLETADO / ACTUALIZADO
+ * Se ejecuta cuando se llena o actualiza un campo del lead (especialmente campos progresivos por etapa).
+ * Evita ejecuciones duplicadas verificando que la condición ahora SÍ se cumpla y ANTES NO se cumplía.
+ */
+export const executeFieldRules = async (db, deal, prevDeal = null, helpers = {}) => {
+  if (!deal) return [];
+  const contacto = (db.contactos || []).find(c => c.id === deal.contacto_id) || null;
+  const empresa = (db.empresas || []).find(e => e.id === deal.empresa_id) || null;
+  const customFieldIds = new Set((db.campos_personalizados || []).map(cf => cf.id));
+
+  const rules = (db.automatizaciones || []).filter(r => {
+    if (!r || r.activo === false || r.pipeline_id !== deal.pipeline_id) return false;
+    const stageOk = !r.etapa_id || r.etapa_id === "*" || r.etapa_id === deal.etapa_id;
+    if (!stageOk) return false;
+
+    const conds = r.config?.condiciones || [];
+    // Si tiene condición estricta de cambio de etapa, solo aplica al cambiar etapa
+    if (conds.some(c => c.fieldId === "cambio_etapa")) return false;
+
+    const disp = r.config?.disparador;
+    const hasCustomCond = conds.some(c => customFieldIds.has(c.fieldId));
+    if (disp === "cambio_etapa") return false;
+    if (disp !== "campo_completado" && disp !== "ambos" && !hasCustomCond) return false;
+    if (conds.length === 0) return false;
+
+    // Verificar transición: las condiciones deben cumplirse AHORA y NO haberse cumplido ANTES
+    const ctxNow = { fromStageId: deal.etapa_id, toStageId: deal.etapa_id };
+    const nowMatches = conds.every(c => evaluateRuleCondition(c, deal, contacto, empresa, ctxNow));
+    if (!nowMatches) return false;
+
+    if (prevDeal) {
+      const prevContacto = (db.contactos || []).find(c => c.id === prevDeal.contacto_id) || contacto;
+      const prevEmpresa = (db.empresas || []).find(e => e.id === prevDeal.empresa_id) || empresa;
+      const ctxPrev = { fromStageId: prevDeal.etapa_id, toStageId: prevDeal.etapa_id };
+      const prevMatched = conds.every(c => evaluateRuleCondition(c, prevDeal, prevContacto, prevEmpresa, ctxPrev));
+      if (prevMatched) return false;
+    }
+
+    return true;
+  });
+
+  if (rules.length === 0) return [];
+
+  const results = [];
+  for (const rule of rules) {
+    const r = await executeSingleRule(
+      db,
+      rule,
+      deal,
+      { ...helpers, fromStageId: deal.etapa_id, toStageId: deal.etapa_id }
     );
     results.push({ rule, ...r });
   }

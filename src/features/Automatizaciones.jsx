@@ -4,6 +4,7 @@ import { uuid } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, EncabezadoSeccion, Ico } from "../components/ui";
 import { sileo } from "../utils/sileo";
 import { executeSingleRule, getAutomationLogs, clearAutomationLogs } from "../automationRunner";
+import { canConfigureLeadSettings, getFieldOptions, getFieldVisibilityLabel } from "../utils/customFields";
 
 // ─── CATEGORÍAS REALES Y FUNCIONALES ─────────────────────────────────────────
 const CATEGORIES = [
@@ -52,6 +53,7 @@ const ALL_RULES = [
 ];
 
 export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
+  const canManageAutomations = canConfigureLeadSettings(db.usuario);
   const [tab, setTab] = useState("reglas");
   const [pipelineId, setPipelineId] = useState(db.pipelines?.[0]?.id || "");
   const [wfs, setWfs] = useState(Array.isArray(db.automatizaciones) ? db.automatizaciones : []);
@@ -89,10 +91,23 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
     });
   };
 
+  const customDealFields = (db.campos_personalizados || [])
+    .filter(f => !f.entidad || f.entidad === "deal")
+    .sort((a, b) => (a.orden || 0) - (b.orden || 0));
+
   const conditionFields = [
     { id: "cambio_etapa", label: "Cambio de etapa (De → A)", type: "stage_transition" },
     { id: "etapa_anterior", label: "Etapa anterior (viene desde)", type: "stage" },
     { id: "etapa_id", label: "Etapa destino (entra a)", type: "stage" },
+    ...customDealFields.map(f => ({
+      id: f.id,
+      label: `Campo Lead: ${f.nombre}`,
+      rawName: f.nombre,
+      type: f.tipo || "cadena",
+      isCustom: true,
+      options: getFieldOptions(f),
+      visLabel: getFieldVisibilityLabel(f, db.pipelines)
+    })),
     { id: "titulo", label: "Título del negocio", type: "text" },
     { id: "valor", label: "Monto ($)", type: "number" },
     { id: "prob", label: "Probabilidad (%)", type: "number" },
@@ -101,10 +116,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
     { id: "cliente_nombre", label: "Nombre del contacto", type: "text" },
     { id: "cliente_email", label: "Email del contacto", type: "text" },
     { id: "cliente_tel", label: "Teléfono del contacto", type: "text" },
-    { id: "empresa_nombre", label: "Empresa", type: "text" },
-    ...(db.campos_personalizados || [])
-      .filter(f => f.entidad === "deal")
-      .map(f => ({ id: f.id, label: f.nombre, type: f.tipo || "text" }))
+    { id: "empresa_nombre", label: "Empresa", type: "text" }
   ];
   const crmFields = conditionFields.filter(f => f.type !== "stage_transition" && f.id !== "etapa_anterior" && f.id !== "etapa_id");
 
@@ -124,6 +136,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
       tipo: ruleId,
       config: {
         sub: ruleDef.sub,
+        disparador: "ambos",
         hora: "inmediatamente",
         condiciones: [],
         campos: [],
@@ -231,6 +244,31 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
     });
   };
 
+  const addFieldFilledCondition = () => {
+    if (!editRule) return;
+    const curr = editRule.config?.condiciones || [];
+    const targetCf = customDealFields.find(cf => !curr.some(c => c.fieldId === cf.id)) || customDealFields[0];
+    if (!targetCf) {
+      sileo.info("Crea primero un campo personalizado en Pipeline → Campos.");
+      return;
+    }
+    const newCond = {
+      id: uuid(),
+      fieldId: targetCf.id,
+      label: `Campo Lead: ${targetCf.nombre}`,
+      op: "set",
+      val: ""
+    };
+    setEditRule({
+      ...editRule,
+      config: {
+        ...editRule.config,
+        disparador: editRule.config?.disparador === "cambio_etapa" ? "ambos" : (editRule.config?.disparador || "ambos"),
+        condiciones: [...curr, newCond]
+      }
+    });
+  };
+
   const addInlineCampo = () => {
     if (!editRule) return;
     const curr = editRule.config?.campos || [];
@@ -246,12 +284,30 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
   };
 
   const reglasPorEtapa = (eId) => wfs.filter(w => w && w.etapa_id === eId && w.pipeline_id === (pipeline?.id || pipelineId));
+  const reglasGlobalesPipeline = wfs.filter(w => w && (!w.etapa_id || w.etapa_id === "*") && w.pipeline_id === (pipeline?.id || pipelineId));
+
+  // Control de acceso estricto: solo Administradores y Managers pueden configurar automatizaciones
+  if (!canManageAutomations) {
+    return (
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "calc(100vh - 140px)", padding: 24 }}>
+        <div style={{ maxWidth: 460, width: "100%", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: "32px 28px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+          <div style={{ width: 44, height: 44, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, color: T.white, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <Ico k="lock" size={20} />
+          </div>
+          <div style={{ fontSize: 16, fontWeight: 700, color: T.white }}>Acceso restringido</div>
+          <div style={{ fontSize: 13, color: T.whiteDim, lineHeight: 1.55 }}>
+            La configuración de automatizaciones y reglas del pipeline está disponible únicamente para usuarios con rol <strong>Administrador</strong> o <strong>Manager</strong>.
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // ── VISTA DE PÁGINA COMPLETA PARA CONFIGURAR REGLA ──────────────────────────
   if (editRule) {
     const etapaRule = etapas.find(e => e.id === editRule.etapa_id);
     const ruleDef = ALL_RULES.find(r => r.id === editRule.tipo);
-    const varsRapidas = ["{nombre}", "{titulo}", "{valor}", "{empresa}", "{responsable}"];
+    const varsRapidas = ["{nombre}", "{titulo}", "{valor}", "{empresa}", "{responsable}", ...customDealFields.slice(0, 4).map(cf => `{${cf.nombre}}`)];
 
     const appendVar = (fieldKey, v) => {
       setEditRule(prev => ({
@@ -310,16 +366,28 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
               </button>
             </div>
 
-            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: 10 }}>
               <Campo label="Nombre de la regla">
                 <Inp value={editRule.nombre} onChange={e => setEditRule({ ...editRule, nombre: e.target.value })} />
               </Campo>
-              <Campo label="Etapa disparadora">
+              <Campo label="Etapa aplicable">
                 <Sel value={editRule.etapa_id || ""} onChange={e => setEditRule({ ...editRule, etapa_id: e.target.value })}>
+                  <option value="*">Cualquier etapa del pipeline</option>
                   {etapas.map(et => <option key={et.id} value={et.id}>{et.nombre}</option>)}
                 </Sel>
               </Campo>
             </div>
+
+            <Campo label="Cuándo se dispara esta automatización">
+              <Sel
+                value={editRule.config?.disparador || "ambos"}
+                onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, disparador: e.target.value } })}
+              >
+                <option value="ambos">Al cambiar de etapa o al llenar/actualizar un campo del lead</option>
+                <option value="campo_completado">Solo al llenar/actualizar un campo del lead (sin mover etapa)</option>
+                <option value="cambio_etapa">Solo al entrar a la etapa</option>
+              </Sel>
+            </Campo>
 
             {editRule.tipo === "enviar_wa" && (
               <>
@@ -510,9 +578,16 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                 <div style={{ fontSize: 11, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em" }}>Condiciones de Disparo</div>
                 <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>Opcional: filtra cuándo debe ejecutarse esta regla.</div>
               </div>
-              <Btn variant="secundario" size="sm" onClick={addInlineCondition} style={{ height: 28, fontSize: 11.5 }}>
-                <Ico k="plus" size={11} /> Condición
-              </Btn>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {customDealFields.length > 0 && (
+                  <Btn variant="primario" size="sm" onClick={addFieldFilledCondition} style={{ height: 28, fontSize: 11.5 }}>
+                    <Ico k="check" size={11} /> Campo lleno
+                  </Btn>
+                )}
+                <Btn variant="secundario" size="sm" onClick={addInlineCondition} style={{ height: 28, fontSize: 11.5 }}>
+                  <Ico k="plus" size={11} /> Condición
+                </Btn>
+              </div>
             </div>
 
             {(editRule.config?.condiciones || []).length === 0 ? (
@@ -524,6 +599,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                 {editRule.config.condiciones.map((cond, i) => {
                   const isTransition = cond.fieldId === "cambio_etapa";
                   const isStageField = cond.fieldId === "etapa_anterior" || cond.fieldId === "etapa_id";
+                  const pickedFieldMeta = conditionFields.find(cf => cf.id === cond.fieldId);
                   const stageOps = OPERATORS.filter(o => o.id === "==" || o.id === "!=");
 
                   return (
@@ -564,6 +640,14 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                                 label: picked?.label || newFieldId,
                                 op: "==",
                                 val: etapas[0]?.id || ""
+                              };
+                            } else if (picked?.isCustom) {
+                              next[i] = {
+                                ...next[i],
+                                fieldId: newFieldId,
+                                label: picked.label,
+                                op: "set",
+                                val: ""
                               };
                             } else {
                               next[i] = { ...next[i], fieldId: newFieldId, label: picked?.label || newFieldId };
@@ -636,16 +720,49 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                           {etapas.map(et => <option key={et.id} value={et.id}>{et.nombre}</option>)}
                         </Sel>
                       ) : (
-                        cond.op !== "set" && cond.op !== "not_set" && (
-                          <Inp
-                            value={cond.val}
-                            onChange={e => {
-                              const next = [...editRule.config.condiciones];
-                              next[i] = { ...next[i], val: e.target.value };
-                              setEditRule({ ...editRule, config: { ...editRule.config, condiciones: next } });
-                            }}
-                            placeholder="Valor esperado..."
-                          />
+                        cond.op !== "set" && cond.op !== "not_set" ? (
+                          pickedFieldMeta?.isCustom && pickedFieldMeta?.type === "lista" && pickedFieldMeta.options?.length > 0 ? (
+                            <Sel
+                              value={cond.val || ""}
+                              onChange={e => {
+                                const next = [...editRule.config.condiciones];
+                                next[i] = { ...next[i], val: e.target.value };
+                                setEditRule({ ...editRule, config: { ...editRule.config, condiciones: next } });
+                              }}
+                            >
+                              <option value="">— Seleccionar valor —</option>
+                              {pickedFieldMeta.options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                            </Sel>
+                          ) : pickedFieldMeta?.isCustom && pickedFieldMeta?.type === "si_no" ? (
+                            <Sel
+                              value={cond.val || ""}
+                              onChange={e => {
+                                const next = [...editRule.config.condiciones];
+                                next[i] = { ...next[i], val: e.target.value };
+                                setEditRule({ ...editRule, config: { ...editRule.config, condiciones: next } });
+                              }}
+                            >
+                              <option value="">— Seleccionar —</option>
+                              <option value="Sí">Sí</option>
+                              <option value="No">No</option>
+                            </Sel>
+                          ) : (
+                            <Inp
+                              value={cond.val}
+                              onChange={e => {
+                                const next = [...editRule.config.condiciones];
+                                next[i] = { ...next[i], val: e.target.value };
+                                setEditRule({ ...editRule, config: { ...editRule.config, condiciones: next } });
+                              }}
+                              placeholder="Valor esperado..."
+                            />
+                          )
+                        ) : (
+                          <div style={{ fontSize: 11, color: T.whiteDim, padding: "4px 2px" }}>
+                            {cond.op === "set"
+                              ? "Se ejecutará en cuanto este campo tenga un valor completado."
+                              : "Se ejecutará solo mientras este campo permanezca vacío."}
+                          </div>
                         )
                       )}
                     </div>
@@ -728,8 +845,8 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
 
           <div style={{ flex: 1, overflowX: "auto", overflowY: "hidden", display: "flex", padding: "16px 20px", background: T.bg0 }}>
             <div style={{ display: "flex", gap: 12, height: "100%" }}>
-              {etapas.map((et) => {
-                const colRules = reglasPorEtapa(et.id).filter(r => !q.trim() || r.nombre?.toLowerCase().includes(q.toLowerCase()));
+              {[...(reglasGlobalesPipeline.length > 0 ? [{ id: "*", nombre: "Cualquier etapa", color: "#111111" }] : []), ...etapas].map((et) => {
+                const colRules = (et.id === "*" ? reglasGlobalesPipeline : reglasPorEtapa(et.id)).filter(r => !q.trim() || r.nombre?.toLowerCase().includes(q.toLowerCase()));
                 const dotColor = (et.color && et.color !== "#ffffff" && et.color !== "#fff") ? et.color : "#71717A";
                 return (
                   <div key={et.id} style={{ width: 264, minWidth: 264, display: "flex", flexDirection: "column", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 8, overflow: "hidden", height: "100%" }}>
@@ -785,19 +902,35 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                             </div>
                             <div style={{ fontSize: 11.5, color: T.whiteDim, lineHeight: 1.4 }}>{r.config?.sub || def.sub}</div>
                             {(() => {
-                              const tc = (r.config?.condiciones || []).find(c => c.fieldId === "cambio_etapa");
-                              if (!tc) return null;
-                              const fromNom = tc.fromStageId && tc.fromStageId !== "*"
-                                ? (etapas.find(x => x.id === tc.fromStageId)?.nombre || "Origen")
-                                : "Cualquier etapa";
-                              const toNom = etapas.find(x => x.id === (tc.toStageId || r.etapa_id))?.nombre || et.nombre;
-                              return (
-                                <div style={{ marginTop: 7, display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 7px", borderRadius: 4, background: T.bg0, border: `1px solid ${T.border}`, fontSize: 10.5, fontWeight: 600, color: T.white }}>
-                                  <span>{fromNom}</span>
-                                  <span style={{ color: T.whiteDim }}>→</span>
-                                  <span>{toNom}</span>
-                                </div>
-                              );
+                              const conds = r.config?.condiciones || [];
+                              const tc = conds.find(c => c.fieldId === "cambio_etapa");
+                              const cfCond = conds.find(c => customDealFields.some(cf => cf.id === c.fieldId));
+                              const badges = [];
+                              if (tc) {
+                                const fromNom = tc.fromStageId && tc.fromStageId !== "*"
+                                  ? (etapas.find(x => x.id === tc.fromStageId)?.nombre || "Origen")
+                                  : "Cualquier etapa";
+                                const toNom = etapas.find(x => x.id === (tc.toStageId || r.etapa_id))?.nombre || et.nombre;
+                                badges.push(
+                                  <div key="tr" style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 7px", borderRadius: 4, background: T.bg0, border: `1px solid ${T.border}`, fontSize: 10.5, fontWeight: 600, color: T.white }}>
+                                    <span>{fromNom}</span>
+                                    <span style={{ color: T.whiteDim }}>→</span>
+                                    <span>{toNom}</span>
+                                  </div>
+                                );
+                              }
+                              if (cfCond) {
+                                const cfObj = customDealFields.find(cf => cf.id === cfCond.fieldId);
+                                const opTxt = cfCond.op === "set" ? "lleno" : cfCond.op === "not_set" ? "vacío" : `${cfCond.op} ${cfCond.val || ""}`;
+                                badges.push(
+                                  <div key="cf" style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 7px", borderRadius: 4, background: T.teal, color: T.btnText, fontSize: 10.5, fontWeight: 600 }}>
+                                    <Ico k="check" size={10} />
+                                    <span>Si "{cfObj?.nombre || cfCond.label}" {opTxt}</span>
+                                  </div>
+                                );
+                              }
+                              if (badges.length === 0) return null;
+                              return <div style={{ marginTop: 7, display: "flex", flexWrap: "wrap", gap: 5 }}>{badges}</div>;
                             })()}
                             <div style={{ marginTop: 10, display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 8, borderTop: `1px solid ${T.border}`, gap: 6 }}>
                               <div style={{ display: "flex", gap: 10 }}>

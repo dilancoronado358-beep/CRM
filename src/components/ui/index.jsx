@@ -572,7 +572,7 @@ export const MenuDatos = ({ onImport, onExport }) => {
   );
 };
 
-export const MenuVistas = ({ value, onChange }) => {
+export const MenuVistas = ({ value, onChange, canConfigure = true }) => {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
@@ -584,7 +584,7 @@ export const MenuVistas = ({ value, onChange }) => {
   const options = [
     { value: "kanban", label: "Vista Kanban", icon: "board" },
     { value: "lista", label: "Vista de Lista", icon: "list" },
-    { value: "configurar", label: "Configurar Pipeline", icon: "cog" }
+    ...(canConfigure ? [{ value: "configurar", label: "Configurar Pipeline", icon: "cog" }] : [])
   ];
 
   const current = options.find(o => o.value === value) || options[0];
