@@ -37,6 +37,8 @@ export const SEMILLA = {
   whatsapp_automations: [],
   landing_pages: [],
   formularios_publicos: [],
+  team_chat_rooms: [],
+  team_chat_messages: [],
   organizacion: [],
   documentos: [],
 };

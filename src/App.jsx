@@ -45,11 +45,12 @@ import { FormularioPublico } from "./features/FormularioPublico";
 import { LandingPagePublica } from "./features/LandingPagePublica";
 import FirmaPublica from "./features/FirmaPublica";
 
-// Chatbots
+// Chatbots y Chat Interno
 import { ChatWhatsApp } from "./features/ChatWhatsApp";
 import { ChatTelegram } from "./features/ChatTelegram";
 import { ChatInstagram } from "./features/ChatInstagram";
 import { ChatFacebook } from "./features/ChatFacebook";
+import { ChatEquipo } from "./features/ChatEquipo";
 
 // Qualifi Bot AI
 import { QualifiBot } from "./components/QualifiBot";
@@ -58,6 +59,11 @@ import { usePwaInstall, PwaInstallModal } from "./components/PwaInstallButton";
 import { OWNER_ORG_ID, evaluateOrgAccess } from "./utils/suscripcion";
 import { canAccessWhatsAppAccount } from "./utils/whatsappAccess";
 import { canConfigureLeadSettings } from "./utils/customFields";
+import {
+  getAccessibleTeamRooms,
+  getRoomDisplayInfo,
+  countTotalUnreadTeamMessages
+} from "./utils/teamChat";
 import {
   initAudioUnlock,
   getReminderPrefs,
@@ -112,6 +118,7 @@ const DICT = {
   "Sales Playbook": { en: "Sales Playbook", ru: "База знаний", fr: "Wiki Ventes" },
   "Soporte ENSING": { en: "ENSING Support", ru: "Поддержка ENSING", fr: "Support ENSING" },
   "WhatsApp": { en: "WhatsApp", ru: "WhatsApp", fr: "WhatsApp" },
+  "Chat de Equipo": { en: "Team Chat", ru: "Чат команды", fr: "Chat d'Équipe" },
   "Telegram": { en: "Telegram", ru: "Telegram", fr: "Telegram" },
   "Instagram": { en: "Instagram", ru: "Instagram", fr: "Instagram" },
   "Facebook": { en: "Facebook", ru: "Facebook", fr: "Facebook" },
@@ -308,6 +315,8 @@ export default function App() {
   const dbLatestRef = useRef(db);
   const reminderPrefsRef = useRef(getReminderPrefs(db.usuario));
   const seenNotifIdsRef = useRef(null);
+  const seenTeamMsgIdsRef = useRef(null);
+  const [teamUnreadTick, setTeamUnreadTick] = useState(0);
   useEffect(() => {
     dbLatestRef.current = db;
     waAccessCtxRef.current = { accounts: db.whatsapp_accounts || [], usuario: db.usuario || null };
@@ -338,7 +347,14 @@ export default function App() {
   useEffect(() => {
     reminderPrefsRef.current = getReminderPrefs(db.usuario);
     seenNotifIdsRef.current = null; // Re-sembrar al cambiar de usuario
+    seenTeamMsgIdsRef.current = null;
   }, [db.usuario?.id, db.usuario?.org_id]);
+
+  useEffect(() => {
+    const onTeamRead = () => setTeamUnreadTick(v => v + 1);
+    window.addEventListener("crm-team-chat-read-updated", onTeamRead);
+    return () => window.removeEventListener("crm-team-chat-read-updated", onTeamRead);
+  }, []);
 
 
   // SOCKET GLOBAL PARA NOTIFICACIONES Y SINCRONIZACIÓN EN VIVO DE ROLES / PERMISOS / ORGANIZACIONES
@@ -602,6 +618,61 @@ export default function App() {
     }
   }, [db.notificaciones, db.usuario?.id]);
 
+  // Escuchar mensajes nuevos del Chat de Equipo (1 a 1 o grupos) y notificar con sonido + navegador
+  useEffect(() => {
+    if (!db.usuario?.id || !Array.isArray(db.team_chat_messages)) return;
+    const rooms = getAccessibleTeamRooms(db.team_chat_rooms, db.usuario);
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const myId = String(db.usuario.id);
+    const accessibleMsgs = db.team_chat_messages.filter(m => m && !m.eliminado && roomById.has(m.room_id));
+
+    if (seenTeamMsgIdsRef.current === null) {
+      seenTeamMsgIdsRef.current = new Set(accessibleMsgs.map(m => m.id));
+      return;
+    }
+
+    const incoming = accessibleMsgs.filter(m =>
+      !seenTeamMsgIdsRef.current.has(m.id) && String(m.sender_id || "") !== myId
+    );
+    accessibleMsgs.forEach(m => seenTeamMsgIdsRef.current.add(m.id));
+
+    if (incoming.length > 0) {
+      const latest = incoming[incoming.length - 1];
+      const viewingSameRoom = modulo === "chat_equipo" && window.__CRM_ACTIVE_TEAM_ROOM__ === latest.room_id && !document.hidden;
+      if (!viewingSameRoom) {
+        const room = roomById.get(latest.room_id);
+        const roomInfo = getRoomDisplayInfo(room, db.usuario, db.usuariosApp);
+        const title = room?.tipo === "group"
+          ? `${latest.sender_name || "Compañero"} en ${room.es_general ? "#General" : roomInfo.title}`
+          : `Mensaje de ${latest.sender_name || roomInfo.title}`;
+        const body = latest.texto
+          ? (latest.texto.length > 80 ? latest.texto.slice(0, 80) + "..." : latest.texto)
+          : latest.deal_ref
+            ? `Compartió el lead "${latest.deal_ref.titulo}"`
+            : latest.adjunto
+              ? `Envió ${latest.adjunto.tipo === "img" ? "una imagen" : latest.adjunto.nombre}`
+              : "Nuevo mensaje";
+
+        const prefs = reminderPrefsRef.current || getReminderPrefs(db.usuario);
+        sileo.info({ title, description: body });
+
+        if (typeof document !== "undefined" && document.hidden) {
+          showDeviceNotification({
+            title,
+            body,
+            tag: `team-msg-${latest.id}`,
+            url: "chat_equipo",
+            prefs,
+            onNavigate: setModulo
+          });
+        } else if (prefs.soundEnabled !== false) {
+          playNotificationChime(prefs.soundTone || "cristal", (prefs.soundVolume ?? 0.78) * 0.8);
+        }
+      }
+      setTeamUnreadTick(v => v + 1);
+    }
+  }, [db.team_chat_messages, db.team_chat_rooms, db.usuario?.id, modulo]);
+
   useEffect(() => {
     const clickAfuera = (e) => {
       if (userMenuRef.current && !userMenuRef.current.contains(e.target)) setShowUserMenu(false);
@@ -790,6 +861,7 @@ export default function App() {
     { id: "tienda", label: t("Tienda"), role: t("Facturación"), comp: Tienda },
     { id: "facturacion", label: t("Facturación"), role: t("Facturación"), comp: Facturacion },
     { id: "finanzas", label: t("Finanzas & Comisiones"), role: t("Facturación"), comp: Finanzas, adminOnly: true },
+    { id: "chat_equipo", label: t("Chat de Equipo"), role: t("Comunicación"), comp: ChatEquipo },
     { id: "email", label: t("Bandeja de Correo"), role: t("Comunicación"), comp: ModuloEmail },
     { id: "whatsapp", label: t("WhatsApp"), role: t("Comunicación"), comp: ChatWhatsApp, reqWhatsApp: true },
     { id: "telegram", label: t("Telegram"), role: t("Comunicación"), comp: ChatTelegram },
@@ -908,7 +980,9 @@ export default function App() {
     );
   }
 
-  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
+  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, sendBroadcast, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
+  const teamUnreadCount = countTotalUnreadTeamMessages(db.team_chat_rooms, db.team_chat_messages, db.usuario);
+  void teamUnreadTick;
 
   return (
     <div style={{ display: "flex", height: "var(--app-height, 100dvh)", width: "100vw", maxWidth: "100%", overflow: "hidden", background: T.bg0, color: T.white, position: "relative" }}>
@@ -973,13 +1047,14 @@ export default function App() {
                   const showLabel = isMobile || menuAbierto;
                   const icons = { 
                     dashboard: "board", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
-                    actividades: "lightning", tareas: "check", catalogo: "grid", email: "mail", whatsapp: "phone", 
+                    actividades: "lightning", tareas: "check", catalogo: "grid", chat_equipo: "message", email: "mail", whatsapp: "phone", 
                     telegram: "paper-plane", instagram: "camera", facebook: "users", plantillas: "template", 
                     calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", 
                     config: "cog", formularios: "template", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
                     tienda: "grid", facturacion: "note", soporte: "mail"
                   };
+                  const showTeamBadge = m.id === "chat_equipo" && teamUnreadCount > 0;
                   return (
                     <button key={m.id} onClick={() => { setModulo(m.id); if (isMobile) setMobileMenuOpen(false); }} title={!showLabel ? m.label : undefined}
                       style={{ 
@@ -1010,7 +1085,28 @@ export default function App() {
                         e.currentTarget.style.color = act ? T.white : T.whiteOff; 
                       }}>
                       <Ico k={icons[m.id] || "grid"} size={isMobile ? 16 : 14} style={{ color: act ? T.white : T.whiteDim, flexShrink: 0 }} />
-                      {showLabel && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.label}</span>}
+                      {showLabel && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left" }}>{m.label}</span>}
+                      {showTeamBadge && (
+                        <span style={{
+                          minWidth: 18,
+                          height: 18,
+                          padding: "0 5px",
+                          borderRadius: 99,
+                          background: T.red,
+                          color: "#FFFFFF",
+                          fontSize: 10,
+                          fontWeight: 800,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 3,
+                          right: showLabel ? undefined : 4
+                        }}>
+                          {teamUnreadCount > 99 ? "99+" : teamUnreadCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1087,6 +1183,33 @@ export default function App() {
             </span>
           </div>
           <div style={{ display: "flex", gap: isMobile ? 4 : 8, alignItems: "center", flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setModulo("chat_equipo")}
+              title="Chat de Equipo (1 a 1 y Grupos)"
+              aria-label="Abrir Chat de Equipo"
+              style={{
+                background: modulo === "chat_equipo" ? T.bg2 : "transparent",
+                border: modulo === "chat_equipo" ? `1px solid ${T.border}` : "1px solid transparent",
+                borderRadius: 7,
+                cursor: "pointer",
+                position: "relative",
+                padding: 7,
+                display: "flex",
+                alignItems: "center",
+                color: (modulo === "chat_equipo" || teamUnreadCount > 0) ? T.white : T.whiteDim,
+                transition: "transform .15s, background .15s"
+              }}
+              onMouseEnter={e => e.currentTarget.style.background = T.bg2}
+              onMouseLeave={e => { if (modulo !== "chat_equipo") e.currentTarget.style.background = "transparent"; }}
+            >
+              <Ico k="message" size={18} />
+              {teamUnreadCount > 0 && (
+                <span style={{ position: "absolute", top: 3, right: 3, background: T.red, color: "#fff", fontSize: 9, fontWeight: 900, minWidth: 15, height: 15, padding: "0 3px", borderRadius: 99, display: "flex", alignItems: "center", justifyContent: "center", border: `2px solid ${T.bg1}` }}>
+                  {teamUnreadCount > 99 ? "99+" : teamUnreadCount}
+                </span>
+              )}
+            </button>
             <NotificationCenter db={db} guardarEnSupa={guardarEnSupa} setModulo={setModulo} />
             {/* Buscador Global Rápido */}
             {isMobile ? (
@@ -1204,7 +1327,7 @@ export default function App() {
           minHeight: 0,
           overflowY: "auto",
           overflowX: "hidden",
-          padding: isMobile ? (["whatsapp", "telegram", "instagram", "facebook", "email", "asistente"].includes(modulo) ? "8px 8px calc(8px + env(safe-area-inset-bottom, 0px))" : "12px 12px calc(16px + env(safe-area-inset-bottom, 0px))") : "18px 22px",
+          padding: isMobile ? (["whatsapp", "telegram", "instagram", "facebook", "email", "asistente", "chat_equipo"].includes(modulo) ? "8px 8px calc(8px + env(safe-area-inset-bottom, 0px))" : "12px 12px calc(16px + env(safe-area-inset-bottom, 0px))") : "18px 22px",
           position: "relative",
           background: T.bg0
         }}>

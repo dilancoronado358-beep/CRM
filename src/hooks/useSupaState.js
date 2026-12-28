@@ -62,7 +62,7 @@ const TABLAS_FONDO = [
 
 
 const TABLAS_SUPA = [...TABLAS_CRITICAS, ...TABLAS_FONDO];
-const ALL_SYNC_TABLES = new Set([...TABLAS_SUPA, "whatsapp_plantillas"]);
+const ALL_SYNC_TABLES = new Set([...TABLAS_SUPA, "whatsapp_plantillas", "team_chat_rooms", "team_chat_messages"]);
 
 // Desempaquetar filas polimórficas almacenadas en landing_pages hacia su tabla lógica del CRM
 const unpackLandingRow = (row) => {
@@ -110,6 +110,29 @@ const unpackLandingRow = (row) => {
         titulo: row.nombre || cfg.titulo || "Plantilla",
         mensaje: cfg.mensaje ?? cnt.mensaje ?? "",
         activo: row.activa ?? cfg.activo ?? true
+      }
+    };
+  }
+  if (cfg.__type === "team_room") {
+    return {
+      table: "team_chat_rooms",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        nombre: row.nombre || cfg.nombre || "Grupo",
+        miembros: Array.isArray(cfg.miembros) ? cfg.miembros : []
+      }
+    };
+  }
+  if (cfg.__type === "team_msg") {
+    return {
+      table: "team_chat_messages",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        texto: cfg.texto ?? cnt.texto ?? ""
       }
     };
   }
@@ -619,13 +642,15 @@ export function useSupaState() {
             estadoFondo[tabla] = resFondo[i].value.data;
           }
         });
-        // Desempaquetar landing_pages, formularios_publicos, automatizaciones, finanzas_gastos y whatsapp_plantillas almacenados en landing_pages
+        // Desempaquetar entidades polimórficas almacenadas en landing_pages
         if (Array.isArray(estadoFondo.landing_pages)) {
           const lps = [];
           const fms = Array.isArray(estadoFondo.formularios_publicos) ? [...estadoFondo.formularios_publicos] : [];
           const auts = Array.isArray(estadoFondo.automatizaciones) ? [...estadoFondo.automatizaciones] : [];
           const gsts = Array.isArray(estadoFondo.finanzas_gastos) ? [...estadoFondo.finanzas_gastos] : [];
           const watpls = [];
+          const tRooms = [];
+          const tMsgs = [];
           estadoFondo.landing_pages.forEach(row => {
             const { table: targetT, record: unpacked } = unpackLandingRow(row);
             if (targetT === "formularios_publicos") {
@@ -636,6 +661,10 @@ export function useSupaState() {
               if (!gsts.find(g => g.id === unpacked.id)) gsts.push(unpacked);
             } else if (targetT === "whatsapp_plantillas") {
               if (!watpls.find(w => w.id === unpacked.id)) watpls.push(unpacked);
+            } else if (targetT === "team_chat_rooms") {
+              if (!tRooms.find(r => r.id === unpacked.id)) tRooms.push(unpacked);
+            } else if (targetT === "team_chat_messages") {
+              if (!tMsgs.find(m => m.id === unpacked.id)) tMsgs.push(unpacked);
             } else {
               lps.push(unpacked);
             }
@@ -645,6 +674,8 @@ export function useSupaState() {
           estadoFondo.automatizaciones = auts;
           estadoFondo.finanzas_gastos = gsts;
           estadoFondo.whatsapp_plantillas = watpls;
+          estadoFondo.team_chat_rooms = tRooms;
+          estadoFondo.team_chat_messages = tMsgs;
         }
         setDb(d => {
           let changed = false;
@@ -662,7 +693,7 @@ export function useSupaState() {
             const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
             cacheData._org_id = oi;
             cacheData._user_id = userId || nuevoEstado.usuario?.id || null;
-            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
+            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
           } catch (e) { }
           return nuevoEstado;
@@ -1085,7 +1116,7 @@ export function useSupaState() {
 
         if (eventType === 'DELETE' && old?.id) {
           if (table === "landing_pages") {
-            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas"].forEach(vt => {
+            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
               applyRemoteDbChange({ action: "delete", table: vt, id: old.id });
             });
             return;
@@ -1129,6 +1160,11 @@ export function useSupaState() {
       .on("broadcast", { event: "crm_db_change" }, (msg) => {
         const p = msg?.payload || msg;
         if (p) applyRemoteDbChange(p);
+      })
+      .on("broadcast", { event: "team_typing" }, (msg) => {
+        const p = msg?.payload || msg;
+        if (!p || (p._senderId && p._senderId === clientSessionIdRef.current)) return;
+        window.dispatchEvent(new CustomEvent("crm-team-typing", { detail: p }));
       })
       .on("broadcast", { event: "force_logout" }, (msg) => {
         const payload = msg?.payload || msg;
@@ -1294,6 +1330,30 @@ export function useSupaState() {
           config: { __type: "wa_template", __org_id: p.org_id || activeOrgId, ...p }
         });
         dbPayload = isBatch ? payload.map(packTpl) : packTpl(payload);
+      } else if (tabla === "team_chat_rooms") {
+        targetTable = "landing_pages";
+        const packRoom = (p) => ({
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `troom-${p.id}`,
+          nombre: p.nombre || "Grupo",
+          activa: true,
+          contenido: { tipo: p.tipo || "group", ultimo_mensaje: p.ultimo_mensaje || "" },
+          config: { __type: "team_room", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        dbPayload = isBatch ? payload.map(packRoom) : packRoom(payload);
+      } else if (tabla === "team_chat_messages") {
+        targetTable = "landing_pages";
+        const packMsg = (p) => ({
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `tmsg-${p.id}`,
+          nombre: p.sender_name || "Mensaje",
+          activa: !p.eliminado,
+          contenido: { texto: p.texto || "", room_id: p.room_id || "" },
+          config: { __type: "team_msg", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        dbPayload = isBatch ? payload.map(packMsg) : packMsg(payload);
       } else if (tabla === "landing_pages") {
         dbPayload = {
           id: payload.id,
@@ -1389,10 +1449,10 @@ export function useSupaState() {
       }
 
       const registroParaEstado = isBatch
-        ? (tabla === "whatsapp_plantillas" ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
+        ? ((tabla === "whatsapp_plantillas" || tabla === "team_chat_rooms" || tabla === "team_chat_messages") ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
         : tabla === "organizacion"
           ? hydrateOrg(confirmado || stateRecord)
-          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas")
+          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "team_chat_rooms" || tabla === "team_chat_messages")
             ? stateRecord
             : (confirmado || payload);
 
@@ -1439,7 +1499,7 @@ export function useSupaState() {
       let token = await getValidToken(false);
       const targetTable = tabla === "plantillasEmail"
         ? "plantillasemail"
-        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas")
+        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "team_chat_rooms" || tabla === "team_chat_messages")
           ? "landing_pages"
           : tabla;
       const encodedId = encodeURIComponent(String(id));
