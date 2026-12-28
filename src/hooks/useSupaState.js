@@ -57,7 +57,8 @@ const TABLAS_FONDO = [
   "plantillasEmail", "campos_personalizados", "automatizaciones",
   "whatsapp_automations", "whatsapp_messages", "finanzas_gastos", "finanzas_comisiones",
   "notificaciones", "auditoria", "api_settings", "webhook_subscriptions",
-  "landing_pages", "formularios_publicos", "documentos"
+  "landing_pages", "formularios_publicos", "documentos",
+  "team_chat_rooms", "team_chat_messages"
 ];
 
 
@@ -271,7 +272,8 @@ const LIMITS = {
   actividades: 100,
   whatsapp_messages: 1000,
   notificaciones: 50,
-  emails: 100
+  emails: 100,
+  team_chat_messages: 2000
 };
 
 /* ═══════════════════════════════════════════
@@ -519,6 +521,10 @@ export function useSupaState() {
           }
           if (tabla === "emails") {
             params.set("order", "fecha.desc");
+          } else if (tabla === "team_chat_rooms") {
+            params.set("order", "ultima_actividad.desc");
+          } else if (tabla === "team_chat_messages") {
+            params.set("order", "creado.desc");
           }
           if (LIMITS[tabla]) {
             params.set("limit", String(LIMITS[tabla]));
@@ -649,8 +655,8 @@ export function useSupaState() {
           const auts = Array.isArray(estadoFondo.automatizaciones) ? [...estadoFondo.automatizaciones] : [];
           const gsts = Array.isArray(estadoFondo.finanzas_gastos) ? [...estadoFondo.finanzas_gastos] : [];
           const watpls = [];
-          const tRooms = [];
-          const tMsgs = [];
+          const tRooms = Array.isArray(estadoFondo.team_chat_rooms) ? [...estadoFondo.team_chat_rooms] : [];
+          const tMsgs = Array.isArray(estadoFondo.team_chat_messages) ? [...estadoFondo.team_chat_messages] : [];
           estadoFondo.landing_pages.forEach(row => {
             const { table: targetT, record: unpacked } = unpackLandingRow(row);
             if (targetT === "formularios_publicos") {
@@ -1331,29 +1337,48 @@ export function useSupaState() {
         });
         dbPayload = isBatch ? payload.map(packTpl) : packTpl(payload);
       } else if (tabla === "team_chat_rooms") {
-        targetTable = "landing_pages";
-        const packRoom = (p) => ({
+        targetTable = "team_chat_rooms";
+        const cleanRoom = (p) => ({
           id: p.id,
           org_id: p.org_id || activeOrgId,
-          slug: `troom-${p.id}`,
+          tipo: p.tipo || "group",
+          es_general: Boolean(p.es_general),
           nombre: p.nombre || "Grupo",
-          activa: true,
-          contenido: { tipo: p.tipo || "group", ultimo_mensaje: p.ultimo_mensaje || "" },
-          config: { __type: "team_room", __org_id: p.org_id || activeOrgId, ...p }
+          descripcion: p.descripcion || "",
+          icono: p.icono || "💬",
+          color: p.color || "#111111",
+          miembros: Array.isArray(p.miembros) ? p.miembros : [],
+          admins: Array.isArray(p.admins) ? p.admins : [],
+          peer_meta: (p.peer_meta && typeof p.peer_meta === "object") ? p.peer_meta : {},
+          creado_por: p.creado_por || null,
+          creado_por_nombre: p.creado_por_nombre || null,
+          ultimo_mensaje: p.ultimo_mensaje || "",
+          ultimo_mensaje_por: p.ultimo_mensaje_por || "",
+          ultima_actividad: p.ultima_actividad || new Date().toISOString(),
+          creado: p.creado || new Date().toISOString()
         });
-        dbPayload = isBatch ? payload.map(packRoom) : packRoom(payload);
+        dbPayload = isBatch ? payload.map(cleanRoom) : cleanRoom(payload);
       } else if (tabla === "team_chat_messages") {
-        targetTable = "landing_pages";
-        const packMsg = (p) => ({
+        targetTable = "team_chat_messages";
+        const cleanMsg = (p) => ({
           id: p.id,
           org_id: p.org_id || activeOrgId,
-          slug: `tmsg-${p.id}`,
-          nombre: p.sender_name || "Mensaje",
-          activa: !p.eliminado,
-          contenido: { texto: p.texto || "", room_id: p.room_id || "" },
-          config: { __type: "team_msg", __org_id: p.org_id || activeOrgId, ...p }
+          room_id: p.room_id || "",
+          sender_id: String(p.sender_id || ""),
+          sender_name: p.sender_name || "Usuario",
+          sender_avatar: p.sender_avatar || "?",
+          sender_pic: p.sender_pic || null,
+          sender_role: p.sender_role || "ventas",
+          texto: p.texto || "",
+          reply_to: p.reply_to || null,
+          adjunto: p.adjunto || null,
+          deal_ref: p.deal_ref || null,
+          reacciones: (p.reacciones && typeof p.reacciones === "object") ? p.reacciones : {},
+          editado: Boolean(p.editado),
+          eliminado: Boolean(p.eliminado),
+          creado: p.creado || new Date().toISOString()
         });
-        dbPayload = isBatch ? payload.map(packMsg) : packMsg(payload);
+        dbPayload = isBatch ? payload.map(cleanMsg) : cleanMsg(payload);
       } else if (tabla === "landing_pages") {
         dbPayload = {
           id: payload.id,
@@ -1368,6 +1393,17 @@ export function useSupaState() {
 
       let token = await getValidToken(false);
 
+      // Para Chat de Equipo, difundir en vivo inmediatamente (<100ms) mientras se guarda en Supabase en paralelo
+      if (tabla === "team_chat_messages" || tabla === "team_chat_rooms") {
+        broadcastDbChange({
+          action: "upsert",
+          table: tabla,
+          org_id: activeOrgId,
+          user_id: db.usuario?.id || null,
+          records: Array.isArray(stateRecord) ? stateRecord : [stateRecord]
+        });
+      }
+
       const doUpsert = async (bodyObj, authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}`, {
         method: "POST",
         headers: {
@@ -1380,6 +1416,30 @@ export function useSupaState() {
       });
 
       let res = await doUpsert(dbPayload, token);
+
+      // Respaldo automático a landing_pages si las tablas dedicadas de team_chat aún no se ejecutan en SQL
+      if (!res.ok && res.status === 404 && (tabla === "team_chat_rooms" || tabla === "team_chat_messages")) {
+        const packFallback = (p) => (tabla === "team_chat_rooms" ? {
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `troom-${p.id}`,
+          nombre: p.nombre || "Grupo",
+          activa: true,
+          contenido: { tipo: p.tipo || "group", ultimo_mensaje: p.ultimo_mensaje || "" },
+          config: { __type: "team_room", __org_id: p.org_id || activeOrgId, ...p }
+        } : {
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `tmsg-${p.id}`,
+          nombre: p.sender_name || "Mensaje",
+          activa: !p.eliminado,
+          contenido: { texto: p.texto || "", room_id: p.room_id || "" },
+          config: { __type: "team_msg", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        targetTable = "landing_pages";
+        dbPayload = isBatch ? payload.map(packFallback) : packFallback(payload);
+        res = await doUpsert(dbPayload, token);
+      }
 
       if (!res.ok) {
         let errData = await res.json().catch(() => ({}));
@@ -1497,14 +1557,14 @@ export function useSupaState() {
   const eliminarDeSupa = async (tabla, id) => {
     try {
       let token = await getValidToken(false);
-      const targetTable = tabla === "plantillasEmail"
+      let targetTable = tabla === "plantillasEmail"
         ? "plantillasemail"
-        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "team_chat_rooms" || tabla === "team_chat_messages")
+        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas")
           ? "landing_pages"
           : tabla;
       const encodedId = encodeURIComponent(String(id));
 
-      const doDelete = (authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${encodedId}`, {
+      const doDelete = (authToken, tbl = targetTable) => fetch(`${SUPA_URL}/rest/v1/${tbl}?id=eq.${encodedId}`, {
         method: "DELETE",
         headers: {
           "apikey": SUPA_KEY,
@@ -1514,6 +1574,10 @@ export function useSupaState() {
       });
 
       let res = await doDelete(token);
+      if (res.status === 404 && (tabla === "team_chat_rooms" || tabla === "team_chat_messages")) {
+        targetTable = "landing_pages";
+        res = await doDelete(token, "landing_pages");
+      }
       if (res.status === 401) {
         const refreshedToken = await getValidToken(true);
         if (refreshedToken) {

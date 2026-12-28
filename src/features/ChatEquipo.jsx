@@ -267,11 +267,18 @@ export const ChatEquipo = ({
     [accessibleRooms, allMessages, usuario, readMap]
   );
 
-  // Abrir o crear chat individual (1 a 1) con un compañero
-  const openDirectChat = async (teammate) => {
+  // Abrir o crear chat individual (1 a 1) con un compañero (0ms optimista)
+  const openDirectChat = (teammate) => {
     if (!teammate?.id || !usuario?.id) return;
     const dmId = getDirectRoomId(myOrgId, usuario.id, teammate.id);
     const existing = accessibleRooms.find(r => r.id === dmId);
+    setSelectedRoomId(dmId);
+    setReplyTo(null);
+    setMsgSearch("");
+    setMsgSearchOpen(false);
+    setShowEmojiPicker(false);
+    setShowDealPicker(false);
+
     if (!existing) {
       const nowIso = new Date().toISOString();
       const newRoom = {
@@ -289,18 +296,13 @@ export const ChatEquipo = ({
         ultima_actividad: nowIso,
         org_id: myOrgId
       };
-      await guardarEnSupa("team_chat_rooms", newRoom);
+      setDb(d => ({ ...d, team_chat_rooms: [newRoom, ...(d.team_chat_rooms || []).filter(r => r.id !== dmId)] }));
+      guardarEnSupa("team_chat_rooms", newRoom).catch(() => {});
     }
-    setSelectedRoomId(dmId);
-    setReplyTo(null);
-    setMsgSearch("");
-    setMsgSearchOpen(false);
-    setShowEmojiPicker(false);
-    setShowDealPicker(false);
   };
 
-  // Crear un nuevo grupo
-  const handleCreateGroup = async () => {
+  // Crear un nuevo grupo (0ms optimista)
+  const handleCreateGroup = () => {
     if (!newGroup.nombre.trim()) return sileo.error("Escribe un nombre para el grupo.");
     const members = Array.from(new Set([myId, ...(newGroup.miembros || []).map(String)]));
     if (members.length < 2 && teammates.length > 0) {
@@ -323,14 +325,13 @@ export const ChatEquipo = ({
       ultimo_mensaje: `${usuario?.name?.split(" ")[0] || "Usuario"} creó el grupo`,
       org_id: myOrgId
     };
-    const { error } = await guardarEnSupa("team_chat_rooms", room);
-    if (!error) {
-      sileo.success(`Grupo "${room.nombre}" creado`);
-      setSelectedRoomId(room.id);
-      setShowCreateGroup(false);
-      setNewGroup({ nombre: "", descripcion: "", icono: "🚀", color: "#111111", miembros: [] });
-      setGroupMemberSearch("");
-    }
+    setDb(d => ({ ...d, team_chat_rooms: [room, ...(d.team_chat_rooms || [])] }));
+    setSelectedRoomId(room.id);
+    setShowCreateGroup(false);
+    setNewGroup({ nombre: "", descripcion: "", icono: "🚀", color: "#111111", miembros: [] });
+    setGroupMemberSearch("");
+    sileo.success(`Grupo "${room.nombre}" creado`);
+    guardarEnSupa("team_chat_rooms", room).catch(() => {});
   };
 
   // Emitir evento "escribiendo..." con throttle de 2s
@@ -346,55 +347,66 @@ export const ChatEquipo = ({
     }).catch(() => {});
   };
 
-  // Enviar mensaje (texto, archivo/imagen o tarjeta de Lead)
-  const handleSendMessage = async ({ customText = null, adjunto = null, dealRef = null } = {}) => {
-    if (!activeRoom || !usuario || sending) return;
+  // Enviar mensaje (0ms optimista en pantalla + guardado paralelo en Supabase)
+  const handleSendMessage = ({ customText = null, adjunto = null, dealRef = null } = {}) => {
+    if (!activeRoom || !usuario) return;
     const text = (customText !== null ? customText : draft).trim();
     if (!text && !adjunto && !dealRef) return;
 
-    setSending(true);
-    try {
-      const nowIso = new Date().toISOString();
-      const msg = {
-        id: "tm_" + uid(),
-        room_id: activeRoom.id,
-        sender_id: myId,
-        sender_name: usuario.name || "Usuario",
-        sender_avatar: usuario.avatar || (usuario.name || "U").slice(0, 2).toUpperCase(),
-        sender_pic: usuario.profilePic || null,
-        sender_role: usuario.role || "ventas",
-        texto: text,
-        reply_to: replyTo ? { id: replyTo.id, sender_name: replyTo.sender_name, texto: replyTo.texto || (replyTo.adjunto ? `📎 ${replyTo.adjunto.nombre}` : replyTo.deal_ref ? `💼 ${replyTo.deal_ref.titulo}` : "") } : null,
-        adjunto: adjunto || null,
-        deal_ref: dealRef || null,
-        reacciones: {},
-        creado: nowIso,
-        org_id: myOrgId
+    const nowIso = new Date().toISOString();
+    const msg = {
+      id: "tm_" + uid(),
+      room_id: activeRoom.id,
+      sender_id: myId,
+      sender_name: usuario.name || "Usuario",
+      sender_avatar: usuario.avatar || (usuario.name || "U").slice(0, 2).toUpperCase(),
+      sender_pic: usuario.profilePic || null,
+      sender_role: usuario.role || "ventas",
+      texto: text,
+      reply_to: replyTo ? { id: replyTo.id, sender_name: replyTo.sender_name, texto: replyTo.texto || (replyTo.adjunto ? `📎 ${replyTo.adjunto.nombre}` : replyTo.deal_ref ? `💼 ${replyTo.deal_ref.titulo}` : "") } : null,
+      adjunto: adjunto || null,
+      deal_ref: dealRef || null,
+      reacciones: {},
+      creado: nowIso,
+      org_id: myOrgId
+    };
+
+    const previewTxt = text
+      || (dealRef ? `💼 Lead: ${dealRef.titulo}` : "")
+      || (adjunto ? (adjunto.tipo === "img" ? "📷 Imagen" : `📎 ${adjunto.nombre}`) : "");
+
+    const roomUpdated = {
+      ...activeRoom,
+      ultima_actividad: nowIso,
+      ultimo_mensaje: previewTxt.slice(0, 80),
+      ultimo_mensaje_por: (usuario.name || "").split(" ")[0]
+    };
+
+    // 1. Actualización instantánea (0ms) en UI
+    if (customText === null) setDraft("");
+    setReplyTo(null);
+    setShowEmojiPicker(false);
+    setShowDealPicker(false);
+    setDb(d => {
+      const prevMsgs = Array.isArray(d.team_chat_messages) ? d.team_chat_messages : [];
+      const prevRooms = Array.isArray(d.team_chat_rooms) ? d.team_chat_rooms : [];
+      const roomExists = prevRooms.some(r => r.id === roomUpdated.id);
+      return {
+        ...d,
+        team_chat_messages: [msg, ...prevMsgs],
+        team_chat_rooms: roomExists
+          ? prevRooms.map(r => r.id === roomUpdated.id ? { ...r, ...roomUpdated } : r)
+          : [roomUpdated, ...prevRooms]
       };
+    });
+    markRoomAsRead(myId, activeRoom.id, Date.now() + 500);
+    textareaRef.current?.focus();
 
-      const previewTxt = text
-        || (dealRef ? `💼 Lead: ${dealRef.titulo}` : "")
-        || (adjunto ? (adjunto.tipo === "img" ? "📷 Imagen" : `📎 ${adjunto.nombre}`) : "");
-
-      const roomUpdated = {
-        ...activeRoom,
-        ultima_actividad: nowIso,
-        ultimo_mensaje: previewTxt.slice(0, 80),
-        ultimo_mensaje_por: (usuario.name || "").split(" ")[0]
-      };
-
-      if (customText === null) setDraft("");
-      setReplyTo(null);
-      setShowEmojiPicker(false);
-      setShowDealPicker(false);
-
-      await guardarEnSupa("team_chat_messages", msg);
-      await guardarEnSupa("team_chat_rooms", roomUpdated);
-      markRoomAsRead(myId, activeRoom.id, Date.now() + 500);
-      textareaRef.current?.focus();
-    } finally {
-      setSending(false);
-    }
+    // 2. Persistencia paralela en Supabase (sin bloquear al usuario)
+    Promise.allSettled([
+      guardarEnSupa("team_chat_messages", msg),
+      guardarEnSupa("team_chat_rooms", roomUpdated)
+    ]).catch(() => {});
   };
 
   // Subir archivo o imagen al chat
@@ -443,31 +455,42 @@ export const ChatEquipo = ({
     }
   };
 
-  // Reaccionar con emoji a cualquier mensaje
-  const handleToggleReaction = async (msg, emoji) => {
+  // Reaccionar con emoji a cualquier mensaje (0ms instantáneo)
+  const handleToggleReaction = (msg, emoji) => {
     if (!msg || !myId) return;
-    const prevReacts = msg.reacciones && typeof msg.reacciones === "object" ? { ...msg.reacciones } : {};
+    const latestMsg = (db.team_chat_messages || []).find(m => m.id === msg.id) || msg;
+    const prevReacts = latestMsg.reacciones && typeof latestMsg.reacciones === "object" ? { ...latestMsg.reacciones } : {};
     const users = Array.isArray(prevReacts[emoji]) ? [...prevReacts[emoji]] : [];
     const hasIt = users.includes(myId);
     const nextUsers = hasIt ? users.filter(id => id !== myId) : [...users, myId];
     if (nextUsers.length === 0) delete prevReacts[emoji];
     else prevReacts[emoji] = nextUsers;
 
-    const updated = { ...msg, reacciones: prevReacts };
+    const updated = { ...latestMsg, reacciones: prevReacts };
     setActiveMsgActions(null);
-    await guardarEnSupa("team_chat_messages", updated);
+    // 1. Mostrar inmediatamente en pantalla (0ms)
+    setDb(d => ({
+      ...d,
+      team_chat_messages: (d.team_chat_messages || []).map(m => m.id === updated.id ? updated : m)
+    }));
+    // 2. Guardar y sincronizar en segundo plano
+    guardarEnSupa("team_chat_messages", updated).catch(() => {});
   };
 
-  // Eliminar un mensaje propio (o admin)
-  const handleDeleteMessage = async (msg) => {
+  // Eliminar un mensaje propio (0ms instantáneo)
+  const handleDeleteMessage = (msg) => {
     if (!msg) return;
     setActiveMsgActions(null);
-    await eliminarDeSupa("team_chat_messages", msg.id);
+    setDb(d => ({
+      ...d,
+      team_chat_messages: (d.team_chat_messages || []).filter(m => m.id !== msg.id)
+    }));
     sileo.success("Mensaje eliminado");
+    eliminarDeSupa("team_chat_messages", msg.id).catch(() => {});
   };
 
-  // Guardar cambios del grupo (nombre, icono, color, descripción, miembros)
-  const handleSaveGroupEdit = async () => {
+  // Guardar cambios del grupo (0ms instantáneo)
+  const handleSaveGroupEdit = () => {
     if (!editGroupData || !activeRoom) return;
     if (!editGroupData.nombre.trim()) return sileo.error("El nombre del grupo es obligatorio.");
     const updated = {
@@ -478,12 +501,14 @@ export const ChatEquipo = ({
       color: editGroupData.color || activeRoom.color || "#111111",
       miembros: activeRoom.es_general ? ["*"] : Array.from(new Set([myId, ...(editGroupData.miembros || []).map(String)]))
     };
-    const { error } = await guardarEnSupa("team_chat_rooms", updated);
-    if (!error) {
-      sileo.success("Grupo actualizado");
-      setShowRoomInfo(false);
-      setEditGroupData(null);
-    }
+    setDb(d => ({
+      ...d,
+      team_chat_rooms: (d.team_chat_rooms || []).map(r => r.id === updated.id ? updated : r)
+    }));
+    setShowRoomInfo(false);
+    setEditGroupData(null);
+    sileo.success("Grupo actualizado");
+    guardarEnSupa("team_chat_rooms", updated).catch(() => {});
   };
 
   // Salir o eliminar grupo
@@ -1021,7 +1046,67 @@ export const ChatEquipo = ({
                             </div>
                           )}
 
-                          <div style={{ maxWidth: isMobile ? "82%" : "68%", display: "flex", flexDirection: "column", alignItems: isMine ? "flex-end" : "flex-start" }}>
+                          <div style={{ maxWidth: isMobile ? "82%" : "68%", display: "flex", flexDirection: "column", alignItems: isMine ? "flex-end" : "flex-start", position: "relative" }}>
+                            {/* BARRA FLOTANTE DE ACCIONES SIN MOVER EL LAYOUT Y SIN HUECO DE HOVER */}
+                            {showActions && (
+                              <div
+                                onClick={e => e.stopPropagation()}
+                                style={{
+                                  position: "absolute",
+                                  bottom: "100%",
+                                  ...(isMine ? { right: 0 } : { left: 0 }),
+                                  paddingBottom: 6,
+                                  zIndex: 25
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: 2,
+                                    padding: "3px 6px",
+                                    borderRadius: 99,
+                                    background: T.bg1,
+                                    border: `1px solid ${T.borderHi}`,
+                                    boxShadow: "var(--shadow-md)",
+                                    whiteSpace: "nowrap"
+                                  }}
+                                >
+                                  {QUICK_REACTIONS.map(em => (
+                                    <button
+                                      key={em}
+                                      type="button"
+                                      onClick={() => handleToggleReaction(msg, em)}
+                                      style={{ background: "none", border: "none", cursor: "pointer", fontSize: 15, padding: "2px 4px", borderRadius: 6, transition: "transform .1s" }}
+                                      onMouseEnter={e => e.currentTarget.style.transform = "scale(1.22)"}
+                                      onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}
+                                      title={`Reaccionar ${em}`}
+                                    >
+                                      {em}
+                                    </button>
+                                  ))}
+                                  <span style={{ width: 1, height: 14, background: T.border, margin: "0 3px" }} />
+                                  <button
+                                    type="button"
+                                    onClick={() => { setReplyTo(msg); setActiveMsgActions(null); textareaRef.current?.focus(); }}
+                                    title="Responder"
+                                    style={{ background: "none", border: "none", cursor: "pointer", color: T.whiteDim, padding: "3px 5px", display: "flex" }}
+                                  >
+                                    <Ico k="reply" size={13} />
+                                  </button>
+                                  {(isMine || isAdmin) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteMessage(msg)}
+                                      title="Eliminar mensaje"
+                                      style={{ background: "none", border: "none", cursor: "pointer", color: T.red, padding: "3px 5px", display: "flex" }}
+                                    >
+                                      <Ico k="trash" size={13} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                             {!isMine && !sameSenderAsPrev && activeRoom.tipo === "group" && (
                               <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 3, paddingLeft: 4, display: "flex", alignItems: "center", gap: 6 }}>
                                 <span style={{ color: T.white }}>{msg.sender_name}</span>
@@ -1184,56 +1269,6 @@ export const ChatEquipo = ({
                                     </button>
                                   );
                                 })}
-                              </div>
-                            )}
-
-                            {/* BARRA FLOTANTE DE ACCIONES (REACCIONAR / RESPONDER / BORRAR) */}
-                            {showActions && (
-                              <div
-                                onClick={e => e.stopPropagation()}
-                                style={{
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  gap: 2,
-                                  marginTop: 4,
-                                  padding: "3px 6px",
-                                  borderRadius: 99,
-                                  background: T.bg1,
-                                  border: `1px solid ${T.borderHi}`,
-                                  boxShadow: "var(--shadow-md)",
-                                  zIndex: 10
-                                }}
-                              >
-                                {QUICK_REACTIONS.map(em => (
-                                  <button
-                                    key={em}
-                                    type="button"
-                                    onClick={() => handleToggleReaction(msg, em)}
-                                    style={{ background: "none", border: "none", cursor: "pointer", fontSize: 14, padding: "2px 4px", borderRadius: 6 }}
-                                    title={`Reaccionar ${em}`}
-                                  >
-                                    {em}
-                                  </button>
-                                ))}
-                                <span style={{ width: 1, height: 14, background: T.border, margin: "0 3px" }} />
-                                <button
-                                  type="button"
-                                  onClick={() => { setReplyTo(msg); setActiveMsgActions(null); textareaRef.current?.focus(); }}
-                                  title="Responder"
-                                  style={{ background: "none", border: "none", cursor: "pointer", color: T.whiteDim, padding: "3px 5px", display: "flex" }}
-                                >
-                                  <Ico k="reply" size={13} />
-                                </button>
-                                {(isMine || isAdmin) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteMessage(msg)}
-                                    title="Eliminar mensaje"
-                                    style={{ background: "none", border: "none", cursor: "pointer", color: T.red, padding: "3px 5px", display: "flex" }}
-                                  >
-                                    <Ico k="trash" size={13} />
-                                  </button>
-                                )}
                               </div>
                             )}
                           </div>
