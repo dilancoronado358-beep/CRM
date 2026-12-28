@@ -574,5 +574,35 @@ export function evaluateDueReminders({ db, prefs, now = new Date(), firedMap = n
     }
   }
 
+  // 4. COBROS RECURRENTES / RENOVACIONES PRÓXIMAS O VENCIDAS
+  const startTodayCobro = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  for (const cb of db.cobros_recurrentes || []) {
+    if (!cb || cb.estado !== "activo" || !cb.proximo_cobro) continue;
+    const parsed = parseLocalDateTime(cb.proximo_cobro);
+    if (!parsed) continue;
+    const cobroDay = new Date(parsed.date.getFullYear(), parsed.date.getMonth(), parsed.date.getDate()).getTime();
+    const diffDays = Math.round((cobroDay - startTodayCobro) / 86400000);
+    if (diffDays <= 0 || diffDays === 1 || diffDays === 7) {
+      const key = `cobro_rec_${cb.id}_${todayKey}`;
+      if (!map[key]) {
+        const cuando = diffDays < 0
+          ? `venció hace ${Math.abs(diffDays)} días`
+          : diffDays === 0
+            ? "vence hoy"
+            : diffDays === 1
+              ? "vence mañana"
+              : "vence en 7 días";
+        due.push({
+          key,
+          kind: "cobro_recurrente",
+          title: `Cobro recurrente: ${cb.cliente_nombre}`,
+          body: `${cb.concepto} ($${cb.monto}) ${cuando}.`,
+          url: "portal_clientes",
+          persistNotif: diffDays <= 0
+        });
+      }
+    }
+  }
+
   return due;
 }

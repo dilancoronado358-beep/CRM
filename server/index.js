@@ -2715,11 +2715,21 @@ async function refreshAccessToken(accountId) {
         client_secret: process.env.AZURE_CLIENT_SECRET,
         refresh_token: acc.refresh_token,
         grant_type: 'refresh_token',
-        scope: 'offline_access Mail.Read Mail.Send Calendars.Read User.Read'
+        scope: 'offline_access Mail.Read Mail.Send Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read'
       };
     }
 
-    const res = await axios.post(url, new URLSearchParams(body));
+    let res;
+    try {
+      res = await axios.post(url, new URLSearchParams(body));
+    } catch (firstErr) {
+      if (acc.provider === 'azure') {
+        body.scope = 'offline_access Mail.Read Mail.Send Calendars.Read User.Read';
+        res = await axios.post(url, new URLSearchParams(body));
+      } else {
+        throw firstErr;
+      }
+    }
     const { access_token, expires_in, refresh_token: newRefreshToken } = res.data;
 
     if (!access_token) {
@@ -3084,6 +3094,197 @@ async function syncCalendar(accountId) {
   }
 }
 
+// Endpoint para crear reunión real automática (Microsoft Teams vía Graph / Google Meet vía Calendar / Zoom S2S)
+app.post('/api/meetings/create', async (req, res) => {
+  const {
+    org_id,
+    user_id,
+    platform = 'meet',
+    title = 'Reunión Comercial',
+    startIso,
+    durationMin = 30,
+    timeZone = 'America/Guayaquil',
+    clientName = '',
+    clientEmail = '',
+    description = '',
+    fallbackUrl = ''
+  } = req.body || {};
+
+  if (!startIso) {
+    return res.status(400).json({ ok: false, error: 'Falta fecha/hora de inicio', joinUrl: fallbackUrl || '' });
+  }
+
+  const normalizedStart = String(startIso).length === 16 ? `${startIso}:00` : String(startIso);
+  const startDt = new Date(normalizedStart);
+  if (isNaN(startDt.getTime())) {
+    return res.status(400).json({ ok: false, error: 'Fecha inválida', joinUrl: fallbackUrl || '' });
+  }
+  const dur = Math.max(15, Number(durationMin) || 30);
+  const endDt = new Date(startDt.getTime() + dur * 60000);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const endLocalIso = `${endDt.getFullYear()}-${pad2(endDt.getMonth() + 1)}-${pad2(endDt.getDate())}T${pad2(endDt.getHours())}:${pad2(endDt.getMinutes())}:00`;
+
+  const findEmailAccount = async (provider) => {
+    try {
+      let query = supabase.from('email_accounts').select('*').eq('provider', provider);
+      if (user_id) {
+        const { data: userAccs } = await supabase.from('email_accounts').select('*').eq('provider', provider).eq('user_id', user_id).limit(5);
+        const picked = (userAccs || []).find(a => a.access_token || a.refresh_token);
+        if (picked) return picked;
+      }
+      if (org_id) {
+        const { data: orgAccs } = await supabase.from('email_accounts').select('*').eq('provider', provider).eq('org_id', org_id).limit(10);
+        const picked = (orgAccs || []).find(a => a.access_token || a.refresh_token);
+        if (picked) return picked;
+      }
+      const { data: anyAccs } = await query.limit(5);
+      return (anyAccs || []).find(a => a.access_token || a.refresh_token) || null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  try {
+    // 1. MICROSOFT TEAMS (vía Microsoft Graph API usando cuenta Outlook/Azure conectada)
+    if (platform === 'teams') {
+      const acc = await findEmailAccount('azure');
+      if (acc) {
+        let token = acc.access_token;
+        if (!token || (acc.expires_at && new Date(acc.expires_at) <= new Date())) {
+          token = await refreshAccessToken(acc.id);
+        }
+        if (token) {
+          try {
+            const evPayload = {
+              subject: title,
+              body: {
+                contentType: 'HTML',
+                content: `<p>${String(description || '').replace(/\n/g, '<br/>')}</p>${clientName ? `<p><strong>Cliente:</strong> ${clientName}</p>` : ''}`
+              },
+              start: { dateTime: normalizedStart, timeZone },
+              end: { dateTime: endLocalIso, timeZone },
+              attendees: clientEmail ? [{ emailAddress: { address: clientEmail, name: clientName || clientEmail }, type: 'required' }] : [],
+              isOnlineMeeting: true,
+              onlineMeetingProvider: 'teamsForBusiness'
+            };
+
+            const graphRes = await axios.post('https://graph.microsoft.com/v1.0/me/events', evPayload, {
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              timeout: 10000
+            });
+            let joinUrl = graphRes.data?.onlineMeeting?.joinUrl || graphRes.data?.onlineMeetingUrl || '';
+
+            if (!joinUrl) {
+              try {
+                const omRes = await axios.post('https://graph.microsoft.com/v1.0/me/onlineMeetings', {
+                  startDateTime: startDt.toISOString(),
+                  endDateTime: endDt.toISOString(),
+                  subject: title
+                }, {
+                  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                  timeout: 8000
+                });
+                joinUrl = omRes.data?.joinWebUrl || omRes.data?.joinUrl || '';
+              } catch (_) {}
+            }
+
+            if (joinUrl) {
+              logFile(`✅ [Teams Meeting] Reunión creada automáticamente: ${joinUrl}`);
+              return res.json({ ok: true, joinUrl, createdLive: true, calendarInvited: Boolean(clientEmail), provider: 'teams' });
+            }
+          } catch (mErr) {
+            const st = mErr.response?.status;
+            const mMsg = mErr.response?.data?.error?.message || mErr.message;
+            logFile(`⚠️ [Teams Meeting] No se pudo crear en vivo (${st}): ${mMsg}`);
+            return res.json({
+              ok: Boolean(fallbackUrl),
+              joinUrl: fallbackUrl || '',
+              createdLive: false,
+              needsReconnect: st === 401 || st === 403 ? 'azure' : null,
+              error: mMsg,
+              provider: 'teams'
+            });
+          }
+        }
+      }
+      return res.json({ ok: Boolean(fallbackUrl), joinUrl: fallbackUrl || '', createdLive: false, provider: 'teams' });
+    }
+
+    // 2. GOOGLE MEET (vía Google Calendar API usando cuenta Gmail/Google conectada)
+    if (platform === 'meet') {
+      const acc = await findEmailAccount('google');
+      if (acc) {
+        let token = acc.access_token;
+        if (!token || (acc.expires_at && new Date(acc.expires_at) <= new Date())) {
+          token = await refreshAccessToken(acc.id);
+        }
+        if (token) {
+          try {
+            const gRes = await axios.post(
+              `https://www.googleapis.com/calendar/v3/calendars/primary/events?conferenceDataVersion=1&sendUpdates=${clientEmail ? 'all' : 'none'}`,
+              {
+                summary: title,
+                description: [description, clientName ? `Cliente: ${clientName}` : ''].filter(Boolean).join('\n'),
+                start: { dateTime: startDt.toISOString(), timeZone },
+                end: { dateTime: endDt.toISOString(), timeZone },
+                attendees: clientEmail ? [{ email: clientEmail, displayName: clientName || undefined }] : [],
+                conferenceData: {
+                  createRequest: {
+                    requestId: `crm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    conferenceSolutionKey: { type: 'hangoutsMeet' }
+                  }
+                }
+              },
+              { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, timeout: 10000 }
+            );
+            const joinUrl = gRes.data?.hangoutLink
+              || gRes.data?.conferenceData?.entryPoints?.find(e => e.entryPointType === 'video')?.uri
+              || '';
+            if (joinUrl) {
+              logFile(`✅ [Google Meet] Reunión creada automáticamente: ${joinUrl}`);
+              return res.json({ ok: true, joinUrl, createdLive: true, calendarInvited: Boolean(clientEmail), provider: 'meet' });
+            }
+          } catch (gErr) {
+            const gMsg = gErr.response?.data?.error?.message || gErr.message;
+            logFile(`⚠️ [Google Meet] No se pudo crear en vivo: ${gMsg}`);
+          }
+        }
+      }
+      return res.json({ ok: Boolean(fallbackUrl), joinUrl: fallbackUrl || '', createdLive: false, provider: 'meet' });
+    }
+
+    // 3. ZOOM (vía Server-to-Server OAuth si las variables ZOOM_* están configuradas, si no fallback PMI)
+    if (platform === 'zoom' && process.env.ZOOM_ACCOUNT_ID && process.env.ZOOM_CLIENT_ID && process.env.ZOOM_CLIENT_SECRET) {
+      try {
+        const basic = Buffer.from(`${process.env.ZOOM_CLIENT_ID}:${process.env.ZOOM_CLIENT_SECRET}`).toString('base64');
+        const tokRes = await axios.post(
+          `https://zoom.us/oauth/token?grant_type=account_credentials&account_id=${encodeURIComponent(process.env.ZOOM_ACCOUNT_ID)}`,
+          null,
+          { headers: { Authorization: `Basic ${basic}` }, timeout: 8000 }
+        );
+        const zToken = tokRes.data?.access_token;
+        if (zToken) {
+          const zRes = await axios.post(
+            'https://api.zoom.us/v2/users/me/meetings',
+            { topic: title, type: 2, start_time: startDt.toISOString(), duration: dur, timezone: timeZone, agenda: description || '' },
+            { headers: { Authorization: `Bearer ${zToken}`, 'Content-Type': 'application/json' }, timeout: 10000 }
+          );
+          if (zRes.data?.join_url) {
+            logFile(`✅ [Zoom Meeting] Reunión creada automáticamente: ${zRes.data.join_url}`);
+            return res.json({ ok: true, joinUrl: zRes.data.join_url, createdLive: true, provider: 'zoom' });
+          }
+        }
+      } catch (zErr) {
+        logFile(`⚠️ [Zoom Meeting] Error API: ${zErr.response?.data?.message || zErr.message}`);
+      }
+    }
+
+    return res.json({ ok: Boolean(fallbackUrl), joinUrl: fallbackUrl || '', createdLive: false, provider: platform });
+  } catch (err) {
+    return res.json({ ok: Boolean(fallbackUrl), joinUrl: fallbackUrl || '', createdLive: false, error: err.message, provider: platform });
+  }
+});
+
 // Endpoints Email
 app.post('/api/email/send', async (req, res) => {
   const { accountId, to, cc, bcc, subject, body, html, attachments, dealId, contactoId } = req.body;
@@ -3369,7 +3570,7 @@ app.get('/api/auth/azure', (req, res) => {
     redirect_uri,
     response_mode: 'query',
     prompt: 'select_account',
-    scope: 'offline_access Mail.Read Mail.Send Calendars.Read User.Read',
+    scope: 'offline_access Mail.Read Mail.Send Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read',
     state: JSON.stringify({ userId, orgId })
   };
 

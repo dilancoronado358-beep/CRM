@@ -1,0 +1,653 @@
+import { useState, useMemo } from "react";
+import { T } from "../theme";
+import { money, uid, fdate, getApiUrl } from "../utils";
+import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico, Vacio } from "../components/ui";
+import { sileo } from "../utils/sileo";
+import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
+
+export const buildPortalLink = (token) => {
+  if (typeof window === "undefined") return `#/portal/${token}`;
+  return `${window.location.origin}${window.location.pathname}#/portal/${token}`;
+};
+
+const FREQ_MONTHS = { mensual: 1, trimestral: 3, semestral: 6, anual: 12 };
+const FREQ_LABEL = { mensual: "Mensual", trimestral: "Trimestral", semestral: "Semestral", anual: "Anual" };
+
+const addMonthsToYmd = (ymd, months) => {
+  const base = ymd ? new Date(ymd + "T12:00:00") : new Date();
+  if (isNaN(base.getTime())) return new Date().toISOString().slice(0, 10);
+  base.setMonth(base.getMonth() + (Number(months) || 1));
+  return base.toISOString().slice(0, 10);
+};
+
+const daysUntil = (ymd) => {
+  if (!ymd) return 999;
+  const target = new Date(String(ymd).slice(0, 10) + "T00:00:00");
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  if (isNaN(target.getTime())) return 999;
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+};
+
+export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
+  const [tab, setTab] = useState("portales"); // "portales" | "cobros"
+  const [showPortalModal, setShowPortalModal] = useState(false);
+  const [editPortalId, setEditPortalId] = useState(null);
+  const [showCobroModal, setShowCobroModal] = useState(false);
+  const [editCobroId, setEditCobroId] = useState(null);
+  const [waModal, setWaModal] = useState(null);
+  const [sendingWa, setSendingWa] = useState(false);
+
+  const orgActual = (db.organizacion || []).find(o => o.id === db.usuario?.org_id);
+  const orgName = orgActual?.nombre || db.empresaConfigs?.nombre || "Ensing CRM";
+
+  const waAccs = useMemo(
+    () => getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario),
+    [db.whatsapp_accounts, db.usuario]
+  );
+
+  const portals = useMemo(
+    () => (db.client_portals || []).slice().sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0)),
+    [db.client_portals]
+  );
+
+  const cobros = useMemo(
+    () => (db.cobros_recurrentes || []).slice().sort((a, b) => daysUntil(a.proximo_cobro) - daysUntil(b.proximo_cobro)),
+    [db.cobros_recurrentes]
+  );
+
+  const defaultPortalForm = () => ({
+    deal_id: "",
+    contacto_id: "",
+    cliente_nombre: "",
+    cliente_email: "",
+    cliente_telefono: "",
+    proyecto_titulo: "",
+    asesor_nombre: db.usuario?.name || "Ejecutivo",
+    asesor_telefono: db.usuario?.telefono || "",
+    mensaje_bienvenida: "Aquí puedes revisar en tiempo real el avance de tu proyecto, tus propuestas firmadas y tus documentos.",
+    mostrar_etapas: true,
+    mostrar_cotizaciones: true,
+    mostrar_facturas: true,
+    activo: true
+  });
+
+  const defaultCobroForm = () => ({
+    contacto_id: "",
+    deal_id: "",
+    cliente_nombre: "",
+    cliente_telefono: "",
+    cliente_email: "",
+    concepto: "Suscripción / Mantenimiento Mensual",
+    monto: 0,
+    frecuencia: "mensual",
+    proximo_cobro: addMonthsToYmd(new Date().toISOString().slice(0, 10), 1),
+    notas: "",
+    estado: "activo"
+  });
+
+  const [pForm, setPForm] = useState(defaultPortalForm);
+  const [cForm, setCForm] = useState(defaultCobroForm);
+
+  // KPIs de Cobros Recurrentes
+  const mrr = useMemo(() => {
+    return cobros
+      .filter(c => c.estado === "activo")
+      .reduce((sum, c) => {
+        const months = FREQ_MONTHS[c.frecuencia] || 1;
+        return sum + ((Number(c.monto) || 0) / months);
+      }, 0);
+  }, [cobros]);
+
+  const cobrosProximos = useMemo(() => cobros.filter(c => c.estado === "activo" && daysUntil(c.proximo_cobro) >= 0 && daysUntil(c.proximo_cobro) <= 7), [cobros]);
+  const cobrosVencidos = useMemo(() => cobros.filter(c => c.estado === "activo" && daysUntil(c.proximo_cobro) < 0), [cobros]);
+
+  // --- PORTALES CRUD ---
+  const abrirCrearPortal = () => {
+    setEditPortalId(null);
+    setPForm(defaultPortalForm());
+    setShowPortalModal(true);
+  };
+
+  const abrirEditarPortal = (pt) => {
+    setEditPortalId(pt.id);
+    setPForm({
+      deal_id: pt.deal_id || "",
+      contacto_id: pt.contacto_id || "",
+      cliente_nombre: pt.cliente_nombre || "",
+      cliente_email: pt.cliente_email || "",
+      cliente_telefono: pt.cliente_telefono || "",
+      proyecto_titulo: pt.proyecto_titulo || "",
+      asesor_nombre: pt.asesor_nombre || db.usuario?.name || "",
+      asesor_telefono: pt.asesor_telefono || "",
+      mensaje_bienvenida: pt.mensaje_bienvenida || "",
+      mostrar_etapas: pt.mostrar_etapas !== false,
+      mostrar_cotizaciones: pt.mostrar_cotizaciones !== false,
+      mostrar_facturas: pt.mostrar_facturas !== false,
+      activo: pt.activo !== false
+    });
+    setShowPortalModal(true);
+  };
+
+  const onSelectPortalDeal = (dealId) => {
+    const dl = (db.deals || []).find(d => d.id === dealId);
+    const ct = dl ? (db.contactos || []).find(c => c.id === dl.contacto_id) : null;
+    setPForm(p => ({
+      ...p,
+      deal_id: dealId,
+      contacto_id: ct?.id || p.contacto_id,
+      cliente_nombre: ct?.nombre || p.cliente_nombre || dl?.titulo || "",
+      cliente_email: ct?.email || p.cliente_email,
+      cliente_telefono: ct?.telefono || p.cliente_telefono,
+      proyecto_titulo: dl?.titulo || p.proyecto_titulo
+    }));
+  };
+
+  const guardarPortal = async () => {
+    if (!pForm.cliente_nombre.trim()) return sileo.error("Indica el nombre del cliente.");
+    const existing = portals.find(x => x.id === editPortalId);
+    const token = existing?.token || ("cli" + uid());
+    const rec = {
+      ...(existing || {}),
+      id: editPortalId || ("pt" + uid()),
+      token,
+      deal_id: pForm.deal_id || null,
+      contacto_id: pForm.contacto_id || null,
+      cliente_nombre: pForm.cliente_nombre.trim(),
+      cliente_email: pForm.cliente_email.trim(),
+      cliente_telefono: pForm.cliente_telefono.trim(),
+      proyecto_titulo: pForm.proyecto_titulo.trim() || "Proyecto Activo",
+      empresa_emisora: orgName,
+      asesor_nombre: pForm.asesor_nombre.trim() || db.usuario?.name || "Ejecutivo",
+      asesor_telefono: pForm.asesor_telefono.trim(),
+      mensaje_bienvenida: pForm.mensaje_bienvenida.trim(),
+      mostrar_etapas: Boolean(pForm.mostrar_etapas),
+      mostrar_cotizaciones: Boolean(pForm.mostrar_cotizaciones),
+      mostrar_facturas: Boolean(pForm.mostrar_facturas),
+      activo: pForm.activo !== false,
+      creado: existing?.creado || new Date().toISOString()
+    };
+    const { error } = await guardarEnSupa("client_portals", rec);
+    if (!error) {
+      sileo.success(editPortalId ? "Portal actualizado" : "Portal del cliente creado");
+      setShowPortalModal(false);
+    }
+  };
+
+  // --- COBROS RECURRENTES CRUD ---
+  const abrirCrearCobro = () => {
+    setEditCobroId(null);
+    setCForm(defaultCobroForm());
+    setShowCobroModal(true);
+  };
+
+  const abrirEditarCobro = (cb) => {
+    setEditCobroId(cb.id);
+    setCForm({
+      contacto_id: cb.contacto_id || "",
+      deal_id: cb.deal_id || "",
+      cliente_nombre: cb.cliente_nombre || "",
+      cliente_telefono: cb.cliente_telefono || "",
+      cliente_email: cb.cliente_email || "",
+      concepto: cb.concepto || "",
+      monto: Number(cb.monto) || 0,
+      frecuencia: cb.frecuencia || "mensual",
+      proximo_cobro: cb.proximo_cobro || new Date().toISOString().slice(0, 10),
+      notas: cb.notas || "",
+      estado: cb.estado || "activo"
+    });
+    setShowCobroModal(true);
+  };
+
+  const guardarCobro = async () => {
+    if (!cForm.cliente_nombre.trim()) return sileo.error("Indica el cliente.");
+    if (!cForm.concepto.trim()) return sileo.error("Indica el concepto del cobro.");
+    if (!(Number(cForm.monto) > 0)) return sileo.error("Ingresa un monto mayor a 0.");
+
+    const existing = cobros.find(x => x.id === editCobroId);
+    const rec = {
+      ...(existing || {}),
+      id: editCobroId || ("rec" + uid()),
+      contacto_id: cForm.contacto_id || null,
+      deal_id: cForm.deal_id || null,
+      cliente_nombre: cForm.cliente_nombre.trim(),
+      cliente_telefono: cForm.cliente_telefono.trim(),
+      cliente_email: cForm.cliente_email.trim(),
+      concepto: cForm.concepto.trim(),
+      monto: Number(cForm.monto) || 0,
+      frecuencia: cForm.frecuencia || "mensual",
+      proximo_cobro: cForm.proximo_cobro,
+      notas: cForm.notas.trim(),
+      estado: cForm.estado || "activo",
+      historial_pagos: existing?.historial_pagos || [],
+      creado: existing?.creado || new Date().toISOString()
+    };
+    const { error } = await guardarEnSupa("cobros_recurrentes", rec);
+    if (!error) {
+      sileo.success(editCobroId ? "Cobro actualizado" : "Cobro recurrente registrado");
+      setShowCobroModal(false);
+    }
+  };
+
+  const registrarPagoCobro = async (cb) => {
+    const months = FREQ_MONTHS[cb.frecuencia] || 1;
+    const nextDate = addMonthsToYmd(cb.proximo_cobro, months);
+    const hoy = new Date().toISOString().slice(0, 10);
+    const updated = {
+      ...cb,
+      ultimo_pago: hoy,
+      proximo_cobro: nextDate,
+      historial_pagos: [
+        { fecha: hoy, monto: Number(cb.monto) || 0, registrado_por: db.usuario?.name || "Usuario" },
+        ...(cb.historial_pagos || [])
+      ]
+    };
+    const { error } = await guardarEnSupa("cobros_recurrentes", updated);
+    if (!error) {
+      sileo.success(`Pago de ${money(cb.monto)} registrado. Próximo cobro: ${fdate(nextDate)}`);
+    }
+  };
+
+  // --- ENVIAR POR WHATSAPP (CON CONFIRMACIÓN) ---
+  const abrirWaPortal = (pt) => {
+    const url = buildPortalLink(pt.token || pt.id);
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    setWaModal({
+      title: `Enviar portal a ${pt.cliente_nombre}`,
+      phone: pt.cliente_telefono || "",
+      accountId: activeWa?.id || "",
+      dealId: pt.deal_id || null,
+      texto: `Hola ${pt.cliente_nombre}, te comparto tu *Portal de Cliente* de ${orgName} donde puedes ver en tiempo real el avance de "${pt.proyecto_titulo}", tus propuestas y facturas:\n\n${url}`
+    });
+  };
+
+  const abrirWaCobro = (cb) => {
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    const d = daysUntil(cb.proximo_cobro);
+    const cuando = d < 0 ? `venció el ${fdate(cb.proximo_cobro)}` : d === 0 ? "vence hoy" : `vence el ${fdate(cb.proximo_cobro)}`;
+    setWaModal({
+      title: `Recordatorio de pago · ${cb.cliente_nombre}`,
+      phone: cb.cliente_telefono || "",
+      accountId: activeWa?.id || "",
+      dealId: cb.deal_id || null,
+      texto: `Hola ${cb.cliente_nombre}, te recordamos cordialmente que tu pago de *${cb.concepto}* por *${money(cb.monto)}* ${cuando}.\n\nAvísanos por aquí apenas realices el comprobante para registrarlo. ¡Gracias por tu confianza!`
+    });
+  };
+
+  const confirmarWa = async () => {
+    if (!waModal) return;
+    const cleanPhone = String(waModal.phone || "").trim();
+    const cleanText = String(waModal.texto || "").trim();
+    if (!cleanText) return sileo.error("Escribe el mensaje.");
+
+    const chosenAcc = waAccs.find(a => String(a.id) === String(waModal.accountId)) || waAccs[0];
+    if (chosenAcc && cleanPhone) {
+      setSendingWa(true);
+      try {
+        const r = await fetch(`${getApiUrl(db)}/api/whatsapp/send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            accountId: chosenAcc.id,
+            phone: cleanPhone,
+            text: cleanText,
+            dealId: waModal.dealId || null,
+            org_id: db.usuario?.org_id
+          })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.ok) {
+          sileo.success("Mensaje enviado por WhatsApp");
+          setWaModal(null);
+          return;
+        }
+      } catch (_) {}
+      finally {
+        setSendingWa(false);
+      }
+    }
+
+    const digits = cleanPhone.replace(/\D/g, "");
+    const url = digits
+      ? `https://wa.me/${digits}?text=${encodeURIComponent(cleanText)}`
+      : `https://wa.me/?text=${encodeURIComponent(cleanText)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+    setWaModal(null);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <EncabezadoSeccion
+        title="Portal del Cliente y Cobros Recurrentes"
+        sub="Comparte avances y documentos con tus clientes y controla renovaciones y mensualidades"
+        actions={
+          tab === "portales" ? (
+            <Btn onClick={abrirCrearPortal}><Ico k="plus" size={14} /> Nuevo Portal Cliente</Btn>
+          ) : (
+            <Btn onClick={abrirCrearCobro}><Ico k="plus" size={14} /> Nuevo Cobro Recurrente</Btn>
+          )
+        }
+      />
+
+      {/* TABS */}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {[
+          { id: "portales", label: `Portales de Clientes (${portals.length})`, icon: "link" },
+          { id: "cobros", label: `Cobros Recurrentes (${cobros.filter(c => c.estado === "activo").length})`, icon: "credit-card" }
+        ].map(t => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            style={{
+              display: "inline-flex", alignItems: "center", gap: 7,
+              padding: "8px 14px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+              background: tab === t.id ? T.teal : T.bg1,
+              color: tab === t.id ? T.btnText : T.whiteOff,
+              border: `1px solid ${tab === t.id ? T.teal : T.border}`
+            }}
+          >
+            <Ico k={t.icon} size={13} /> {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: PORTALES */}
+      {tab === "portales" && (
+        portals.length === 0 ? (
+          <Tarjeta style={{ padding: 36, textAlign: "center" }}>
+            <Vacio text="Aún no has creado portales para clientes. Crea uno y comparte el enlace por WhatsApp para dar una experiencia de nivel ejecutivo." />
+            <div style={{ marginTop: 14 }}>
+              <Btn onClick={abrirCrearPortal}><Ico k="plus" size={14} /> Crear primer Portal</Btn>
+            </div>
+          </Tarjeta>
+        ) : (
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
+            {portals.map(pt => {
+              const dl = (db.deals || []).find(d => d.id === pt.deal_id);
+              const pl = dl ? (db.pipelines || []).find(p => p.id === dl.pipeline_id) : null;
+              const stage = pl?.etapas?.find(e => e.id === dl?.etapa_id);
+              return (
+                <Tarjeta key={pt.id} style={{ padding: 16, display: "flex", flexDirection: "column", gap: 11, background: T.bg1 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                    <div>
+                      <div style={{ fontSize: 15, fontWeight: 700, color: T.white }}>{pt.cliente_nombre}</div>
+                      <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 2 }}>{pt.proyecto_titulo}</div>
+                    </div>
+                    {stage && (
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: "3px 8px", borderRadius: 99, background: T.bg2, border: `1px solid ${T.borderHi}`, color: T.white, textTransform: "uppercase" }}>
+                        {stage.nombre}
+                      </span>
+                    )}
+                  </div>
+
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 11, color: T.whiteDim }}>
+                    {pt.mostrar_etapas !== false && <span style={{ padding: "2px 7px", borderRadius: 5, background: T.bg0, border: `1px solid ${T.border}` }}>Progreso en vivo</span>}
+                    {pt.mostrar_cotizaciones !== false && <span style={{ padding: "2px 7px", borderRadius: 5, background: T.bg0, border: `1px solid ${T.border}` }}>Propuestas PDF</span>}
+                    {pt.mostrar_facturas !== false && <span style={{ padding: "2px 7px", borderRadius: 5, background: T.bg0, border: `1px solid ${T.border}` }}>Facturas</span>}
+                  </div>
+
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: "auto" }}>
+                    <Btn size="sm" onClick={() => abrirWaPortal(pt)} style={{ height: 29, fontSize: 11.5 }}>
+                      <Ico k="phone" size={12} /> WhatsApp
+                    </Btn>
+                    <Btn variant="secundario" size="sm" onClick={async () => {
+                      const u = buildPortalLink(pt.token || pt.id);
+                      try { await navigator.clipboard.writeText(u); sileo.success("Enlace del portal copiado"); } catch (_) { window.prompt("Copia el enlace:", u); }
+                    }} style={{ height: 29, fontSize: 11.5 }}>
+                      <Ico k="copy" size={12} /> Copiar Link
+                    </Btn>
+                    <Btn variant="secundario" size="sm" onClick={() => window.open(buildPortalLink(pt.token || pt.id), "_blank")} style={{ height: 29, fontSize: 11.5 }}>
+                      <Ico k="eye" size={12} /> Ver
+                    </Btn>
+                    <Btn variant="secundario" size="sm" onClick={() => abrirEditarPortal(pt)} style={{ height: 29, fontSize: 11.5 }}>
+                      <Ico k="edit" size={12} />
+                    </Btn>
+                    {eliminarDeSupa && (
+                      <Btn variant="fantasma" size="sm" onClick={() => { if (confirm(`¿Eliminar el portal de ${pt.cliente_nombre}?`)) eliminarDeSupa("client_portals", pt.id); }} style={{ height: 29, color: T.red, marginLeft: "auto" }}>
+                        <Ico k="trash" size={12} />
+                      </Btn>
+                    )}
+                  </div>
+                </Tarjeta>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* TAB 2: COBROS RECURRENTES */}
+      {tab === "cobros" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="crm-grid-4-mobile-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+            {[
+              { label: "MRR Estimado", val: money(Math.round(mrr)), color: T.green },
+              { label: "Activos", val: cobros.filter(c => c.estado === "activo").length, color: T.white },
+              { label: "Próximos 7 días", val: cobrosProximos.length, color: T.amber },
+              { label: "Vencidos", val: cobrosVencidos.length, color: cobrosVencidos.length > 0 ? T.red : T.whiteDim }
+            ].map((k, i) => (
+              <Tarjeta key={i} style={{ padding: "14px 16px", background: T.bg1 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase" }}>{k.label}</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: k.color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{k.val}</div>
+              </Tarjeta>
+            ))}
+          </div>
+
+          {cobros.length === 0 ? (
+            <Tarjeta style={{ padding: 36, textAlign: "center" }}>
+              <Vacio text="Aún no tienes mensualidades ni renovaciones configuradas. Agrega tus clientes recurrentes para recibir alertas automáticas antes de cada cobro." />
+              <div style={{ marginTop: 14 }}>
+                <Btn onClick={abrirCrearCobro}><Ico k="plus" size={14} /> Agregar Cobro Recurrente</Btn>
+              </div>
+            </Tarjeta>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {cobros.map(cb => {
+                const d = daysUntil(cb.proximo_cobro);
+                const pausado = cb.estado !== "activo";
+                const badge = pausado
+                  ? { txt: "Pausado", bg: T.bg2, color: T.whiteDim, border: T.border }
+                  : d < 0
+                    ? { txt: `Vencido hace ${Math.abs(d)}d`, bg: T.redS, color: T.red, border: T.red }
+                    : d === 0
+                      ? { txt: "Vence hoy", bg: T.amberS, color: T.amber, border: T.amber }
+                      : d <= 7
+                        ? { txt: `Vence en ${d} días`, bg: T.amberS, color: T.amber, border: T.amber }
+                        : { txt: `Al día (${fdate(cb.proximo_cobro)})`, bg: T.greenS, color: T.green, border: T.green };
+
+                return (
+                  <Tarjeta key={cb.id} style={{ padding: 15, background: T.bg1, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 14.5, fontWeight: 700, color: T.white }}>{cb.cliente_nombre}</span>
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: badge.bg, color: badge.color, border: `1px solid ${badge.border}` }}>
+                            {badge.txt}
+                          </span>
+                          <span style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim }}>{FREQ_LABEL[cb.frecuencia] || "Mensual"}</span>
+                        </div>
+                        <div style={{ fontSize: 12.5, color: T.whiteOff, marginTop: 3 }}>{cb.concepto}</div>
+                        <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>
+                          Próximo cobro: <strong>{fdate(cb.proximo_cobro)}</strong>
+                          {cb.ultimo_pago ? ` · Último pago: ${fdate(cb.ultimo_pago)}` : ""}
+                          {(cb.historial_pagos || []).length > 0 ? ` · ${cb.historial_pagos.length} pagos registrados` : ""}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 19, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                        {money(cb.monto)}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      {!pausado && (
+                        <Btn size="sm" variant="exito" onClick={() => registrarPagoCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>
+                          <Ico k="check" size={12} /> Registrar Pago
+                        </Btn>
+                      )}
+                      <Btn size="sm" onClick={() => abrirWaCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>
+                        <Ico k="phone" size={12} /> Recordar por WhatsApp
+                      </Btn>
+                      <Btn size="sm" variant="secundario" onClick={() => abrirEditarCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>
+                        <Ico k="edit" size={12} /> Editar
+                      </Btn>
+                      <Btn size="sm" variant="fantasma" onClick={() => guardarEnSupa("cobros_recurrentes", { ...cb, estado: pausado ? "activo" : "pausado" })} style={{ height: 29, fontSize: 11.5 }}>
+                        {pausado ? "Reanudar" : "Pausar"}
+                      </Btn>
+                      {eliminarDeSupa && (
+                        <Btn size="sm" variant="fantasma" onClick={() => { if (confirm(`¿Eliminar cobro de ${cb.cliente_nombre}?`)) eliminarDeSupa("cobros_recurrentes", cb.id); }} style={{ height: 29, color: T.red, marginLeft: "auto" }}>
+                          <Ico k="trash" size={12} />
+                        </Btn>
+                      )}
+                    </div>
+                  </Tarjeta>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAL PORTAL */}
+      <Modal open={showPortalModal} onClose={() => setShowPortalModal(false)} title={editPortalId ? "Editar Portal del Cliente" : "Crear Portal del Cliente"} width={560}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <Campo label="Vincular a un Lead / Proyecto (recomendado)">
+            <Sel value={pForm.deal_id} onChange={e => onSelectPortalDeal(e.target.value)}>
+              <option value="">— Seleccionar Deal —</option>
+              {(db.deals || []).map(d => <option key={d.id} value={d.id}>{d.titulo} ({money(d.valor || 0)})</option>)}
+            </Sel>
+          </Campo>
+
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Nombre del cliente *">
+              <Inp value={pForm.cliente_nombre} onChange={e => setPForm(p => ({ ...p, cliente_nombre: e.target.value }))} placeholder="Ej: Klever Moreno" />
+            </Campo>
+            <Campo label="Nombre del proyecto / servicio">
+              <Inp value={pForm.proyecto_titulo} onChange={e => setPForm(p => ({ ...p, proyecto_titulo: e.target.value }))} placeholder="Ej: Rediseño Página Web" />
+            </Campo>
+          </div>
+
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="WhatsApp del cliente">
+              <Inp value={pForm.cliente_telefono} onChange={e => setPForm(p => ({ ...p, cliente_telefono: e.target.value }))} placeholder="+593 99..." />
+            </Campo>
+            <Campo label="WhatsApp del asesor (botón soporte)">
+              <Inp value={pForm.asesor_telefono} onChange={e => setPForm(p => ({ ...p, asesor_telefono: e.target.value }))} placeholder="+593 99..." />
+            </Campo>
+          </div>
+
+          <Campo label="Mensaje de bienvenida">
+            <Inp rows={2} value={pForm.mensaje_bienvenida} onChange={e => setPForm(p => ({ ...p, mensaje_bienvenida: e.target.value }))} />
+          </Campo>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 12, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}` }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase" }}>Secciones visibles en el portal</div>
+            {[
+              { k: "mostrar_etapas", label: "Barra de progreso del proyecto (etapas del Pipeline)" },
+              { k: "mostrar_cotizaciones", label: "Propuestas / Cotizaciones y descarga de PDF" },
+              { k: "mostrar_facturas", label: "Historial de Facturas emitidas" }
+            ].map(op => (
+              <label key={op.k} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.white, cursor: "pointer" }}>
+                <input type="checkbox" checked={Boolean(pForm[op.k])} onChange={e => setPForm(p => ({ ...p, [op.k]: e.target.checked }))} />
+                {op.label}
+              </label>
+            ))}
+          </div>
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowPortalModal(false)}>Cancelar</Btn>
+            <Btn onClick={guardarPortal}>{editPortalId ? "Guardar Cambios" : "Crear Portal Compartible"}</Btn>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL COBRO RECURRENTE */}
+      <Modal open={showCobroModal} onClose={() => setShowCobroModal(false)} title={editCobroId ? "Editar Cobro Recurrente" : "Nuevo Cobro Recurrente"} width={520}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {(db.contactos || []).length > 0 && (
+            <Campo label="Autocompletar desde contacto (opcional)">
+              <Sel value={cForm.contacto_id} onChange={e => {
+                const ct = (db.contactos || []).find(x => x.id === e.target.value);
+                setCForm(p => ({
+                  ...p,
+                  contacto_id: e.target.value,
+                  cliente_nombre: ct?.nombre || p.cliente_nombre,
+                  cliente_telefono: ct?.telefono || p.cliente_telefono,
+                  cliente_email: ct?.email || p.cliente_email
+                }));
+              }}>
+                <option value="">— Elegir contacto —</option>
+                {(db.contactos || []).map(c => <option key={c.id} value={c.id}>{c.nombre} {c.telefono ? `(${c.telefono})` : ""}</option>)}
+              </Sel>
+            </Campo>
+          )}
+
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Cliente *">
+              <Inp value={cForm.cliente_nombre} onChange={e => setCForm(p => ({ ...p, cliente_nombre: e.target.value }))} placeholder="Nombre del cliente" />
+            </Campo>
+            <Campo label="WhatsApp del cliente">
+              <Inp value={cForm.cliente_telefono} onChange={e => setCForm(p => ({ ...p, cliente_telefono: e.target.value }))} placeholder="+593 99..." />
+            </Campo>
+          </div>
+
+          <Campo label="Concepto / Plan *">
+            <Inp value={cForm.concepto} onChange={e => setCForm(p => ({ ...p, concepto: e.target.value }))} placeholder="Ej: Plan Mensual CRM / Soporte Web" />
+          </Campo>
+
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+            <Campo label="Monto ($) *">
+              <Inp type="number" min="1" value={cForm.monto} onChange={e => setCForm(p => ({ ...p, monto: +e.target.value }))} />
+            </Campo>
+            <Campo label="Frecuencia">
+              <Sel value={cForm.frecuencia} onChange={e => setCForm(p => ({ ...p, frecuencia: e.target.value }))}>
+                <option value="mensual">Mensual</option>
+                <option value="trimestral">Trimestral</option>
+                <option value="semestral">Semestral</option>
+                <option value="anual">Anual</option>
+              </Sel>
+            </Campo>
+            <Campo label="Próximo cobro *">
+              <Inp type="date" value={cForm.proximo_cobro} onChange={e => setCForm(p => ({ ...p, proximo_cobro: e.target.value }))} />
+            </Campo>
+          </div>
+
+          <Campo label="Notas internas">
+            <Inp rows={2} value={cForm.notas} onChange={e => setCForm(p => ({ ...p, notas: e.target.value }))} placeholder="Cuenta bancaria, observaciones..." />
+          </Campo>
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowCobroModal(false)}>Cancelar</Btn>
+            <Btn onClick={guardarCobro}>{editCobroId ? "Guardar Cambios" : "Guardar Cobro"}</Btn>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL CONFIRMACIÓN WHATSAPP */}
+      <Modal open={Boolean(waModal)} onClose={() => { if (!sendingWa) setWaModal(null); }} title={waModal?.title || "Confirmar envío por WhatsApp"} width={470}>
+        {waModal && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {waAccs.length > 0 && (
+              <Campo label="Enviar desde línea de WhatsApp">
+                <Sel value={waModal.accountId} onChange={e => setWaModal(p => ({ ...p, accountId: e.target.value }))}>
+                  {waAccs.map(a => <option key={a.id} value={a.id}>{a.nombre || a.phone || a.id}</option>)}
+                </Sel>
+              </Campo>
+            )}
+            <Campo label="Número de destino">
+              <Inp value={waModal.phone} onChange={e => setWaModal(p => ({ ...p, phone: e.target.value }))} placeholder="+593 99 123 4567" />
+            </Campo>
+            <Campo label="Mensaje">
+              <Inp rows={5} value={waModal.texto} onChange={e => setWaModal(p => ({ ...p, texto: e.target.value }))} />
+            </Campo>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 6, borderTop: `1px solid ${T.border}` }}>
+              <Btn variant="secundario" onClick={() => setWaModal(null)}>Cancelar</Btn>
+              <Btn onClick={confirmarWa} disabled={sendingWa}>
+                <Ico k="send" size={13} /> {sendingWa ? "Enviando..." : "Confirmar y Enviar"}
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+};

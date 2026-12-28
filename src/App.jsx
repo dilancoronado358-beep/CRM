@@ -35,6 +35,11 @@ import { Websites } from "./features/Websites";
 import { Playbook } from "./features/Playbook";
 import { EmailSequences } from "./features/EmailSequences";
 import { Finanzas } from "./features/Finanzas";
+import { Cotizaciones } from "./features/Cotizaciones";
+import { MensajesProgramados } from "./features/MensajesProgramados";
+import { MiDia } from "./features/MiDia";
+import { AgendaCitas } from "./features/AgendaCitas";
+import { PortalClientes } from "./features/PortalClientes";
 import { NotificationCenter } from "./features/NotificationCenter";
 import { DataHygiene } from "./features/DataHygiene";
 import { Login } from "./features/Login";
@@ -44,6 +49,9 @@ import { Soporte } from "./features/Soporte";
 import { FormularioPublico } from "./features/FormularioPublico";
 import { LandingPagePublica } from "./features/LandingPagePublica";
 import FirmaPublica from "./features/FirmaPublica";
+import { PropuestaPublica } from "./features/PropuestaPublica";
+import { AgendaPublica } from "./features/AgendaPublica";
+import { PortalPublico } from "./features/PortalPublico";
 
 // Chatbots y Chat Interno
 import { ChatWhatsApp } from "./features/ChatWhatsApp";
@@ -72,6 +80,7 @@ import {
   evaluateDueReminders,
   markReminderFired
 } from "./utils/reminderNotifications";
+import { dispatchScheduledMessage } from "./utils/scheduledSender";
 
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 // DICCIONARIO GLOBAL COMPLETO  (es = clave, en/ru/fr = traducciones)
@@ -111,6 +120,11 @@ const DICT = {
   "Notas Internas": { en: "Notes", ru: "Заметки", fr: "Notes" },
   "Reportes Analíticos": { en: "Reports", ru: "Отчёты", fr: "Rapports" },
   "Finanzas & Comisiones": { en: "Finances", ru: "Финансы", fr: "Finances" },
+  "Propuestas & Cotizaciones": { en: "Proposals & Quotes", ru: "Коммерческие предложения", fr: "Devis & Propositions" },
+  "Mensajes Programados": { en: "Scheduled Messages", ru: "Отложенные сообщения", fr: "Messages Programmés" },
+  "Mi Día de Ventas": { en: "My Sales Day", ru: "Мой день продаж", fr: "Ma Journée" },
+  "Agenda de Citas": { en: "Appointment Booking", ru: "Онлайн-запись", fr: "Prise de RDV" },
+  "Portal & Cobros": { en: "Client Portal & Billing", ru: "Портал и подписки", fr: "Portail & Abonnements" },
   "Limpieza de Datos": { en: "Data Hygiene", ru: "Очистка данных", fr: "Nettoyage des Données" },
   "Configuración": { en: "Settings", ru: "Настройки", fr: "Paramètres" },
   "Form Builder": { en: "Form Builder", ru: "Формы", fr: "Formulaires" },
@@ -316,6 +330,7 @@ export default function App() {
   const reminderPrefsRef = useRef(getReminderPrefs(db.usuario));
   const seenNotifIdsRef = useRef(null);
   const seenTeamMsgIdsRef = useRef(null);
+  const schedInFlightRef = useRef(new Set());
   const [teamUnreadTick, setTeamUnreadTick] = useState(0);
   useEffect(() => {
     dbLatestRef.current = db;
@@ -639,22 +654,36 @@ export default function App() {
     if (incoming.length > 0) {
       const latest = incoming[incoming.length - 1];
       const viewingSameRoom = modulo === "chat_equipo" && window.__CRM_ACTIVE_TEAM_ROOM__ === latest.room_id && !document.hidden;
-      if (!viewingSameRoom) {
+      const mentions = Array.isArray(latest.reacciones?.__mentions) ? latest.reacciones.__mentions.map(String) : [];
+      const isMentioned = mentions.includes(myId) || mentions.includes("*");
+
+      if (!viewingSameRoom || isMentioned) {
         const room = roomById.get(latest.room_id);
         const roomInfo = getRoomDisplayInfo(room, db.usuario, db.usuariosApp);
-        const title = room?.tipo === "group"
-          ? `${latest.sender_name || "Compañero"} en ${room.es_general ? "#General" : roomInfo.title}`
-          : `Mensaje de ${latest.sender_name || roomInfo.title}`;
+        const roomLabel = room?.es_general ? "#General" : roomInfo.title;
+        const title = isMentioned
+          ? `📣 ${latest.sender_name || "Compañero"} te mencionó en ${room?.tipo === "group" ? roomLabel : "el chat"}`
+          : room?.tipo === "group"
+            ? `${latest.sender_name || "Compañero"} en ${roomLabel}`
+            : `Mensaje de ${latest.sender_name || roomInfo.title}`;
         const body = latest.texto
-          ? (latest.texto.length > 80 ? latest.texto.slice(0, 80) + "..." : latest.texto)
+          ? (latest.texto.length > 90 ? latest.texto.slice(0, 90) + "..." : latest.texto)
           : latest.deal_ref
             ? `Compartió el lead "${latest.deal_ref.titulo}"`
             : latest.adjunto
-              ? `Envió ${latest.adjunto.tipo === "img" ? "una imagen" : latest.adjunto.nombre}`
+              ? (latest.adjunto.tipo === "audio"
+                ? `🎙 Envió una nota de voz (${latest.adjunto.duracion || "audio"})`
+                : `Envió ${latest.adjunto.tipo === "img" ? "una imagen" : latest.adjunto.nombre}`)
               : "Nuevo mensaje";
 
         const prefs = reminderPrefsRef.current || getReminderPrefs(db.usuario);
-        sileo.info({ title, description: body });
+        if (!viewingSameRoom) {
+          if (isMentioned) {
+            sileo.warning({ title, description: body });
+          } else {
+            sileo.info({ title, description: body });
+          }
+        }
 
         if (typeof document !== "undefined" && document.hidden) {
           showDeviceNotification({
@@ -666,12 +695,79 @@ export default function App() {
             onNavigate: setModulo
           });
         } else if (prefs.soundEnabled !== false) {
-          playNotificationChime(prefs.soundTone || "cristal", (prefs.soundVolume ?? 0.78) * 0.8);
+          const vol = isMentioned ? Math.min(1, prefs.soundVolume ?? 0.85) : (prefs.soundVolume ?? 0.78) * 0.8;
+          playNotificationChime(prefs.soundTone || "cristal", vol);
         }
       }
       setTeamUnreadTick(v => v + 1);
     }
   }, [db.team_chat_messages, db.team_chat_rooms, db.usuario?.id, modulo]);
+
+  // Motor de envío automático de Mensajes Programados (WhatsApp y Correo) cada 20 segundos
+  useEffect(() => {
+    if (!db.usuario?.id) return;
+
+    const runScheduledQueue = async () => {
+      const latestDb = dbLatestRef.current;
+      if (!latestDb?.usuario?.id) return;
+      const list = Array.isArray(latestDb.scheduled_messages) ? latestDb.scheduled_messages : [];
+      if (list.length === 0) return;
+
+      const nowMs = Date.now();
+      const myId = String(latestDb.usuario.id);
+      const isAdmin = latestDb.usuario.role === "admin";
+
+      const due = list.filter(m => {
+        if (!m || m.estado !== "pendiente" || !m.programado_para) return false;
+        if (schedInFlightRef.current.has(m.id)) return false;
+        const ts = new Date(m.programado_para).getTime();
+        if (isNaN(ts) || ts > nowMs) return false;
+        // Evitar envíos duplicados entre distintos equipos: lo envía quien lo creó,
+        // o un admin si ya pasaron 90s y el creador no está conectado.
+        if (m.creado_por_id && String(m.creado_por_id) !== myId) {
+          return isAdmin && (nowMs - ts > 90000);
+        }
+        return true;
+      });
+
+      for (const item of due) {
+        schedInFlightRef.current.add(item.id);
+        try {
+          const res = await dispatchScheduledMessage(item, latestDb, guardarEnSupa);
+          const prefs = reminderPrefsRef.current || getReminderPrefs(latestDb.usuario);
+          if (res.ok) {
+            const title = `Mensaje programado enviado (${item.canal === "whatsapp" ? "WhatsApp" : "Correo"})`;
+            const body = `Para ${item.contacto_nombre || item.destino}`;
+            sileo.success({ title, description: body });
+            if (typeof document !== "undefined" && document.hidden) {
+              showDeviceNotification({ title, body, tag: `sched-${item.id}`, url: "programados", prefs, onNavigate: setModulo });
+            } else if (prefs.soundEnabled !== false) {
+              playNotificationChime(prefs.soundTone || "cristal", (prefs.soundVolume ?? 0.78) * 0.7);
+            }
+          } else {
+            sileo.error({
+              title: "Falló un mensaje programado",
+              description: `${item.contacto_nombre || item.destino}: ${res.error || "Error"}`
+            });
+          }
+        } finally {
+          schedInFlightRef.current.delete(item.id);
+        }
+      }
+    };
+
+    const initT = setTimeout(runScheduledQueue, 3000);
+    const interval = setInterval(runScheduledQueue, 20000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") runScheduledQueue();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearTimeout(initT);
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [db.usuario?.id, db.scheduled_messages?.length]);
 
   useEffect(() => {
     const clickAfuera = (e) => {
@@ -773,6 +869,18 @@ export default function App() {
     const token = hashURL.replace("#/sign/", "");
     return <FirmaPublica token={token} />;
   }
+  if (hashURL.startsWith("#/propuesta/")) {
+    const token = hashURL.replace("#/propuesta/", "").split("?")[0];
+    return <PropuestaPublica token={token} />;
+  }
+  if (hashURL.startsWith("#/agendar/")) {
+    const bkSlug = hashURL.replace("#/agendar/", "").split("?")[0];
+    return <AgendaPublica slug={bkSlug} />;
+  }
+  if (hashURL.startsWith("#/portal/")) {
+    const ptToken = hashURL.replace("#/portal/", "").split("?")[0];
+    return <PortalPublico token={ptToken} />;
+  }
 
   // Prevención de Crash por Anclas en Landing Pages
   if (hashURL === "#form-section" || hashURL === "#features-section") {
@@ -850,6 +958,7 @@ export default function App() {
 
   const MODULOS = [
     { id: "dashboard", label: t("Control Center"), role: t("Ventas"), comp: Dashboard },
+    { id: "mi_dia", label: t("Mi Día de Ventas"), role: t("Ventas"), comp: MiDia },
     { id: "asistente", label: t("Asistente Ensing"), role: t("Ventas"), comp: QualifiBot, reqQualifi: true },
     { id: "pipeline", label: t("Pipeline (Kanban)"), role: t("Ventas"), comp: Pipeline },
     { id: "deals", label: t("Deals / Oportunidades"), role: t("Ventas"), comp: Deals },
@@ -857,7 +966,10 @@ export default function App() {
     { id: "empresas", label: t("Empresas"), role: t("Agenda"), comp: Empresas },
     { id: "actividades", label: t("Registro Actividades"), role: t("Agenda"), comp: Actividades },
     { id: "tareas", label: t("Gestión de Tareas"), role: t("Agenda"), comp: Tareas },
+    { id: "agenda_citas", label: t("Agenda de Citas"), role: t("Agenda"), comp: AgendaCitas },
     { id: "catalogo", label: t("Catálogo & Precios"), role: t("Facturación"), comp: Productos },
+    { id: "cotizaciones", label: t("Propuestas & Cotizaciones"), role: t("Facturación"), comp: Cotizaciones },
+    { id: "portal_clientes", label: t("Portal & Cobros"), role: t("Facturación"), comp: PortalClientes },
     { id: "tienda", label: t("Tienda"), role: t("Facturación"), comp: Tienda },
     { id: "facturacion", label: t("Facturación"), role: t("Facturación"), comp: Facturacion },
     { id: "finanzas", label: t("Finanzas & Comisiones"), role: t("Facturación"), comp: Finanzas, adminOnly: true },
@@ -867,6 +979,7 @@ export default function App() {
     { id: "telegram", label: t("Telegram"), role: t("Comunicación"), comp: ChatTelegram },
     { id: "instagram", label: t("Instagram"), role: t("Comunicación"), comp: ChatInstagram },
     { id: "facebook", label: t("Facebook"), role: t("Comunicación"), comp: ChatFacebook },
+    { id: "programados", label: t("Mensajes Programados"), role: t("Comunicación"), comp: MensajesProgramados },
     { id: "plantillas", label: t("Plantillas Email"), role: t("Comunicación"), comp: PlantillasEmail },
     { id: "calendario", label: t("Calendario Global"), role: t("Herramientas"), comp: Calendario },
     { id: "documentos", label: t("Gestión Documental"), role: t("Sistema"), comp: Documentos },
@@ -982,6 +1095,14 @@ export default function App() {
 
   const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, sendBroadcast, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
   const teamUnreadCount = countTotalUnreadTeamMessages(db.team_chat_rooms, db.team_chat_messages, db.usuario);
+  const pendingSchedCount = (db.scheduled_messages || []).filter(m => m && m.estado === "pendiente").length;
+  const urgentCobrosCount = (db.cobros_recurrentes || []).filter(c => {
+    if (!c || c.estado !== "activo" || !c.proximo_cobro) return false;
+    const target = new Date(String(c.proximo_cobro).slice(0, 10) + "T00:00:00");
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return !isNaN(target.getTime()) && Math.round((target.getTime() - today.getTime()) / 86400000) <= 7;
+  }).length;
   void teamUnreadTick;
 
   return (
@@ -1046,15 +1167,17 @@ export default function App() {
                   const act = modulo === m.id;
                   const showLabel = isMobile || menuAbierto;
                   const icons = { 
-                    dashboard: "board", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
-                    actividades: "lightning", tareas: "check", catalogo: "grid", chat_equipo: "message", email: "mail", whatsapp: "phone", 
-                    telegram: "paper-plane", instagram: "camera", facebook: "users", plantillas: "template", 
+                    dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
+                    actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", portal_clientes: "link", chat_equipo: "message", email: "mail", whatsapp: "phone", 
+                    telegram: "paper-plane", instagram: "camera", facebook: "users", programados: "clock", plantillas: "template", 
                     calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", 
                     config: "cog", formularios: "template", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
                     tienda: "grid", facturacion: "note", soporte: "mail"
                   };
                   const showTeamBadge = m.id === "chat_equipo" && teamUnreadCount > 0;
+                  const showSchedBadge = m.id === "programados" && pendingSchedCount > 0;
+                  const showCobrosBadge = m.id === "portal_clientes" && urgentCobrosCount > 0;
                   return (
                     <button key={m.id} onClick={() => { setModulo(m.id); if (isMobile) setMobileMenuOpen(false); }} title={!showLabel ? m.label : undefined}
                       style={{ 
@@ -1105,6 +1228,48 @@ export default function App() {
                           right: showLabel ? undefined : 4
                         }}>
                           {teamUnreadCount > 99 ? "99+" : teamUnreadCount}
+                        </span>
+                      )}
+                      {showSchedBadge && (
+                        <span style={{
+                          minWidth: 18,
+                          height: 18,
+                          padding: "0 5px",
+                          borderRadius: 99,
+                          background: T.teal,
+                          color: T.btnText,
+                          fontSize: 10,
+                          fontWeight: 800,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 3,
+                          right: showLabel ? undefined : 4
+                        }}>
+                          {pendingSchedCount > 99 ? "99+" : pendingSchedCount}
+                        </span>
+                      )}
+                      {showCobrosBadge && (
+                        <span style={{
+                          minWidth: 18,
+                          height: 18,
+                          padding: "0 5px",
+                          borderRadius: 99,
+                          background: T.amber,
+                          color: "#111111",
+                          fontSize: 10,
+                          fontWeight: 800,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 3,
+                          right: showLabel ? undefined : 4
+                        }}>
+                          {urgentCobrosCount > 99 ? "99+" : urgentCobrosCount}
                         </span>
                       )}
                     </button>

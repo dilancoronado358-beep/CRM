@@ -257,3 +257,43 @@ html, body, #root {
     font-size: 16px !important;
   }
 }
+
+/* Impresión limpia (evita cortes de altura por media-query móvil y oculta toasts/botones) */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  html, body, #root {
+    height: auto !important;
+    min-height: auto !important;
+    max-width: none !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print,
+  [data-sileo-toaster],
+  [data-sileo-viewport],
+  [role="region"][aria-label*="Notifications"] {
+    display: none !important;
+  }
+
+  .proposal-print-page {
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+  }
+
+  .proposal-print-card {
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+  }
+}

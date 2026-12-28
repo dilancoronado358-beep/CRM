@@ -49,7 +49,7 @@ const calculateLeadScore = (db, deal) => {
   return Math.min(100, score);
 };
 
-const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardarEnSupa, ejecutarAutomaciones, ejecutarAutomacionesPorCampo, canManageLeads, setModulo, setShowConfigCampos, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, setFocusContactoId }) => {
+const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardarEnSupa, eliminarDeSupa, ejecutarAutomaciones, ejecutarAutomacionesPorCampo, canManageLeads, setModulo, setShowConfigCampos, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, setFocusContactoId }) => {
   const isMobile = useIsMobile(900);
   const allCamposDef = db.campos_personalizados || [];
   const customFieldsDef = getCustomOnlyFields(allCamposDef);
@@ -608,18 +608,23 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
             )}
             
             {rightTab === "finanzas" && (
-              <div style={{ padding: 16 }}>
-                 <div style={{ fontSize: 12, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 12 }}>Resumen Financiero</div>
-                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                   <div style={{ padding: 14, background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
-                     <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Ingreso proyectado</div>
-                     <div style={{ fontSize: 20, fontWeight: 700, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(f.valor || editDeal?.valor || 0)}</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ padding: "14px 14px 4px" }}>
+                   <div style={{ fontSize: 11.5, fontWeight: 700, color: T.white, textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 10 }}>Resumen Financiero</div>
+                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                     <div style={{ padding: 12, background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
+                       <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Ingreso proyectado</div>
+                       <div style={{ fontSize: 19, fontWeight: 700, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(f.valor || editDeal?.valor || 0)}</div>
+                     </div>
+                     <div style={{ padding: 12, background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
+                       <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Costos asociados</div>
+                       <div style={{ fontSize: 19, fontWeight: 700, color: T.red, fontVariantNumeric: "tabular-nums" }}>{money((db.finanzas_gastos || []).filter(g => g.deal_id === editDeal?.id).reduce((acc, g) => acc + g.monto, 0))}</div>
+                     </div>
                    </div>
-                   <div style={{ padding: 14, background: T.bg0, borderRadius: 6, border: `1px solid ${T.border}` }}>
-                     <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600, textTransform: "uppercase", marginBottom: 4 }}>Costos asociados</div>
-                     <div style={{ fontSize: 20, fontWeight: 700, color: T.red, fontVariantNumeric: "tabular-nums" }}>{money((db.finanzas_gastos || []).filter(g => g.deal_id === editDeal?.id).reduce((acc, g) => acc + g.monto, 0))}</div>
-                   </div>
-                 </div>
+                </div>
+                {editDeal && (
+                  <Cotizaciones db={db} deal={editDeal} guardarEnSupa={guardarEnSupa} eliminarDeSupa={eliminarDeSupa} />
+                )}
               </div>
             )}
 
@@ -1914,6 +1919,7 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
           onGuardar={guardarDeal}
           onCancelar={() => { setShowDealForm(false); setEditDeal(null); }}
           guardarEnSupa={guardarEnSupa}
+          eliminarDeSupa={eliminarDeSupa}
           ejecutarAutomaciones={ejecutarAutomaciones}
           ejecutarAutomacionesPorCampo={ejecutarAutomacionesPorCampo}
           canManageLeads={canManageLeads}

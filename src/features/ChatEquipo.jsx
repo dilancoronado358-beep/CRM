@@ -123,9 +123,18 @@ export const ChatEquipo = ({
   const [showRoomInfo, setShowRoomInfo] = useState(false);
   const [editGroupData, setEditGroupData] = useState(null);
 
-  // Indicador en tiempo real "está escribiendo..."
+  // Indicador en tiempo real "está escribiendo..." + notas de voz + menciones @
   const [typingByRoom, setTypingByRoom] = useState({});
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
+  const [mentionQuery, setMentionQuery] = useState(null); // null o texto tras '@'
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const recordSecsRef = useRef(0);
+  const recordCancelRef = useRef(false);
   const lastTypingEmitRef = useRef(0);
+  const lastReadReceiptRef = useRef({});
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
@@ -245,14 +254,46 @@ export const ChatEquipo = ({
       .sort((a, b) => new Date(a.creado || 0).getTime() - new Date(b.creado || 0).getTime());
   }, [allMessages, activeRoom, msgSearch]);
 
-  // Marcar sala activa como leída y auto-scroll al llegar mensajes
+  // Marcar sala activa como leída localmente + sincronizar visto (✓✓) en peer_meta.__read_by
   useEffect(() => {
     if (!activeRoom || !myId) return;
     const latest = roomMessages[roomMessages.length - 1];
-    const ts = latest ? Math.max(Date.now(), new Date(latest.creado).getTime()) : Date.now();
+    const latestTs = latest ? new Date(latest.creado).getTime() : 0;
+    const ts = latest ? Math.max(Date.now(), latestTs) : Date.now();
     const updated = markRoomAsRead(myId, activeRoom.id, ts);
     setReadMap({ ...updated });
+
+    // Si hay mensajes de compañeros más recientes que nuestro último visto sincronizado, actualizar __read_by
+    if (latest && String(latest.sender_id) !== myId) {
+      const existingReadTs = Number(activeRoom.peer_meta?.__read_by?.[myId]?.ts || 0);
+      const localReported = Number(lastReadReceiptRef.current[activeRoom.id] || 0);
+      if (latestTs > existingReadTs && latestTs > localReported) {
+        lastReadReceiptRef.current[activeRoom.id] = ts;
+        const nextPeerMeta = {
+          ...(activeRoom.peer_meta && typeof activeRoom.peer_meta === "object" ? activeRoom.peer_meta : {}),
+          __read_by: {
+            ...(activeRoom.peer_meta?.__read_by || {}),
+            [myId]: { name: usuario?.name || "Usuario", ts }
+          }
+        };
+        const roomWithRead = { ...activeRoom, peer_meta: nextPeerMeta };
+        setDb(d => ({
+          ...d,
+          team_chat_rooms: (d.team_chat_rooms || []).some(r => r.id === roomWithRead.id)
+            ? (d.team_chat_rooms || []).map(r => r.id === roomWithRead.id ? { ...r, peer_meta: nextPeerMeta } : r)
+            : [roomWithRead, ...(d.team_chat_rooms || [])]
+        }));
+        guardarEnSupa("team_chat_rooms", roomWithRead).catch(() => {});
+      }
+    }
   }, [activeRoom?.id, roomMessages.length, myId]);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      try { mediaRecorderRef.current?.stream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -347,6 +388,178 @@ export const ChatEquipo = ({
     }).catch(() => {});
   };
 
+  // Detectar menciones @Compañero o @Todos en el texto
+  const extractMentionsFromText = (txt) => {
+    if (!txt || !txt.includes("@")) return [];
+    const lower = txt.toLowerCase();
+    const found = new Set();
+    if (/@todos\b/i.test(txt)) found.add("*");
+    for (const u of teammates) {
+      const full = String(u.name || "").trim().toLowerCase();
+      const first = full.split(/\s+/)[0];
+      if ((full && lower.includes(`@${full}`)) || (first && first.length >= 2 && lower.includes(`@${first}`))) {
+        found.add(String(u.id));
+      }
+    }
+    return Array.from(found);
+  };
+
+  // Candidatos para autocompletado de menciones (@)
+  const mentionCandidates = useMemo(() => {
+    if (mentionQuery === null || !activeRoom) return [];
+    const q = mentionQuery.toLowerCase();
+    const list = [];
+    if (activeRoom.tipo === "group" && ("todos".includes(q) || !q)) {
+      list.push({ id: "*", name: "Todos", role: "Notificar a todo el grupo", isAll: true });
+    }
+    const pool = activeRoom.tipo === "group" && !activeRoom.es_general && Array.isArray(activeRoom.miembros)
+      ? teammates.filter(u => activeRoom.miembros.map(String).includes(String(u.id)))
+      : teammates;
+    for (const u of pool) {
+      if (!q || String(u.name || "").toLowerCase().includes(q)) {
+        list.push({ id: String(u.id), name: u.name, pic: u.profilePic, role: u.role === "admin" ? "Admin" : u.role === "manager" ? "Manager" : "Ventas" });
+      }
+    }
+    return list.slice(0, 6);
+  }, [mentionQuery, activeRoom, teammates]);
+
+  const insertMention = (candidate) => {
+    const label = candidate.isAll ? "Todos" : candidate.name;
+    const nextDraft = draft.replace(/@([^\s@]*)$/, `@${label} `);
+    setDraft(nextDraft);
+    setMentionQuery(null);
+    textareaRef.current?.focus();
+  };
+
+  // Fijar o desfijar mensaje importante arriba del chat (0ms optimista, guardado en peer_meta.__pinned)
+  const handleTogglePin = (msg) => {
+    if (!activeRoom || !msg) return;
+    const prevPinnedId = activeRoom.peer_meta?.__pinned?.id;
+    const nextPinned = prevPinnedId === msg.id ? null : {
+      id: msg.id,
+      sender_name: msg.sender_name || "Usuario",
+      texto: msg.texto || (msg.adjunto?.tipo === "audio" ? "🎙 Nota de voz" : msg.adjunto ? `📎 ${msg.adjunto.nombre}` : msg.deal_ref ? `💼 ${msg.deal_ref.titulo}` : "Mensaje fijado"),
+      creado: msg.creado
+    };
+    const nextPeerMeta = {
+      ...(activeRoom.peer_meta && typeof activeRoom.peer_meta === "object" ? activeRoom.peer_meta : {}),
+      __pinned: nextPinned
+    };
+    const roomUpdated = { ...activeRoom, peer_meta: nextPeerMeta };
+    setActiveMsgActions(null);
+    setDb(d => ({
+      ...d,
+      team_chat_rooms: (d.team_chat_rooms || []).some(r => r.id === roomUpdated.id)
+        ? (d.team_chat_rooms || []).map(r => r.id === roomUpdated.id ? { ...r, peer_meta: nextPeerMeta } : r)
+        : [roomUpdated, ...(d.team_chat_rooms || [])]
+    }));
+    sileo.success(nextPinned ? "Mensaje fijado arriba del chat" : "Mensaje desfijado");
+    guardarEnSupa("team_chat_rooms", roomUpdated).catch(() => {});
+  };
+
+  // Grabación de Notas de Voz (MediaRecorder compatible con Chrome, Edge, Android y iPhone Safari)
+  const formatSecs = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+  const startVoiceRecording = async () => {
+    if (!activeRoom || isRecording) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      return sileo.error("Tu navegador no soporta grabación de audio.");
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+      const chosenMime = mimeTypes.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; } }) || "";
+      const recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+      recordCancelRef.current = false;
+      recordSecsRef.current = 0;
+      setRecordSecs(0);
+      setIsRecording(true);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach(tr => tr.stop());
+        if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+        setIsRecording(false);
+        if (recordCancelRef.current || audioChunksRef.current.length === 0) return;
+
+        const mime = recorder.mimeType || chosenMime || "audio/webm";
+        const blob = new Blob(audioChunksRef.current, { type: mime });
+        const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
+        const durLabel = formatSecs(Math.max(1, recordSecsRef.current));
+
+        setUploadingFile(true);
+        try {
+          let audioUrl = null;
+          try {
+            const path = `${myOrgId || "general"}/team_chat/voice_${uid()}.${ext}`;
+            const { error: upErr } = await sb.storage.from("crm-documentos").upload(path, blob, { contentType: mime });
+            if (!upErr) {
+              const { data: pub } = sb.storage.from("crm-documentos").getPublicUrl(path);
+              audioUrl = pub?.publicUrl || null;
+            }
+          } catch (_) {}
+
+          if (!audioUrl && blob.size <= 2 * 1024 * 1024) {
+            audioUrl = await new Promise(resolve => {
+              const r = new FileReader();
+              r.onload = () => resolve(r.result);
+              r.onerror = () => resolve(null);
+              r.readAsDataURL(blob);
+            });
+          }
+
+          if (!audioUrl) {
+            sileo.error("No se pudo guardar la nota de voz.");
+            return;
+          }
+
+          handleSendMessage({
+            adjunto: {
+              tipo: "audio",
+              nombre: "Nota de voz",
+              duracion: durLabel,
+              size: `${Math.max(1, Math.round(blob.size / 1024))} KB`,
+              url: audioUrl
+            }
+          });
+        } finally {
+          setUploadingFile(false);
+        }
+      };
+
+      recorder.start(250);
+      recordTimerRef.current = setInterval(() => {
+        recordSecsRef.current += 1;
+        setRecordSecs(recordSecsRef.current);
+        if (recordSecsRef.current >= 120) {
+          stopVoiceRecording(false);
+        }
+      }, 1000);
+    } catch (err) {
+      sileo.error("Permite el acceso al micrófono para grabar notas de voz.");
+    }
+  };
+
+  const stopVoiceRecording = (cancel = false) => {
+    recordCancelRef.current = cancel;
+    if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      } else {
+        setIsRecording(false);
+      }
+    } catch (_) {
+      setIsRecording(false);
+    }
+  };
+
   // Enviar mensaje (0ms optimista en pantalla + guardado paralelo en Supabase)
   const handleSendMessage = ({ customText = null, adjunto = null, dealRef = null } = {}) => {
     if (!activeRoom || !usuario) return;
@@ -354,6 +567,7 @@ export const ChatEquipo = ({
     if (!text && !adjunto && !dealRef) return;
 
     const nowIso = new Date().toISOString();
+    const mentions = extractMentionsFromText(text);
     const msg = {
       id: "tm_" + uid(),
       room_id: activeRoom.id,
@@ -363,17 +577,17 @@ export const ChatEquipo = ({
       sender_pic: usuario.profilePic || null,
       sender_role: usuario.role || "ventas",
       texto: text,
-      reply_to: replyTo ? { id: replyTo.id, sender_name: replyTo.sender_name, texto: replyTo.texto || (replyTo.adjunto ? `📎 ${replyTo.adjunto.nombre}` : replyTo.deal_ref ? `💼 ${replyTo.deal_ref.titulo}` : "") } : null,
+      reply_to: replyTo ? { id: replyTo.id, sender_name: replyTo.sender_name, texto: replyTo.texto || (replyTo.adjunto?.tipo === "audio" ? "🎙 Nota de voz" : replyTo.adjunto ? `📎 ${replyTo.adjunto.nombre}` : replyTo.deal_ref ? `💼 ${replyTo.deal_ref.titulo}` : "") } : null,
       adjunto: adjunto || null,
       deal_ref: dealRef || null,
-      reacciones: {},
+      reacciones: mentions.length > 0 ? { __mentions: mentions } : {},
       creado: nowIso,
       org_id: myOrgId
     };
 
     const previewTxt = text
       || (dealRef ? `💼 Lead: ${dealRef.titulo}` : "")
-      || (adjunto ? (adjunto.tipo === "img" ? "📷 Imagen" : `📎 ${adjunto.nombre}`) : "");
+      || (adjunto ? (adjunto.tipo === "audio" ? `🎙 Nota de voz (${adjunto.duracion || "0:01"})` : adjunto.tipo === "img" ? "📷 Imagen" : `📎 ${adjunto.nombre}`) : "");
 
     const roomUpdated = {
       ...activeRoom,
@@ -384,6 +598,7 @@ export const ChatEquipo = ({
 
     // 1. Actualización instantánea (0ms) en UI
     if (customText === null) setDraft("");
+    setMentionQuery(null);
     setReplyTo(null);
     setShowEmojiPicker(false);
     setShowDealPicker(false);
@@ -924,6 +1139,47 @@ export const ChatEquipo = ({
                 </div>
               </div>
 
+              {/* MENSAJE FIJADO (PINNED) */}
+              {activeRoom.peer_meta?.__pinned && (
+                <div
+                  onClick={() => {
+                    const el = document.getElementById(`team-msg-${activeRoom.peer_meta.__pinned.id}`);
+                    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+                  }}
+                  style={{
+                    padding: "8px 14px",
+                    background: T.bg1,
+                    borderBottom: `1px solid ${T.border}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    cursor: "pointer"
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span style={{ fontSize: 13, flexShrink: 0 }}>📌</span>
+                    <div style={{ minWidth: 0 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: T.white }}>Fijado · {activeRoom.peer_meta.__pinned.sender_name}: </span>
+                      <span style={{ fontSize: 11.5, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {activeRoom.peer_meta.__pinned.texto}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    title="Desfijar mensaje"
+                    onClick={e => {
+                      e.stopPropagation();
+                      handleTogglePin({ id: activeRoom.peer_meta.__pinned.id });
+                    }}
+                    style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 3, flexShrink: 0 }}
+                  >
+                    <Ico k="x" size={13} />
+                  </button>
+                </div>
+              )}
+
               {/* BARRA DE BÚSQUEDA DENTRO DEL CHAT */}
               {msgSearchOpen && (
                 <div style={{ padding: "8px 14px", background: T.bg1, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", gap: 8 }}>
@@ -1005,12 +1261,19 @@ export const ChatEquipo = ({
                       && (new Date(msg.creado).getTime() - new Date(prev.creado).getTime()) < 180000;
 
                     const reactions = msg.reacciones && typeof msg.reacciones === "object"
-                      ? Object.entries(msg.reacciones).filter(([, list]) => Array.isArray(list) && list.length > 0)
+                      ? Object.entries(msg.reacciones).filter(([k, list]) => k !== "__mentions" && Array.isArray(list) && list.length > 0)
                       : [];
                     const showActions = activeMsgActions === msg.id;
+                    const isPinned = activeRoom.peer_meta?.__pinned?.id === msg.id;
+                    const msgTs = new Date(msg.creado || 0).getTime();
+                    const readByOthers = isMine
+                      ? Object.entries(activeRoom.peer_meta?.__read_by || {})
+                          .filter(([uidKey, info]) => String(uidKey) !== myId && Number(info?.ts || 0) >= msgTs)
+                          .map(([, info]) => info?.name || "Compañero")
+                      : [];
 
                     return (
-                      <div key={msg.id}>
+                      <div key={msg.id} id={`team-msg-${msg.id}`}>
                         {showDay && (
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", margin: "14px 0 10px" }}>
                             <span style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, background: T.bg1, border: `1px solid ${T.border}`, padding: "3px 12px", borderRadius: 99, textTransform: "capitalize" }}>
@@ -1093,6 +1356,14 @@ export const ChatEquipo = ({
                                     style={{ background: "none", border: "none", cursor: "pointer", color: T.whiteDim, padding: "3px 5px", display: "flex" }}
                                   >
                                     <Ico k="reply" size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTogglePin(msg)}
+                                    title={isPinned ? "Desfijar mensaje" : "Fijar mensaje arriba"}
+                                    style={{ background: "none", border: "none", cursor: "pointer", fontSize: 12.5, padding: "2px 4px", opacity: isPinned ? 1 : 0.7 }}
+                                  >
+                                    📌
                                   </button>
                                   {(isMine || isAdmin) && (
                                     <button
@@ -1187,9 +1458,28 @@ export const ChatEquipo = ({
                                 </div>
                               )}
 
-                              {/* IMAGEN / ARCHIVO ADJUNTO */}
+                              {/* IMAGEN / AUDIO (NOTA DE VOZ) / ARCHIVO ADJUNTO */}
                               {msg.adjunto && (
-                                msg.adjunto.tipo === "img" ? (
+                                msg.adjunto.tipo === "audio" ? (
+                                  <div
+                                    onClick={e => e.stopPropagation()}
+                                    style={{
+                                      display: "flex",
+                                      flexDirection: "column",
+                                      gap: 5,
+                                      marginBottom: msg.texto ? 6 : 2,
+                                      minWidth: isMobile ? 210 : 240
+                                    }}
+                                  >
+                                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, fontWeight: 700, opacity: 0.9 }}>
+                                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                                        <Ico k="mic" size={12} /> Nota de voz
+                                      </span>
+                                      {msg.adjunto.duracion && <span>{msg.adjunto.duracion}</span>}
+                                    </div>
+                                    <audio controls preload="metadata" src={msg.adjunto.url} style={{ width: "100%", height: 32, borderRadius: 6 }} />
+                                  </div>
+                                ) : msg.adjunto.tipo === "img" ? (
                                   <div style={{ marginBottom: msg.texto ? 6 : 2 }}>
                                     <img
                                       src={msg.adjunto.url}
@@ -1226,15 +1516,37 @@ export const ChatEquipo = ({
                                 )
                               )}
 
-                              {/* TEXTO + HORA */}
+                              {/* TEXTO (con resaltado de @menciones) + HORA + VISTO (✓ / ✓✓) */}
                               <div style={{ display: "flex", alignItems: "flex-end", gap: 8, flexWrap: "wrap" }}>
                                 {msg.texto && (
                                   <div style={{ fontSize: 13.5, lineHeight: 1.45, whiteSpace: "pre-wrap" }}>
-                                    {msg.texto}
+                                    {msg.texto.split(/(@[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]+(?:\s+[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]+)?)/g).map((part, pIdx) => {
+                                      if (part.startsWith("@")) {
+                                        const isValidMention = /^@todos\b/i.test(part) || teammates.some(u => part.toLowerCase().startsWith(`@${String(u.name || "").split(" ")[0].toLowerCase()}`)) || (usuario?.name && part.toLowerCase().startsWith(`@${String(usuario.name).split(" ")[0].toLowerCase()}`));
+                                        if (isValidMention) {
+                                          return (
+                                            <span key={pIdx} style={{ fontWeight: 700, padding: "0 4px", borderRadius: 4, background: isMine ? "rgba(255,255,255,0.22)" : T.bg2 }}>
+                                              {part}
+                                            </span>
+                                          );
+                                        }
+                                      }
+                                      return part;
+                                    })}
                                   </div>
                                 )}
-                                <span style={{ fontSize: 10, opacity: 0.65, marginLeft: "auto", flexShrink: 0 }}>
-                                  {formatChatTime(msg.creado)}
+                                <span
+                                  title={isMine ? (readByOthers.length > 0 ? `Visto por ${readByOthers.join(", ")}` : "Enviado") : undefined}
+                                  style={{ fontSize: 10, opacity: 0.75, marginLeft: "auto", flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 3 }}
+                                >
+                                  <span>{formatChatTime(msg.creado)}</span>
+                                  {isMine && (
+                                    <Ico
+                                      k={readByOthers.length > 0 ? "checks" : "check_plain"}
+                                      size={12}
+                                      style={{ color: readByOthers.length > 0 ? "#38BDF8" : "currentColor", opacity: readByOthers.length > 0 ? 1 : 0.65 }}
+                                    />
+                                  )}
                                 </span>
                               </div>
                             </div>
@@ -1391,7 +1703,63 @@ export const ChatEquipo = ({
                 </div>
               )}
 
-              {/* COMPOSITOR DE MENSAJES */}
+              {/* POPOVER: AUTOCOMPLETADO DE MENCIONES (@) */}
+              {mentionCandidates.length > 0 && (
+                <div style={{
+                  position: "absolute",
+                  bottom: 66,
+                  left: isMobile ? 10 : 18,
+                  width: isMobile ? "calc(100% - 20px)" : 280,
+                  background: T.bg1,
+                  border: `1px solid ${T.borderHi}`,
+                  borderRadius: 10,
+                  boxShadow: "var(--shadow-lg)",
+                  padding: 5,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                  zIndex: 35
+                }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteFade, textTransform: "uppercase", padding: "4px 8px" }}>
+                    Mencionar compañero
+                  </div>
+                  {mentionCandidates.map(cand => (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => insertMention(cand)}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "7px 8px",
+                        borderRadius: 7,
+                        border: "none",
+                        background: "transparent",
+                        color: T.white,
+                        cursor: "pointer",
+                        textAlign: "left",
+                        fontFamily: "inherit"
+                      }}
+                      onMouseEnter={e => e.currentTarget.style.background = T.bg2}
+                      onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                    >
+                      {cand.isAll ? (
+                        <AvatarCircle icon="📣" color="#111111" size={26} />
+                      ) : (
+                        <AvatarCircle name={cand.name} pic={cand.pic} size={26} />
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white }}>@{cand.name}</div>
+                        <div style={{ fontSize: 10.5, color: T.whiteDim }}>{cand.role}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* COMPOSITOR DE MENSAJES (CON GRABADORA DE AUDIO Y @MENCIONES) */}
               <div style={{
                 padding: isMobile ? "8px 10px" : "11px 16px",
                 background: T.bg1,
@@ -1401,96 +1769,141 @@ export const ChatEquipo = ({
                 gap: 7,
                 flexShrink: 0
               }}>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  hidden
-                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt"
-                  onChange={e => {
-                    const f = e.target.files?.[0];
-                    if (f) handleUploadAttachment(f);
-                    e.target.value = "";
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={uploadingFile}
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Adjuntar imagen o documento"
-                  style={{ width: 34, height: 36, borderRadius: 8, border: `1px solid ${T.border}`, background: T.bg0, color: T.whiteDim, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
-                >
-                  <Ico k="paperclip" size={15} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowDealPicker(v => !v); setShowEmojiPicker(false); }}
-                  title="Compartir un Lead / Deal del Pipeline"
-                  style={{ width: 34, height: 36, borderRadius: 8, border: `1px solid ${showDealPicker ? T.teal : T.border}`, background: showDealPicker ? T.bg2 : T.bg0, color: T.whiteDim, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
-                >
-                  <Ico k="dollar" size={15} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setShowEmojiPicker(v => !v); setShowDealPicker(false); }}
-                  title="Insertar emoji"
-                  style={{ width: 34, height: 36, borderRadius: 8, border: `1px solid ${showEmojiPicker ? T.teal : T.border}`, background: showEmojiPicker ? T.bg2 : T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0, fontSize: 15 }}
-                >
-                  😊
-                </button>
+                {isRecording ? (
+                  <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "4px 10px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.red}` }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span style={{ width: 9, height: 9, borderRadius: "50%", background: T.red, animation: "pulse 1s infinite" }} />
+                      <span style={{ fontSize: 12.5, fontWeight: 700, color: T.white }}>Grabando audio</span>
+                      <span style={{ fontSize: 12.5, fontWeight: 700, color: T.red, fontVariantNumeric: "tabular-nums" }}>{formatSecs(recordSecs)}</span>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <Btn variant="secundario" size="sm" onClick={() => stopVoiceRecording(true)} style={{ height: 30 }}>
+                        Cancelar
+                      </Btn>
+                      <Btn size="sm" onClick={() => stopVoiceRecording(false)} style={{ height: 30 }}>
+                        <Ico k="send" size={12} /> Enviar audio
+                      </Btn>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      hidden
+                      accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt"
+                      onChange={e => {
+                        const f = e.target.files?.[0];
+                        if (f) handleUploadAttachment(f);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingFile}
+                      onClick={() => fileInputRef.current?.click()}
+                      title="Adjuntar imagen o documento"
+                      style={{ width: 34, height: 36, borderRadius: 8, border: `1px solid ${T.border}`, background: T.bg0, color: T.whiteDim, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                    >
+                      <Ico k="paperclip" size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShowDealPicker(v => !v); setShowEmojiPicker(false); }}
+                      title="Compartir un Lead / Deal del Pipeline"
+                      style={{ width: 34, height: 36, borderRadius: 8, border: `1px solid ${showDealPicker ? T.teal : T.border}`, background: showDealPicker ? T.bg2 : T.bg0, color: T.whiteDim, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                    >
+                      <Ico k="dollar" size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setShowEmojiPicker(v => !v); setShowDealPicker(false); }}
+                      title="Insertar emoji"
+                      style={{ width: 34, height: 36, borderRadius: 8, border: `1px solid ${showEmojiPicker ? T.teal : T.border}`, background: showEmojiPicker ? T.bg2 : T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0, fontSize: 15 }}
+                    >
+                      😊
+                    </button>
 
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={draft}
-                  onChange={e => {
-                    setDraft(e.target.value);
-                    emitTyping();
-                  }}
-                  onPaste={e => {
-                    const items = e.clipboardData?.items || [];
-                    for (const it of items) {
-                      if (it.type.startsWith("image/")) {
-                        const file = it.getAsFile();
-                        if (file) {
-                          e.preventDefault();
-                          handleUploadAttachment(file);
-                          break;
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
+                      value={draft}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setDraft(val);
+                        const mMatch = val.match(/(?:^|\s)@([^\s@]*)$/);
+                        setMentionQuery(mMatch ? mMatch[1] : null);
+                        emitTyping();
+                      }}
+                      onPaste={e => {
+                        const items = e.clipboardData?.items || [];
+                        for (const it of items) {
+                          if (it.type.startsWith("image/")) {
+                            const file = it.getAsFile();
+                            if (file) {
+                              e.preventDefault();
+                              handleUploadAttachment(file);
+                              break;
+                            }
+                          }
                         }
-                      }
-                    }
-                  }}
-                  onKeyDown={e => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendMessage();
-                    }
-                  }}
-                  placeholder={uploadingFile ? "Subiendo archivo..." : `Escribe en ${activeRoom.es_general ? "#General" : activeRoomInfo.title}...`}
-                  style={{
-                    flex: 1,
-                    minHeight: 36,
-                    maxHeight: 110,
-                    padding: "8px 12px",
-                    borderRadius: 8,
-                    border: `1px solid ${T.borderHi}`,
-                    background: T.bg0,
-                    color: T.white,
-                    fontSize: isMobile ? 16 : 13.5,
-                    fontFamily: "inherit",
-                    resize: "none",
-                    outline: "none",
-                    lineHeight: 1.4
-                  }}
-                />
+                      }}
+                      onKeyDown={e => {
+                        if (mentionCandidates.length > 0 && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+                          e.preventDefault();
+                          insertMention(mentionCandidates[0]);
+                          return;
+                        }
+                        if (e.key === "Escape" && mentionQuery !== null) {
+                          setMentionQuery(null);
+                          return;
+                        }
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendMessage();
+                        }
+                      }}
+                      placeholder={uploadingFile ? "Subiendo..." : `Escribe en ${activeRoom.es_general ? "#General" : activeRoomInfo.title} (usa @ para mencionar)...`}
+                      style={{
+                        flex: 1,
+                        minHeight: 36,
+                        maxHeight: 110,
+                        padding: "8px 12px",
+                        borderRadius: 8,
+                        border: `1px solid ${T.borderHi}`,
+                        background: T.bg0,
+                        color: T.white,
+                        fontSize: isMobile ? 16 : 13.5,
+                        fontFamily: "inherit",
+                        resize: "none",
+                        outline: "none",
+                        lineHeight: 1.4
+                      }}
+                    />
 
-                <Btn
-                  onClick={() => handleSendMessage()}
-                  disabled={(!draft.trim() && !uploadingFile) || sending}
-                  style={{ height: 36, padding: "0 14px", borderRadius: 8, flexShrink: 0 }}
-                >
-                  <Ico k="send" size={14} />
-                  {!isMobile && <span>Enviar</span>}
-                </Btn>
+                    {!draft.trim() ? (
+                      <button
+                        type="button"
+                        disabled={uploadingFile}
+                        onClick={startVoiceRecording}
+                        title="Grabar nota de voz"
+                        aria-label="Grabar nota de voz"
+                        style={{ width: 38, height: 36, borderRadius: 8, border: `1px solid ${T.borderHi}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                      >
+                        <Ico k="mic" size={16} />
+                      </button>
+                    ) : (
+                      <Btn
+                        onClick={() => handleSendMessage()}
+                        disabled={uploadingFile}
+                        style={{ height: 36, padding: "0 14px", borderRadius: 8, flexShrink: 0 }}
+                      >
+                        <Ico k="send" size={14} />
+                        {!isMobile && <span>Enviar</span>}
+                      </Btn>
+                    )}
+                  </>
+                )}
               </div>
             </>
           )}
