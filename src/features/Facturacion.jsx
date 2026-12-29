@@ -3,6 +3,7 @@ import { T } from "../theme";
 import { uid, money, fdate } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico, KPI, Chip, Vacio } from "../components/ui";
 import { sileo } from "../utils/sileo";
+import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
 
 const ESTADOS = {
   borrador:  { label: "Borrador",  color: T.whiteDim,  bg: "rgba(255,255,255,0.08)", icon: "note"    },
@@ -311,7 +312,33 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
                     <div style={{ display: "flex", gap: 6 }}>
                       <button onClick={() => setShowViewer(fac)} title="Ver" style={{ padding: 6, borderRadius: 8, border: `1px solid ${T.borderHi}`, background: "transparent", cursor: "pointer", color: T.teal }} onMouseEnter={e => e.currentTarget.style.background = T.tealSoft} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k="eye" size={14} /></button>
                       <button onClick={() => abrirEditar(fac)} title="Editar" style={{ padding: 6, borderRadius: 8, border: `1px solid ${T.borderHi}`, background: "transparent", cursor: "pointer", color: T.whiteDim }} onMouseEnter={e => e.currentTarget.style.background = T.bg2} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k="edit" size={14} /></button>
-                      <button onClick={() => imprimir(fac)} title="Imprimir" style={{ padding: 6, borderRadius: 8, border: `1px solid ${T.borderHi}`, background: "transparent", cursor: "pointer", color: T.amber }} onMouseEnter={e => e.currentTarget.style.background = "rgba(245,158,11,0.1)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k="note" size={14} /></button>
+                      <button onClick={() => imprimir(fac)} title="Imprimir Factura" style={{ padding: 6, borderRadius: 8, border: `1px solid ${T.borderHi}`, background: "transparent", cursor: "pointer", color: T.amber }} onMouseEnter={e => e.currentTarget.style.background = "rgba(245,158,11,0.1)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k="note" size={14} /></button>
+                      <button
+                        onClick={() => {
+                          const orgAct = (db.organizacion || []).find(o => o.id === db.usuario?.org_id);
+                          downloadPaymentReceiptPdf({
+                            empresa: orgAct?.nombre || db.empresaConfigs?.nombre || "Ensing",
+                            numero: fac.numero,
+                            fecha: fac.fecha_emision || fac.creado,
+                            clienteNombre: fac.cliente_nombre,
+                            clienteEmail: fac.cliente_email,
+                            clienteTelefono: fac.cliente_telefono,
+                            concepto: `Pago de factura ${fac.numero}`,
+                            monto: Number(fac.total) || 0,
+                            metodoPago: fac.metodo_pago || "Transferencia",
+                            items: Array.isArray(fac.items) ? fac.items : null,
+                            notas: fac.notas || "",
+                            recibidoPor: db.usuario?.name || ""
+                          });
+                          sileo.success(`Recibo PDF ${fac.numero} descargado`);
+                        }}
+                        title="Descargar Recibo de Pago PDF"
+                        style={{ padding: 6, borderRadius: 8, border: `1px solid ${T.borderHi}`, background: "transparent", cursor: "pointer", color: T.green }}
+                        onMouseEnter={e => e.currentTarget.style.background = T.greenS}
+                        onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+                      >
+                        <Ico k="download" size={14} />
+                      </button>
                       <button onClick={() => eliminar(fac.id)} title="Eliminar" style={{ padding: 6, borderRadius: 8, border: `1px solid rgba(239,68,68,0.2)`, background: "transparent", cursor: "pointer", color: T.red }} onMouseEnter={e => e.currentTarget.style.background = "rgba(239,68,68,0.1)"} onMouseLeave={e => e.currentTarget.style.background = "transparent"}><Ico k="trash" size={14} /></button>
                     </div>
                   </td>

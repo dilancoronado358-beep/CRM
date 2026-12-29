@@ -67,6 +67,7 @@ const ALL_SYNC_TABLES = new Set([
   ...TABLAS_SUPA,
   "whatsapp_plantillas", "cotizaciones", "scheduled_messages",
   "booking_links", "client_portals", "cobros_recurrentes",
+  "wa_bot_config", "wa_campanas", "encuestas_nps",
   "team_chat_rooms", "team_chat_messages"
 ]);
 
@@ -173,6 +174,37 @@ const unpackLandingRow = (row) => {
         id: row.id,
         org_id: row.org_id || cfg.org_id || cfg.__org_id,
         historial_pagos: Array.isArray(cfg.historial_pagos) ? cfg.historial_pagos : []
+      }
+    };
+  }
+  if (cfg.__type === "wa_bot_cfg") {
+    return {
+      table: "wa_bot_config",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        activo: row.activa ?? cfg.activo ?? false
+      }
+    };
+  }
+  if (cfg.__type === "wa_campaign") {
+    return {
+      table: "wa_campanas",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id
+      }
+    };
+  }
+  if (cfg.__type === "nps_survey") {
+    return {
+      table: "encuestas_nps",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id
       }
     };
   }
@@ -722,6 +754,9 @@ export function useSupaState() {
           const bookingLinks = [];
           const clientPortals = [];
           const cobrosRec = [];
+          const waBotCfg = [];
+          const waCamps = [];
+          const npsSurveys = [];
           const tRooms = Array.isArray(estadoFondo.team_chat_rooms) ? [...estadoFondo.team_chat_rooms] : [];
           const tMsgs = Array.isArray(estadoFondo.team_chat_messages) ? [...estadoFondo.team_chat_messages] : [];
           estadoFondo.landing_pages.forEach(row => {
@@ -744,6 +779,12 @@ export function useSupaState() {
               if (!clientPortals.find(cp => cp.id === unpacked.id)) clientPortals.push(unpacked);
             } else if (targetT === "cobros_recurrentes") {
               if (!cobrosRec.find(cr => cr.id === unpacked.id)) cobrosRec.push(unpacked);
+            } else if (targetT === "wa_bot_config") {
+              if (!waBotCfg.find(wb => wb.id === unpacked.id)) waBotCfg.push(unpacked);
+            } else if (targetT === "wa_campanas") {
+              if (!waCamps.find(wc => wc.id === unpacked.id)) waCamps.push(unpacked);
+            } else if (targetT === "encuestas_nps") {
+              if (!npsSurveys.find(ns => ns.id === unpacked.id)) npsSurveys.push(unpacked);
             } else if (targetT === "team_chat_rooms") {
               if (!tRooms.find(r => r.id === unpacked.id)) tRooms.push(unpacked);
             } else if (targetT === "team_chat_messages") {
@@ -762,6 +803,9 @@ export function useSupaState() {
           estadoFondo.booking_links = bookingLinks;
           estadoFondo.client_portals = clientPortals;
           estadoFondo.cobros_recurrentes = cobrosRec;
+          estadoFondo.wa_bot_config = waBotCfg;
+          estadoFondo.wa_campanas = waCamps;
+          estadoFondo.encuestas_nps = npsSurveys;
           estadoFondo.team_chat_rooms = tRooms;
           estadoFondo.team_chat_messages = tMsgs;
         }
@@ -781,7 +825,7 @@ export function useSupaState() {
             const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
             cacheData._org_id = oi;
             cacheData._user_id = userId || nuevoEstado.usuario?.id || null;
-            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
+            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
           } catch (e) { }
           return nuevoEstado;
@@ -1204,7 +1248,7 @@ export function useSupaState() {
 
         if (eventType === 'DELETE' && old?.id) {
           if (table === "landing_pages") {
-            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
+            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
               applyRemoteDbChange({ action: "delete", table: vt, id: old.id });
             });
             return;
@@ -1478,6 +1522,42 @@ export function useSupaState() {
           config: { __type: "recurring_billing", __org_id: p.org_id || activeOrgId, ...p }
         });
         dbPayload = isBatch ? payload.map(packBilling) : packBilling(payload);
+      } else if (tabla === "wa_bot_config") {
+        targetTable = "landing_pages";
+        const packBot = (p) => ({
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `wabot-${p.id}`,
+          nombre: p.nombre || "Bot WhatsApp",
+          activa: Boolean(p.activo),
+          contenido: { horario: p.horario || {} },
+          config: { __type: "wa_bot_cfg", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        dbPayload = isBatch ? payload.map(packBot) : packBot(payload);
+      } else if (tabla === "wa_campanas") {
+        targetTable = "landing_pages";
+        const packCamp = (p) => ({
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `wacamp-${p.id}`,
+          nombre: p.nombre || "Campaña WhatsApp",
+          activa: true,
+          contenido: { enviados: p.enviados || 0, fallidos: p.fallidos || 0 },
+          config: { __type: "wa_campaign", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        dbPayload = isBatch ? payload.map(packCamp) : packCamp(payload);
+      } else if (tabla === "encuestas_nps") {
+        targetTable = "landing_pages";
+        const packNps = (p) => ({
+          id: p.id,
+          org_id: p.org_id || activeOrgId,
+          slug: `nps-${p.token || p.id}`,
+          nombre: p.cliente_nombre || "Encuesta de Satisfacción",
+          activa: true,
+          contenido: { rating: p.rating || 0, respondida: Boolean(p.respondida) },
+          config: { __type: "nps_survey", __org_id: p.org_id || activeOrgId, ...p }
+        });
+        dbPayload = isBatch ? payload.map(packNps) : packNps(payload);
       } else if (tabla === "team_chat_rooms") {
         targetTable = "team_chat_rooms";
         const cleanRoom = (p) => ({
@@ -1651,10 +1731,10 @@ export function useSupaState() {
       }
 
       const registroParaEstado = isBatch
-        ? ((tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "team_chat_rooms" || tabla === "team_chat_messages") ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
+        ? ((tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "wa_bot_config" || tabla === "wa_campanas" || tabla === "encuestas_nps" || tabla === "team_chat_rooms" || tabla === "team_chat_messages") ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
         : tabla === "organizacion"
           ? hydrateOrg(confirmado || stateRecord)
-          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "team_chat_rooms" || tabla === "team_chat_messages")
+          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "wa_bot_config" || tabla === "wa_campanas" || tabla === "encuestas_nps" || tabla === "team_chat_rooms" || tabla === "team_chat_messages")
             ? stateRecord
             : (confirmado || payload);
 
@@ -1701,7 +1781,7 @@ export function useSupaState() {
       let token = await getValidToken(false);
       let targetTable = tabla === "plantillasEmail"
         ? "plantillasemail"
-        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes")
+        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "wa_bot_config" || tabla === "wa_campanas" || tabla === "encuestas_nps")
           ? "landing_pages"
           : tabla;
       const encodedId = encodeURIComponent(String(id));

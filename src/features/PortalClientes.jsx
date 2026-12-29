@@ -4,6 +4,7 @@ import { money, uid, fdate, getApiUrl } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico, Vacio } from "../components/ui";
 import { sileo } from "../utils/sileo";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
+import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
 
 export const buildPortalLink = (token) => {
   if (typeof window === "undefined") return `#/portal/${token}`;
@@ -245,6 +246,19 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     const { error } = await guardarEnSupa("cobros_recurrentes", updated);
     if (!error) {
       sileo.success(`Pago de ${money(cb.monto)} registrado. Próximo cobro: ${fdate(nextDate)}`);
+      downloadPaymentReceiptPdf({
+        empresa: orgName,
+        numero: `REC-${String(cb.id).slice(-5).toUpperCase()}-${(cb.historial_pagos || []).length + 1}`,
+        fecha: hoy,
+        clienteNombre: cb.cliente_nombre,
+        clienteEmail: cb.cliente_email,
+        clienteTelefono: cb.cliente_telefono,
+        concepto: cb.concepto,
+        monto: Number(cb.monto) || 0,
+        metodoPago: "Pago de renovación / suscripción",
+        notas: `Próximo cobro programado: ${fdate(nextDate)}.`,
+        recibidoPor: db.usuario?.name || ""
+      });
     }
   };
 
@@ -481,7 +495,33 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                       {!pausado && (
                         <Btn size="sm" variant="exito" onClick={() => registrarPagoCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>
-                          <Ico k="check" size={12} /> Registrar Pago
+                          <Ico k="check" size={12} /> Registrar Pago + Recibo PDF
+                        </Btn>
+                      )}
+                      {(cb.historial_pagos || []).length > 0 && (
+                        <Btn
+                          size="sm"
+                          variant="secundario"
+                          onClick={() => {
+                            const last = cb.historial_pagos[0];
+                            downloadPaymentReceiptPdf({
+                              empresa: orgName,
+                              numero: `REC-${String(cb.id).slice(-5).toUpperCase()}-${cb.historial_pagos.length}`,
+                              fecha: last.fecha || cb.ultimo_pago || new Date().toISOString(),
+                              clienteNombre: cb.cliente_nombre,
+                              clienteEmail: cb.cliente_email,
+                              clienteTelefono: cb.cliente_telefono,
+                              concepto: cb.concepto,
+                              monto: Number(last.monto || cb.monto) || 0,
+                              metodoPago: "Pago registrado",
+                              notas: `Próximo cobro: ${fdate(cb.proximo_cobro)}`,
+                              recibidoPor: last.registrado_por || db.usuario?.name || ""
+                            });
+                            sileo.success("Recibo de pago PDF descargado");
+                          }}
+                          style={{ height: 29, fontSize: 11.5 }}
+                        >
+                          <Ico k="download" size={12} /> Recibo PDF
                         </Btn>
                       )}
                       <Btn size="sm" onClick={() => abrirWaCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>

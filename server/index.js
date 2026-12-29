@@ -2579,6 +2579,144 @@ app.post('/ai/analyze', async (req, res) => {
   }
 });
 
+// Caché ligera para Bot de Menú y Horario (sin IA) almacenado en landing_pages (config.__type = 'wa_bot_cfg')
+const waMenuBotCache = new Map(); // orgId -> { ts, cfg }
+const waBotCooldownMap = new Map(); // key -> ts
+
+async function getMenuBotConfig(orgId) {
+  if (!orgId) return null;
+  const cached = waMenuBotCache.get(orgId);
+  if (cached && (Date.now() - cached.ts) < 25000) return cached.cfg;
+  try {
+    const { data } = await supabase
+      .from('landing_pages')
+      .select('id, activa, config, org_id')
+      .eq('org_id', orgId)
+      .limit(100);
+    const row = (data || []).find(r => r.config && r.config.__type === 'wa_bot_cfg');
+    const cfg = row ? { ...(row.config || {}), id: row.id, activo: row.activa ?? row.config?.activo ?? false } : null;
+    waMenuBotCache.set(orgId, { ts: Date.now(), cfg });
+    return cfg;
+  } catch (_) {
+    return cached?.cfg || null;
+  }
+}
+
+function isOutsideBusinessHours(botCfg) {
+  if (!botCfg || !botCfg.horario_activo) return false;
+  try {
+    const tz = botCfg.zona_horaria || 'America/Guayaquil';
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(now);
+    const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const wd = wdMap[parts.find(p => p.type === 'weekday')?.value] ?? now.getDay();
+    const hh = Number(parts.find(p => p.type === 'hour')?.value || 0);
+    const mm = Number(parts.find(p => p.type === 'minute')?.value || 0);
+    const currMin = (hh === 24 ? 0 : hh) * 60 + mm;
+
+    const dias = Array.isArray(botCfg.dias_atencion) ? botCfg.dias_atencion : [1, 2, 3, 4, 5];
+    if (!dias.includes(wd)) return true;
+
+    const [sH, sM] = String(botCfg.hora_inicio || '08:30').split(':').map(Number);
+    const [eH, eM] = String(botCfg.hora_fin || '18:30').split(':').map(Number);
+    const startMin = (isNaN(sH) ? 8 : sH) * 60 + (isNaN(sM) ? 30 : sM);
+    const endMin = (isNaN(eH) ? 18 : eH) * 60 + (isNaN(eM) ? 30 : eM);
+    return currMin < startMin || currMin > endMin;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function handleMenuBot(accountId, orgId, instance, msg) {
+  if (!msg?.from || String(msg.from).includes('@g.us') || String(msg.from).includes('status@broadcast')) return false;
+  const rawBody = String(msg.body || '').trim();
+  if (!rawBody) return false;
+
+  const botCfg = await getMenuBotConfig(orgId);
+  if (!botCfg || !botCfg.activo) return false;
+  if (botCfg.account_id && String(botCfg.account_id) !== String(accountId)) return false;
+
+  const norm = rawBody.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const fill = (s) => String(s || '').replace(/{link_agenda}/g, botCfg.link_agenda || '');
+  const cooldownMs = Math.max(5, Number(botCfg.cooldown_min) || 60) * 60000;
+
+  const sendReply = async (replyTxt) => {
+    if (!replyTxt) return false;
+    try {
+      if (instance.provider === 'meta') {
+        await sendMetaMessage(instance, msg.from, replyTxt);
+      } else if (instance.client) {
+        await instance.client.sendMessage(msg.from, replyTxt);
+      }
+      logFile(`🤖 [MenuBot] Respuesta enviada a ${msg.from}`);
+      return true;
+    } catch (err) {
+      logFile(`❌ [MenuBot] Error enviando respuesta: ${err.message}`);
+      return false;
+    }
+  };
+
+  // 1. Coincidencia directa con opciones del menú (1, 2, precio, agendar, soporte...)
+  for (const op of (botCfg.opciones || [])) {
+    const keys = String(op.clave || '')
+      .split(',')
+      .map(k => k.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+      .filter(Boolean);
+    const matched = keys.some(k => norm === k || (k.length >= 3 && norm.includes(k)));
+    if (matched && op.respuesta) {
+      await sendReply(fill(op.respuesta));
+      if (op.notificar) {
+        supabase.from('notificaciones').insert({
+          id: require('crypto').randomUUID(),
+          org_id: orgId,
+          titulo: `💬 Bot WhatsApp: ${op.titulo || 'Opción elegida'}`,
+          mensaje: `El contacto ${String(msg.from).split('@')[0]} escribió "${rawBody.slice(0, 60)}"`,
+          tipo: 'info',
+          url: 'whatsapp',
+          leida: false,
+          creado: new Date().toISOString()
+        }).then(() => {}).catch(() => {});
+      }
+      return true;
+    }
+  }
+
+  // 2. Mensaje fuera de horario laboral (con cooldown por contacto)
+  if (isOutsideBusinessHours(botCfg) && botCfg.mensaje_fuera_horario) {
+    const key = `${orgId}_${msg.from}_oof`;
+    const last = waBotCooldownMap.get(key) || 0;
+    if ((Date.now() - last) >= cooldownMs) {
+      waBotCooldownMap.set(key, Date.now());
+      await sendReply(fill(botCfg.mensaje_fuera_horario));
+      return true;
+    }
+  }
+
+  // 3. Disparo de menú de bienvenida por saludo / palabra clave (con cooldown)
+  const greetKeys = String(botCfg.saludo_triggers || '')
+    .split(',')
+    .map(k => k.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''))
+    .filter(Boolean);
+  const isGreet = greetKeys.some(k => norm === k || norm.includes(k));
+  if (isGreet && botCfg.mensaje_menu) {
+    const key = `${orgId}_${msg.from}_menu`;
+    const last = waBotCooldownMap.get(key) || 0;
+    if ((Date.now() - last) >= cooldownMs) {
+      waBotCooldownMap.set(key, Date.now());
+      await sendReply(fill(botCfg.mensaje_menu));
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // 🤖 MOTOR DE BOT UNIFICADO PARA MULTI-CUENTA
 async function handleChatbotRules(accountId, orgId, msg) {
   try {
@@ -2589,7 +2727,11 @@ async function handleChatbotRules(accountId, orgId, msg) {
     await handleAutoLead(msg);
     const activeDealId = await getActiveDealId(msg.from);
 
-    const text = msg.body.toLowerCase();
+    // 1b. BOT DE MENÚ INTERACTIVO Y FUERA DE HORARIO (100% REGLAS, SIN IA)
+    const menuHandled = await handleMenuBot(accountId, orgId, instance, msg);
+    if (menuHandled) return;
+
+    const text = (msg.body || '').toLowerCase();
     let responded = false;
 
     // 2. TRANSCRIPCIÓN DE AUDIOS

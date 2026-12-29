@@ -40,6 +40,7 @@ import { MensajesProgramados } from "./features/MensajesProgramados";
 import { MiDia } from "./features/MiDia";
 import { AgendaCitas } from "./features/AgendaCitas";
 import { PortalClientes } from "./features/PortalClientes";
+import { EncuestasNPS } from "./features/EncuestasNPS";
 import { NotificationCenter } from "./features/NotificationCenter";
 import { DataHygiene } from "./features/DataHygiene";
 import { Login } from "./features/Login";
@@ -52,6 +53,7 @@ import FirmaPublica from "./features/FirmaPublica";
 import { PropuestaPublica } from "./features/PropuestaPublica";
 import { AgendaPublica } from "./features/AgendaPublica";
 import { PortalPublico } from "./features/PortalPublico";
+import { EncuestaPublica } from "./features/EncuestaPublica";
 
 // Chatbots y Chat Interno
 import { ChatWhatsApp } from "./features/ChatWhatsApp";
@@ -126,6 +128,7 @@ const DICT = {
   "Mi Día de Ventas": { en: "My Sales Day", ru: "Мой день продаж", fr: "Ma Journée" },
   "Agenda de Citas": { en: "Appointment Booking", ru: "Онлайн-запись", fr: "Prise de RDV" },
   "Portal & Cobros": { en: "Client Portal & Billing", ru: "Портал и подписки", fr: "Portail & Abonnements" },
+  "Encuestas & Reseñas": { en: "Surveys & Reviews", ru: "Опросы и отзывы", fr: "Avis & Sondages" },
   "Limpieza de Datos": { en: "Data Hygiene", ru: "Очистка данных", fr: "Nettoyage des Données" },
   "Configuración": { en: "Settings", ru: "Настройки", fr: "Paramètres" },
   "Form Builder": { en: "Form Builder", ru: "Формы", fr: "Formulaires" },
@@ -922,6 +925,10 @@ export default function App() {
     const ptToken = hashURL.replace("#/portal/", "").split("?")[0];
     return <PortalPublico token={ptToken} />;
   }
+  if (hashURL.startsWith("#/encuesta/")) {
+    const encToken = hashURL.replace("#/encuesta/", "").split("?")[0];
+    return <EncuestaPublica token={encToken} />;
+  }
 
   // Prevención de Crash por Anclas en Landing Pages
   if (hashURL === "#form-section" || hashURL === "#features-section") {
@@ -1029,6 +1036,7 @@ export default function App() {
     { id: "notas", label: t("Notas Internas"), role: t("Herramientas"), comp: Notas },
     { id: "playbook", label: t("Sales Playbook"), role: t("Herramientas"), comp: Playbook },
     { id: "reportes", label: t("Reportes Analíticos"), role: t("Herramientas"), comp: Reportes },
+    { id: "encuestas", label: t("Encuestas & Reseñas"), role: t("Herramientas"), comp: EncuestasNPS },
     { id: "hygiene", label: t("Limpieza de Datos"), role: t("Herramientas"), comp: DataHygiene },
     { id: "config", label: t("Configuración"), role: t("Sistema"), comp: Configuracion },
     { id: "formularios", label: t("Form Builder"), role: t("Captación Leads"), comp: Formularios },
@@ -1211,7 +1219,7 @@ export default function App() {
                     dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
                     actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", portal_clientes: "link", chat_equipo: "message", email: "mail", whatsapp: "phone", 
                     telegram: "paper-plane", instagram: "camera", facebook: "users", programados: "clock", plantillas: "template", 
-                    calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", 
+                    calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", encuestas: "star", 
                     config: "cog", formularios: "template", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
                     tienda: "grid", facturacion: "note", soporte: "mail"

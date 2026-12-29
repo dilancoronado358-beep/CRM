@@ -745,21 +745,32 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   };
 
   const chequearComision = async (dealId, etapaId, valor) => {
-    const pl = db.pipelines.find(p => p.id === plActivo);
+    const dealObj = (db.deals || []).find(d => d.id === dealId);
+    const pl = db.pipelines.find(p => p.id === (dealObj?.pipeline_id || plActivo));
     const etapa = pl?.etapas.find(e => e.id === etapaId);
     if (etapa && (etapa.es_ganado || ["ganado", "venta", "exito", "éxito", "cerrado"].some(k => (etapa.nombre || "").toLowerCase().includes(k)))) {
       const yaExiste = (db.finanzas_comisiones || []).some(c => c.deal_id === dealId);
-      if (!yaExiste) {
-        const comision = {
-          id: "com" + uid(),
-          deal_id: dealId,
-          vendedor_id: db.usuario?.id,
-          monto: Number(valor) * 0.05,
-          porcentaje: 5,
-          status: "pendiente",
-          creado: new Date().toISOString()
-        };
-        await guardarEnSupa("finanzas_comisiones", comision);
+      if (!yaExiste && Number(valor) > 0) {
+        const orgAct = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0];
+        const rates = orgAct?.config?.comisiones_pct || {};
+        const defaultPct = Number(orgAct?.config?.comision_default_pct ?? 10);
+        const seller = (db.usuariosApp || []).find(u =>
+          (dealObj?.responsable_id && String(u.id) === String(dealObj.responsable_id)) ||
+          (dealObj?.responsable && String(u.name || "").trim().toLowerCase() === String(dealObj.responsable).trim().toLowerCase())
+        ) || db.usuario;
+        const pct = seller && rates[seller.id] !== undefined ? Number(rates[seller.id]) : defaultPct;
+        if (pct > 0) {
+          const comision = {
+            id: "com" + uid(),
+            deal_id: dealId,
+            vendedor_id: seller?.id || db.usuario?.id,
+            monto: Math.round(Number(valor) * (pct / 100) * 100) / 100,
+            porcentaje: pct,
+            status: "pendiente",
+            creado: new Date().toISOString()
+          };
+          await guardarEnSupa("finanzas_comisiones", comision);
+        }
       }
     }
   };

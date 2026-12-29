@@ -9,6 +9,7 @@ import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { DEFAULT_WA_TEMPLATES, renderWaTemplate } from "../utils/waTemplates";
 import { WhatsAppTemplatesManager, WhatsAppTemplatePickerModal, WhatsAppSlashBar } from "../components/WhatsAppTemplatesUI";
+import { WA_CHAT_TAGS, WhatsAppMenuBotPanel, WhatsAppCampaignsPanel } from "./BotCampanasWA";
 
 export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, recargar, cargandoFondo }) {
   const isMobile = useIsMobile(820);
@@ -30,6 +31,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     setLogs(prev => [{ t: new Date().toLocaleTimeString(), tag, d: JSON.stringify(data).substring(0, 150) }, ...prev].slice(0, 30));
   };
   const [searchQuery, setSearchQuery] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [showTagMenu, setShowTagMenu] = useState(false);
   const [inputMsg, setInputMsg] = useState("");
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -1133,6 +1136,80 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
 
   const waPlantillas = db.whatsapp_plantillas || [];
 
+  // Etiquetas de colores por conversación (guardadas en organizacion.config.wa_chat_tags para sincronizarse)
+  const orgActualWa = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0] || null;
+  const chatTagsMap = orgActualWa?.config?.wa_chat_tags || {};
+  const getChatTagKey = (cid) => String(cid || "").split("@")[0].replace(/\D/g, "") || String(cid || "");
+  const getTagsForChat = (cid) => {
+    const k = getChatTagKey(cid);
+    return Array.isArray(chatTagsMap[k]) ? chatTagsMap[k] : [];
+  };
+  const toggleChatTag = async (cid, tagId) => {
+    if (!cid || !orgActualWa || !guardarEnSupa) return;
+    const k = getChatTagKey(cid);
+    const curr = Array.isArray(chatTagsMap[k]) ? chatTagsMap[k] : [];
+    const nextTags = curr.includes(tagId) ? curr.filter(t => t !== tagId) : [...curr, tagId];
+    const nextMap = { ...chatTagsMap, [k]: nextTags };
+    if (nextTags.length === 0) delete nextMap[k];
+    await guardarEnSupa("organizacion", {
+      ...orgActualWa,
+      config: { ...(orgActualWa.config || {}), wa_chat_tags: nextMap }
+    });
+  };
+
+  // Atajos dinámicos de slash "/" integrados (/agenda, /propuesta, /portal, /encuesta) + plantillas guardadas
+  const dynamicSlashTemplates = (() => {
+    const baseUrl = typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : "";
+    const activeBk = (db.booking_links || []).find(b => b && b.activo !== false) || (db.booking_links || [])[0];
+    const contact = activeChatId ? findContactoByChat(activeChatId) : null;
+    const lastQuote = contact
+      ? (db.cotizaciones || []).find(q => q && (q.contacto_id === contact.id || String(q.cliente_nombre || "").toLowerCase() === String(contact.nombre || "").toLowerCase()))
+      : (db.cotizaciones || [])[0];
+    const clientPortal = contact
+      ? (db.client_portals || []).find(p => p && (p.contacto_id === contact.id || String(p.cliente_nombre || "").toLowerCase() === String(contact.nombre || "").toLowerCase()))
+      : (db.client_portals || [])[0];
+    const lastSurvey = (db.encuestas_nps || []).find(s => s && !s.respondida);
+
+    const dyn = [];
+    if (activeBk) {
+      dyn.push({
+        id: "__dyn_agenda",
+        titulo: `Enlace Agenda de Citas (${activeBk.titulo})`,
+        atajo: "/agenda",
+        categoria: "Accesos CRM",
+        mensaje: `Hola {nombre} 👋 Elige el día, hora y plataforma (Meet, Teams o Zoom) para nuestra reunión aquí:\n${baseUrl}#/agendar/${activeBk.slug}`
+      });
+    }
+    if (lastQuote) {
+      dyn.push({
+        id: "__dyn_propuesta",
+        titulo: `Propuesta ${lastQuote.numero}`,
+        atajo: "/propuesta",
+        categoria: "Accesos CRM",
+        mensaje: `Hola {nombre}, aquí tienes el enlace de tu propuesta *${lastQuote.numero}* para revisarla y firmarla en 1 clic:\n${baseUrl}#/propuesta/${lastQuote.token || lastQuote.id}`
+      });
+    }
+    if (clientPortal) {
+      dyn.push({
+        id: "__dyn_portal",
+        titulo: `Portal del Cliente (${clientPortal.cliente_nombre})`,
+        atajo: "/portal",
+        categoria: "Accesos CRM",
+        mensaje: `Hola {nombre}, aquí tienes tu *Portal de Cliente* para ver el avance y tus documentos:\n${baseUrl}#/portal/${clientPortal.token || clientPortal.id}`
+      });
+    }
+    if (lastSurvey) {
+      dyn.push({
+        id: "__dyn_encuesta",
+        titulo: "Encuesta de Satisfacción",
+        atajo: "/encuesta",
+        categoria: "Accesos CRM",
+        mensaje: `Hola {nombre} 😊 ¿Nos ayudas calificándonos en 10 segundos aquí?\n${baseUrl}#/encuesta/${lastSurvey.token || lastSurvey.id}`
+      });
+    }
+    return [...dyn, ...waPlantillas];
+  })();
+
   // Sembrar las 10 plantillas base comerciales una sola vez por organización (100% editables y eliminables)
   useEffect(() => {
     const orgId = db?.usuario?.org_id;
@@ -1209,8 +1286,12 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
           {tab === "plantillas" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
         <button onClick={() => setTab("automatizacion")} style={{ background: "none", border: "none", color: tab === "automatizacion" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "automatizacion" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap" }}>
-          {isMobile ? "Bot" : "Bot & Auto-Respuestas"}
+          {isMobile ? "Bot" : "Bot & Horario"}
           {tab === "automatizacion" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
+        </button>
+        <button onClick={() => setTab("campanas")} style={{ background: "none", border: "none", color: tab === "campanas" ? T.white : T.whiteDim, fontSize: isMobile ? 12.5 : 13, fontWeight: tab === "campanas" ? 600 : 500, cursor: "pointer", position: "relative", height: "100%", padding: 0, whiteSpace: "nowrap" }}>
+          Campañas
+          {tab === "campanas" && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 2, background: T.teal }} />}
         </button>
         <div style={{ marginLeft: "auto", display: "flex", gap: isMobile ? 6 : 10, alignItems: "center", flexShrink: 0 }}>
           {misCuentas.length > 0 && (
@@ -1331,11 +1412,43 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                         style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 6, padding: "7px 10px 7px 30px", color: T.white, width: "100%", outline: "none", fontSize: 12 }}
                       />
                     </div>
+                    {/* FILTRO RÁPIDO POR ETIQUETAS DE COLORES */}
+                    <div className="crm-no-scrollbar" style={{ display: "flex", gap: 5, overflowX: "auto", marginTop: 8, paddingBottom: 2 }}>
+                      <button
+                        type="button"
+                        onClick={() => setTagFilter("")}
+                        style={{
+                          padding: "3px 8px", borderRadius: 99, fontSize: 10.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit",
+                          background: !tagFilter ? T.teal : T.bg1, color: !tagFilter ? T.btnText : T.whiteDim, border: `1px solid ${!tagFilter ? T.teal : T.border}`
+                        }}
+                      >
+                        Todos
+                      </button>
+                      {WA_CHAT_TAGS.map(tg => {
+                        const act = tagFilter === tg.id;
+                        return (
+                          <button
+                            key={tg.id}
+                            type="button"
+                            onClick={() => setTagFilter(act ? "" : tg.id)}
+                            style={{
+                              padding: "3px 8px", borderRadius: 99, fontSize: 10.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit",
+                              background: act ? tg.color : tg.bg,
+                              color: act ? "#FFFFFF" : tg.color,
+                              border: `1px solid ${tg.color}55`
+                            }}
+                          >
+                            {tg.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div style={{ flex: 1, overflowY: "auto" }}>
                     {chats
                       .filter(c => {
+                        if (tagFilter && !getTagsForChat(c.id?._serialized).includes(tagFilter)) return false;
                         if (!searchQuery.trim()) return true;
                         const q = searchQuery.toLowerCase();
                         return String(c.name || '').toLowerCase().includes(q) || String(c.id?.user || '').includes(q) || String(c.lastMessage?.body || '').toLowerCase().includes(q);
@@ -1390,6 +1503,23 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                                 </div>
                               </div>
                               {c.lastMessage && <div style={{ fontSize: 11.5, color: T.whiteDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{typeof c.lastMessage.body === 'object' ? JSON.stringify(c.lastMessage.body) : String(c.lastMessage.body || "")}</div>}
+                              {(() => {
+                                const cTags = getTagsForChat(c.id?._serialized);
+                                if (cTags.length === 0) return null;
+                                return (
+                                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                                    {cTags.map(tid => {
+                                      const def = WA_CHAT_TAGS.find(x => x.id === tid);
+                                      if (!def) return null;
+                                      return (
+                                        <span key={tid} style={{ fontSize: 9.5, fontWeight: 700, padding: "1px 6px", borderRadius: 99, background: def.bg, color: def.color, border: `1px solid ${def.color}40` }}>
+                                          {def.label}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </div>
                         );
@@ -1462,7 +1592,36 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                         </div>
 
                         {!activeChatId.includes('g.us') && (
-                          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, flexShrink: 0, position: "relative" }}>
+                            {/* SELECTOR RÁPIDO DE ETIQUETAS DE COLOR */}
+                            <Btn variant="secundario" size="sm" onClick={() => setShowTagMenu(v => !v)} title="Etiquetar conversación" style={{ padding: isMobile ? "5px 7px" : undefined }}>
+                              <Ico k="star" size={12} />{!isMobile && (getTagsForChat(activeChatId).length > 0 ? `Etiquetas (${getTagsForChat(activeChatId).length})` : "Etiquetar")}
+                            </Btn>
+                            {showTagMenu && (
+                              <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, width: 205, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 9, boxShadow: "0 12px 28px rgba(0,0,0,0.22)", padding: 8, zIndex: 60, display: "flex", flexDirection: "column", gap: 4 }}>
+                                <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", padding: "2px 6px" }}>Etiquetas de chat</div>
+                                {WA_CHAT_TAGS.map(tg => {
+                                  const active = getTagsForChat(activeChatId).includes(tg.id);
+                                  return (
+                                    <button
+                                      key={tg.id}
+                                      type="button"
+                                      onClick={() => toggleChatTag(activeChatId, tg.id)}
+                                      style={{
+                                        display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 8px", borderRadius: 6, border: "none", cursor: "pointer", fontFamily: "inherit",
+                                        background: active ? tg.bg : "transparent", color: active ? tg.color : T.white, fontSize: 12, fontWeight: active ? 700 : 500
+                                      }}
+                                    >
+                                      <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: tg.color }} />
+                                        {tg.label}
+                                      </span>
+                                      {active && <span>✓</span>}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                             {(() => {
                               const cExistente = findContactoByChat(activeChatId);
                               if (cExistente) {
@@ -1621,7 +1780,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                       <div style={{ padding: isMobile ? "8px 10px" : "10px 68px 10px 16px", borderTop: `1px solid ${T.border}`, background: T.bg1 }}>
                         <WhatsAppSlashBar
                           inputValue={inputMsg}
-                          templates={waPlantillas}
+                          templates={dynamicSlashTemplates}
                           context={getActiveTemplateContext()}
                           onPick={(rendered) => setInputMsg(rendered)}
                         />
@@ -1691,102 +1850,20 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
             )}
 
             {tab === "automatizacion" && (
-              <div style={{ flex: 1, overflowY: "auto", padding: "0 20px 40px 20px" }}>
-                <Tarjeta style={{ padding: 32, border: `1px solid ${T.border}`, background: T.bg1 }}>
-                  <div style={{ display: "flex", gap: 32, marginBottom: 32, borderBottom: `1px solid ${T.border}`, paddingBottom: 16 }}>
-                    <button
-                      onClick={() => { setSubTab("simple"); setNuevaRegla({ ...nuevaRegla, ai_prompt: "", reply: "" }); }}
-                      style={{ background: "none", border: "none", color: subTab === "simple" ? T.teal : T.whiteDim, fontSize: 14, fontWeight: subTab === "simple" ? 800 : 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
-                      <Ico k="chat" size={16} /> Respuestas Simples
-                    </button>
-                    <button
-                      onClick={() => { setSubTab("ia"); setNuevaRegla({ ...nuevaRegla, ai_prompt: "", reply: "" }); }}
-                      style={{ background: "none", border: "none", color: subTab === "ia" ? T.teal : T.whiteDim, fontSize: 14, fontWeight: subTab === "ia" ? 800 : 500, cursor: "pointer", display: "flex", alignItems: "center", gap: 8 }}>
-                      <Ico k="lightning" size={16} /> Inteligencia Artificial
-                    </button>
-                  </div>
+              <WhatsAppMenuBotPanel
+                db={db}
+                guardarEnSupa={guardarEnSupa}
+                misCuentas={misCuentas}
+              />
+            )}
 
-                  {subTab === "simple" ? (
-                    <div style={{ marginBottom: 32 }}>
-                      <h3 style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Configurar Respuesta Simple</h3>
-                      <div style={{ display: "flex", gap: 16, marginBottom: 24 }}>
-                        <div style={{ flex: 1 }}>
-                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Trigger:</label>
-                          <Inp placeholder="ej. hola" value={nuevaRegla.keyword} onChange={e => setNuevaRegla({ ...nuevaRegla, keyword: e.target.value })} />
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Retraso (seg):</label>
-                          <Inp type="number" value={nuevaRegla.delay} onChange={e => setNuevaRegla({ ...nuevaRegla, delay: e.target.value })} />
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Canal:</label>
-                          <Sel value={nuevaRegla.account_id}
-                            onChange={e => setNuevaRegla({ ...nuevaRegla, account_id: e.target.value })}>
-                            <div value="">🌎 Global</div>
-                            {misCuentas.map(acc => (
-                              <div key={acc.id} value={acc.id}>{acc.nombre}</div>
-                            ))}
-                          </Sel>
-                        </div>
-                      </div>
-                      <div style={{ marginBottom: 24 }}>
-                        <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Mensaje de Respuesta:</label>
-                        <Inp value={nuevaRegla.reply} onChange={e => setNuevaRegla({ ...nuevaRegla, reply: e.target.value })} />
-                      </div>
-                      <Btn variant="primario" onClick={agregarRegla}>Guardar Regla</Btn>
-                    </div>
-                  ) : (
-                    <div style={{ marginBottom: 32 }}>
-                      <h3 style={{ fontSize: 16, fontWeight: 800, color: T.white, marginBottom: 8 }}>Configurar Respuesta con IA</h3>
-                      <div style={{ display: "flex", gap: 16, marginBottom: 24 }}>
-                        <div style={{ flex: 1 }}>
-                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Trigger:</label>
-                          <Inp placeholder="ej. ayuda" value={nuevaRegla.keyword} onChange={e => setNuevaRegla({ ...nuevaRegla, keyword: e.target.value })} />
-                        </div>
-                        <div style={{ flex: 1 }}>
-                          <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Canal:</label>
-                          <Sel value={nuevaRegla.account_id}
-                            onChange={e => setNuevaRegla({ ...nuevaRegla, account_id: e.target.value })}>
-                            <div value="">🌎 Global</div>
-                            {misCuentas.map(acc => (
-                              <div key={acc.id} value={acc.id}>{acc.nombre}</div>
-                            ))}
-                          </Sel>
-                        </div>
-                      </div>
-                      <div style={{ marginBottom: 24 }}>
-                        <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, marginBottom: 6, display: "block", textTransform: "uppercase" }}>Instrucciones IA (Prompt):</label>
-                        <textarea value={nuevaRegla.ai_prompt} onChange={e => setNuevaRegla({ ...nuevaRegla, ai_prompt: e.target.value })} style={{ width: "100%", height: 100, borderRadius: 12, background: T.bg2, border: `1px solid ${T.border}`, color: T.white, padding: 16, outline: "none" }} />
-                      </div>
-                      <Btn variant="primario" onClick={agregarRegla}>Guardar Regla IA</Btn>
-                    </div>
-                  )}
-
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, marginTop: 24 }}>
-                    <thead>
-                      <tr style={{ borderBottom: `1px solid ${T.border}` }}>
-                        <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Trigger</th>
-                        <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Canal</th>
-                        <th style={{ textAlign: "left", padding: 12, color: T.whiteDim }}>Respuesta / IA</th>
-                        <th style={{ textAlign: "right", padding: 12, color: T.whiteDim }}>Acciones</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {misReglas.map(r => (
-                        <tr key={r.id} style={{ borderBottom: `1px solid ${T.borderHi}` }}>
-                          <td style={{ padding: 12 }}><Chip label={r.keyword} color={T.teal} bg={T.tealSoft} /></td>
-                          <td style={{ padding: 12 }}>{r.account_id ? misCuentas.find(a => a.id === r.account_id)?.nombre : "🌎 Global"}</td>
-                          <td style={{ padding: 12 }}>{r.ai_prompt ? "🤖 " + r.ai_prompt.slice(0, 50) + "..." : r.reply_text}</td>
-                          <td style={{ padding: 12, textAlign: "right" }}><Btn variant="fantasma" size="sm" onClick={() => eliminarRegla(r.id)} style={{ color: T.red }}><Ico k="trash" size={14} /></Btn></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <div style={{ paddingTop: 24, display: "flex", justifyContent: "flex-end" }}>
-                    <Btn variant="primario" onClick={handleUpdateReglas} style={{ background: T.teal, color: T.btnText }}>Aplicar Cambios</Btn>
-                  </div>
-                </Tarjeta>
-              </div>
+            {tab === "campanas" && (
+              <WhatsAppCampaignsPanel
+                db={db}
+                guardarEnSupa={guardarEnSupa}
+                eliminarDeSupa={eliminarDeSupa}
+                misCuentas={misCuentas}
+              />
             )}
           </>
         )}
@@ -1795,7 +1872,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       <WhatsAppTemplatePickerModal
         open={showTplPicker}
         onClose={() => setShowTplPicker(false)}
-        templates={waPlantillas}
+        templates={dynamicSlashTemplates}
         context={getActiveTemplateContext()}
         onPick={(rendered) => setInputMsg(rendered)}
         onManage={() => setTab("plantillas")}

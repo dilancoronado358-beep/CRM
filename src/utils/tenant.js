@@ -60,6 +60,9 @@ export const JSONB_ORG_FIELD = {
   booking_links: "config",
   client_portals: "config",
   cobros_recurrentes: "config",
+  wa_bot_config: "config",
+  wa_campanas: "config",
+  encuestas_nps: "config",
   auditoria: "detalles",
   whatsapp_automations: "trigger_conditions",
 };
