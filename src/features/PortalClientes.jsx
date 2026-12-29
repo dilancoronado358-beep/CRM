@@ -40,6 +40,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const [showPayLinkModal, setShowPayLinkModal] = useState(false);
   const [showBankModal, setShowBankModal] = useState(false);
   const [viewReceiptLink, setViewReceiptLink] = useState(null);
+  const [zoomReceiptImg, setZoomReceiptImg] = useState(null);
   const [rejectReason, setRejectReason] = useState("");
   const [waModal, setWaModal] = useState(null);
   const [sendingWa, setSendingWa] = useState(false);
@@ -980,52 +981,130 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       </Modal>
 
       {/* MODAL REVISAR Y APROBAR COMPROBANTE */}
-      <Modal open={!!viewReceiptLink} onClose={() => setViewReceiptLink(null)} title={`Comprobante · ${viewReceiptLink?.cliente_nombre || ""}`} width={580}>
+      <Modal open={!!viewReceiptLink} onClose={() => { setViewReceiptLink(null); setZoomReceiptImg(null); }} title={`Revisión de Comprobante · ${viewReceiptLink?.cliente_nombre || ""}`} width={760}>
         {viewReceiptLink && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 12px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}` }}>
-              <div>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white }}>{viewReceiptLink.concepto}</div>
-                <div style={{ fontSize: 11.5, color: T.whiteDim }}>
-                  {viewReceiptLink.comprobante_referencia ? `Ref: ${viewReceiptLink.comprobante_referencia}` : "Sin número de referencia"}
-                  {viewReceiptLink.comprobante_nota ? ` · Nota: ${viewReceiptLink.comprobante_nota}` : ""}
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "250px 1fr", gap: 18, alignItems: "start" }}>
+            {/* IZQUIERDA: VISTA PREVIA ENMARCADA CON ZOOM */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {viewReceiptLink.comprobante_data ? (
+                String(viewReceiptLink.comprobante_mime || "").startsWith("image/") ? (
+                  <>
+                    <div
+                      onClick={() => setZoomReceiptImg(viewReceiptLink.comprobante_data)}
+                      title="Clic para ampliar en pantalla completa"
+                      style={{
+                        background: T.bg0, borderRadius: 10, padding: 10, border: `1px solid ${T.border}`,
+                        display: "flex", alignItems: "center", justifyContent: "center",
+                        height: 300, cursor: "zoom-in", overflow: "hidden"
+                      }}
+                    >
+                      <img
+                        src={viewReceiptLink.comprobante_data}
+                        alt="Comprobante de pago"
+                        style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain", borderRadius: 6 }}
+                      />
+                    </div>
+                    <Btn variant="secundario" size="sm" full onClick={() => setZoomReceiptImg(viewReceiptLink.comprobante_data)}>
+                      <Ico k="eye" size={12} /> Ver comprobante en grande
+                    </Btn>
+                  </>
+                ) : (
+                  <div style={{ padding: 20, borderRadius: 10, background: T.bg0, border: `1px solid ${T.border}`, textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+                    <Ico k="note" size={32} style={{ color: T.whiteDim }} />
+                    <div style={{ fontSize: 12.5, fontWeight: 700, color: T.white }}>Comprobante en PDF</div>
+                    <a
+                      href={viewReceiptLink.comprobante_data}
+                      download={viewReceiptLink.comprobante_nombre || "comprobante.pdf"}
+                      style={{ padding: "8px 14px", borderRadius: 7, background: T.teal, color: T.btnText, fontSize: 12, fontWeight: 700, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }}
+                    >
+                      <Ico k="download" size={13} /> Descargar PDF
+                    </a>
+                  </div>
+                )
+              ) : (
+                <div style={{ padding: 28, textAlign: "center", color: T.whiteDim, fontSize: 12.5, background: T.bg0, borderRadius: 10, border: `1px solid ${T.border}` }}>
+                  Sin archivo adjunto.
                 </div>
-              </div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: T.white }}>{money(viewReceiptLink.monto)}</div>
+              )}
             </div>
 
-            {viewReceiptLink.comprobante_data ? (
-              String(viewReceiptLink.comprobante_mime || "").startsWith("image/") ? (
-                <div style={{ textAlign: "center", background: T.bg0, borderRadius: 10, padding: 10, border: `1px solid ${T.border}` }}>
-                  <img src={viewReceiptLink.comprobante_data} alt="Comprobante de pago" style={{ maxWidth: "100%", maxHeight: 360, objectFit: "contain", borderRadius: 6 }} />
+            {/* DERECHA: DETALLES + ACCIONES CLARAS */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ padding: 14, borderRadius: 10, background: T.bg0, border: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, paddingBottom: 10, borderBottom: `1px solid ${T.border}` }}>
+                  <div>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Monto de la Orden</div>
+                    <div style={{ fontSize: 24, fontWeight: 800, color: T.white, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{money(viewReceiptLink.monto)}</div>
+                  </div>
+                  <span style={{
+                    fontSize: 10.5, fontWeight: 700, padding: "3px 9px", borderRadius: 99,
+                    background: viewReceiptLink.estado === "aprobado" ? T.greenS : T.amberS,
+                    color: viewReceiptLink.estado === "aprobado" ? T.green : T.amber
+                  }}>
+                    {viewReceiptLink.estado === "aprobado" ? "Aprobado ✓" : "Por aprobar"}
+                  </span>
                 </div>
-              ) : (
-                <a href={viewReceiptLink.comprobante_data} download={viewReceiptLink.comprobante_nombre || "comprobante.pdf"} style={{ padding: "12px 14px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, color: T.white, fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", gap: 8 }}>
-                  <Ico k="download" size={14} /> Descargar PDF: {viewReceiptLink.comprobante_nombre || "comprobante.pdf"}
-                </a>
-              )
-            ) : (
-              <div style={{ padding: 20, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Sin archivo adjunto.</div>
-            )}
 
-            {viewReceiptLink.estado !== "aprobado" && (
-              <>
-                <Campo label="Motivo en caso de rechazar (opcional)">
-                  <Inp value={rejectReason} onChange={e => setRejectReason(e.target.value)} placeholder="Ej. Comprobante borroso o monto incompleto" />
-                </Campo>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}`, flexWrap: "wrap" }}>
-                  <Btn variant="peligro" size="sm" onClick={() => rechazarComprobante(viewReceiptLink)}>
-                    Rechazar Comprobante
-                  </Btn>
-                  <Btn variant="exito" size="sm" onClick={() => aprobarComprobante(viewReceiptLink)}>
-                    <Ico k="check" size={13} /> Aprobar Pago + Emitir Recibo PDF
-                  </Btn>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, fontSize: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600 }}>Concepto</div>
+                    <div style={{ color: T.white, fontWeight: 700, marginTop: 2 }}>{viewReceiptLink.concepto || "—"}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600 }}>N° Referencia</div>
+                    <div style={{ color: T.white, fontWeight: 700, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{viewReceiptLink.comprobante_referencia || "No indicada"}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600 }}>Nota del cliente</div>
+                    <div style={{ color: T.whiteOff, marginTop: 2 }}>{viewReceiptLink.comprobante_nota || "—"}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10.5, color: T.whiteDim, fontWeight: 600 }}>Fecha de envío</div>
+                    <div style={{ color: T.whiteOff, marginTop: 2 }}>{viewReceiptLink.comprobante_fecha ? fdate(viewReceiptLink.comprobante_fecha) : "Hoy"}</div>
+                  </div>
                 </div>
-              </>
-            )}
+              </div>
+
+              {viewReceiptLink.estado !== "aprobado" && (
+                <>
+                  <Campo label="Motivo solo en caso de rechazar (opcional)">
+                    <Inp value={rejectReason} onChange={e => setRejectReason(e.target.value)} placeholder="Ej. Comprobante borroso o monto no coincide" />
+                  </Campo>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}>
+                    <Btn
+                      full
+                      onClick={() => aprobarComprobante(viewReceiptLink)}
+                      style={{ background: "#16A34A", borderColor: "#16A34A", color: "#FFFFFF", padding: "10px 14px", fontSize: 13 }}
+                    >
+                      <Ico k="check" size={14} /> Aprobar Pago y Emitir Recibo PDF
+                    </Btn>
+                    <Btn
+                      variant="peligro"
+                      full
+                      size="sm"
+                      onClick={() => rechazarComprobante(viewReceiptLink)}
+                      style={{ padding: "8px 12px" }}
+                    >
+                      Rechazar y pedir nuevo comprobante
+                    </Btn>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         )}
       </Modal>
+
+      {/* LIGHTBOX ZOOM DE COMPROBANTE */}
+      {zoomReceiptImg && (
+        <div
+          onClick={() => setZoomReceiptImg(null)}
+          style={{ position: "fixed", inset: 0, background: "rgba(9,9,11,0.88)", zIndex: 99999, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, cursor: "zoom-out" }}
+        >
+          <img src={zoomReceiptImg} alt="Comprobante ampliado" style={{ maxWidth: "92vw", maxHeight: "90vh", objectFit: "contain", borderRadius: 10, boxShadow: "0 20px 60px rgba(0,0,0,0.5)" }} />
+        </div>
+      )}
 
       {/* MODAL PORTAL */}
       <Modal open={showPortalModal} onClose={() => setShowPortalModal(false)} title={editPortalId ? "Editar Portal del Cliente" : "Crear Portal del Cliente"} width={560}>
@@ -1143,23 +1222,30 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       </Modal>
 
       {/* MODAL CONFIRMACIÓN WHATSAPP */}
-      <Modal open={Boolean(waModal)} onClose={() => { if (!sendingWa) setWaModal(null); }} title={waModal?.title || "Confirmar envío por WhatsApp"} width={470}>
+      <Modal open={Boolean(waModal)} onClose={() => { if (!sendingWa) setWaModal(null); }} title={waModal?.title || "Confirmar envío por WhatsApp"} width={540}>
         {waModal && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            {waAccs.length > 0 && (
-              <Campo label="Enviar desde línea de WhatsApp">
-                <Sel value={waModal.accountId} onChange={e => setWaModal(p => ({ ...p, accountId: e.target.value }))}>
-                  {waAccs.map(a => <option key={a.id} value={a.id}>{a.nombre || a.phone || a.id}</option>)}
-                </Sel>
+          <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+            <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: waAccs.length > 0 ? "1fr 1fr" : "1fr", gap: 10 }}>
+              {waAccs.length > 0 && (
+                <Campo label="Línea de WhatsApp">
+                  <Sel value={waModal.accountId} onChange={e => setWaModal(p => ({ ...p, accountId: e.target.value }))}>
+                    {waAccs.map(a => <option key={a.id} value={a.id}>{a.nombre || a.phone || a.id}</option>)}
+                  </Sel>
+                </Campo>
+              )}
+              <Campo label="Número de destino">
+                <Inp value={waModal.phone} onChange={e => setWaModal(p => ({ ...p, phone: e.target.value }))} placeholder="+593 99 123 4567" />
               </Campo>
-            )}
-            <Campo label="Número de destino">
-              <Inp value={waModal.phone} onChange={e => setWaModal(p => ({ ...p, phone: e.target.value }))} placeholder="+593 99 123 4567" />
+            </div>
+            <Campo label="Mensaje a enviar">
+              <Inp
+                rows={8}
+                value={waModal.texto}
+                onChange={e => setWaModal(p => ({ ...p, texto: e.target.value }))}
+                style={{ minHeight: 170, lineHeight: 1.55, padding: "10px 12px", fontSize: 13 }}
+              />
             </Campo>
-            <Campo label="Mensaje">
-              <Inp rows={5} value={waModal.texto} onChange={e => setWaModal(p => ({ ...p, texto: e.target.value }))} />
-            </Campo>
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 6, borderTop: `1px solid ${T.border}` }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 10, borderTop: `1px solid ${T.border}` }}>
               <Btn variant="secundario" onClick={() => setWaModal(null)}>Cancelar</Btn>
               <Btn onClick={confirmarWa} disabled={sendingWa}>
                 <Ico k="send" size={13} /> {sendingWa ? "Enviando..." : "Confirmar y Enviar"}

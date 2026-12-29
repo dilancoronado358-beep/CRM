@@ -75,6 +75,8 @@ export function CobroPublico({ token }) {
   const [nota, setNota] = useState("");
   const [preview, setPreview] = useState(null); // { dataUrl, name, mime }
   const [submitting, setSubmitting] = useState(false);
+  const [showReplaceForm, setShowReplaceForm] = useState(false);
+  const [zoomImg, setZoomImg] = useState(null);
   const fileRef = useRef(null);
   const scrollContainerRef = useRef(null);
 
@@ -176,6 +178,7 @@ export function CobroPublico({ token }) {
       setPreview(null);
       setReferencia("");
       setNota("");
+      setShowReplaceForm(false);
       sileo.success("¡Comprobante enviado correctamente!");
       try {
         scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -243,10 +246,16 @@ export function CobroPublico({ token }) {
             </span>
           </div>
 
-          <div style={{ fontSize: 14, opacity: 0.85, marginTop: 14 }}>
-            Para: <strong>{cobro.cliente_nombre}</strong>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, marginTop: 16 }}>
+            <div>
+              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".05em", opacity: 0.6 }}>Cliente</div>
+              <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{cobro.cliente_nombre}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".05em", opacity: 0.6 }}>Concepto</div>
+              <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{cobro.concepto}</div>
+            </div>
           </div>
-          <div style={{ fontSize: 18, fontWeight: 700, marginTop: 4 }}>{cobro.concepto}</div>
 
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 16, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.14)", flexWrap: "wrap", gap: 10 }}>
             <div>
@@ -298,17 +307,83 @@ export function CobroPublico({ token }) {
           </div>
         )}
 
-        {/* ESTADO EN REVISIÓN */}
+        {/* ESTADO EN REVISIÓN — TARJETA LIMPIA EJECUTIVA */}
         {enRevision && (
-          <div style={{ background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 14, padding: "18px 20px", display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ fontSize: 15, fontWeight: 800, color: "#92400E" }}>Comprobante recibido — En verificación</div>
-            <div style={{ fontSize: 13, color: "#78350F", lineHeight: 1.5 }}>
-              Ya recibimos tu archivo <strong>{cobro.comprobante_nombre || "comprobante"}</strong>
-              {cobro.comprobante_referencia ? ` (Ref: ${cobro.comprobante_referencia})` : ""}. Apenas validemos la transferencia, aquí mismo podrás descargar tu Recibo Oficial PDF.
+          <div style={{ background: "#FFFFFF", border: "1px solid #E4E4E7", borderRadius: 16, padding: "22px 22px", boxShadow: "0 4px 18px rgba(15,23,42,0.04)", display: "flex", flexDirection: "column", gap: 18 }}>
+            {/* PASOS DE ESTADO */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+              {[
+                { num: "✓", label: "Comprobante enviado", done: true },
+                { num: "2", label: "Validando pago", active: true },
+                { num: "3", label: "Recibo Oficial PDF", pending: true }
+              ].map((st, idx) => (
+                <div
+                  key={idx}
+                  style={{
+                    padding: "9px 10px", borderRadius: 10, textAlign: "center",
+                    background: st.done ? "#F0FDF4" : st.active ? "#111111" : "#FAFAFA",
+                    border: `1px solid ${st.done ? "#BBF7D0" : st.active ? "#111111" : "#E4E4E7"}`,
+                    color: st.done ? "#166534" : st.active ? "#FFFFFF" : "#A1A1AA"
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 800 }}>{st.num}</div>
+                  <div style={{ fontSize: 11, fontWeight: 700, marginTop: 2 }}>{st.label}</div>
+                </div>
+              ))}
             </div>
-            {cobro.comprobante_data && String(cobro.comprobante_mime || "").startsWith("image/") && (
-              <img src={cobro.comprobante_data} alt="Comprobante" style={{ maxHeight: 220, objectFit: "contain", borderRadius: 8, border: "1px solid #FDE68A", background: "#FFFFFF", marginTop: 4 }} />
-            )}
+
+            {/* RESUMEN + MINIATURA COMPACTA AL COSTADO */}
+            <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
+              {cobro.comprobante_data && String(cobro.comprobante_mime || "").startsWith("image/") && (
+                <div
+                  onClick={() => setZoomImg(cobro.comprobante_data)}
+                  style={{
+                    width: 104, height: 136, borderRadius: 10, border: "1px solid #E4E4E7",
+                    background: "#FAFAFA", overflow: "hidden", cursor: "zoom-in", flexShrink: 0,
+                    position: "relative", display: "flex", alignItems: "center", justifyContent: "center"
+                  }}
+                >
+                  <img src={cobro.comprobante_data} alt="Comprobante enviado" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                  <span style={{ position: "absolute", bottom: 6, left: "50%", transform: "translateX(-50%)", background: "rgba(9,9,11,0.78)", color: "#FFFFFF", fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99, whiteSpace: "nowrap" }}>
+                    Ver foto
+                  </span>
+                </div>
+              )}
+
+              <div style={{ flex: 1, minWidth: 210, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6, width: "fit-content", padding: "3px 10px", borderRadius: 99, background: "#FEF3C7", color: "#92400E", fontSize: 11, fontWeight: 700 }}>
+                  ● En verificación bancaria
+                </div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: "#09090B" }}>
+                  ¡Recibimos tu comprobante!
+                </div>
+                <div style={{ fontSize: 13, color: "#52525B", lineHeight: 1.55 }}>
+                  Nuestro equipo está validando tu transferencia. Apenas se apruebe, podrás descargar tu <strong>Recibo Oficial PDF</strong> en esta misma página.
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+                  {cobro.comprobante_referencia && (
+                    <span style={{ fontSize: 11.5, fontWeight: 700, padding: "4px 9px", borderRadius: 7, background: "#F4F4F5", color: "#18181B" }}>
+                      Ref: {cobro.comprobante_referencia}
+                    </span>
+                  )}
+                  {cobro.comprobante_nota && (
+                    <span style={{ fontSize: 11.5, fontWeight: 600, padding: "4px 9px", borderRadius: 7, background: "#F4F4F5", color: "#52525B" }}>
+                      {cobro.comprobante_nota}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ paddingTop: 12, borderTop: "1px solid #F4F4F5", display: "flex", justifyContent: "center" }}>
+              <button
+                type="button"
+                onClick={() => setShowReplaceForm(v => !v)}
+                style={{ background: "none", border: "none", color: "#52525B", fontSize: 12.5, fontWeight: 600, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}
+              >
+                {showReplaceForm ? "Ocultar formulario y datos bancarios" : "¿Subiste un archivo incorrecto? Reemplazar comprobante o ver datos bancarios"}
+              </button>
+            </div>
           </div>
         )}
 
@@ -319,8 +394,8 @@ export function CobroPublico({ token }) {
           </div>
         )}
 
-        {/* DATOS BANCARIOS PARA TRANSFERENCIA / DEPÓSITO */}
-        {!aprobado && (
+        {/* DATOS BANCARIOS PARA TRANSFERENCIA / DEPÓSITO (ocultos mientras está en revisión salvo que el cliente pida reemplazar) */}
+        {!aprobado && (!enRevision || showReplaceForm) && (
           <div style={{ background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", padding: "20px 20px", display: "flex", flexDirection: "column", gap: 14 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <div>
@@ -386,7 +461,7 @@ export function CobroPublico({ token }) {
         )}
 
         {/* FORMULARIO PARA SUBIR COMPROBANTE */}
-        {!aprobado && (
+        {!aprobado && (!enRevision || showReplaceForm) && (
           <div style={{ background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", padding: "20px 20px", display: "flex", flexDirection: "column", gap: 12 }}>
             <div>
               <div style={{ fontSize: 15, fontWeight: 800 }}>
@@ -460,6 +535,16 @@ export function CobroPublico({ token }) {
           </div>
         )}
       </div>
+
+      {/* LIGHTBOX ZOOM */}
+      {zoomImg && (
+        <div
+          onClick={() => setZoomImg(null)}
+          style={{ position: "fixed", inset: 0, background: "rgba(9,9,11,0.88)", zIndex: 99999, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, cursor: "zoom-out" }}
+        >
+          <img src={zoomImg} alt="Comprobante ampliado" style={{ maxWidth: "92vw", maxHeight: "90vh", objectFit: "contain", borderRadius: 10 }} />
+        </div>
+      )}
     </div>
   );
 }
