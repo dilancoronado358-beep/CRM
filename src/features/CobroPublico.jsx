@@ -76,6 +76,7 @@ export function CobroPublico({ token }) {
   const [preview, setPreview] = useState(null); // { dataUrl, name, mime }
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef(null);
+  const scrollContainerRef = useRef(null);
 
   useEffect(() => {
     const cargar = async () => {
@@ -154,24 +155,31 @@ export function CobroPublico({ token }) {
 
       if (error) throw error;
 
-      // Notificación urgente al CRM
+      // Notificación urgente al CRM (envuelta en try/catch porque PostgrestBuilder no tiene .catch)
       if (cobro.org_id) {
-        await sb.from("notificaciones").insert({
-          id: "not_" + Math.random().toString(36).slice(2, 11),
-          org_id: cobro.org_id,
-          titulo: `Comprobante recibido: ${cobro.cliente_nombre}`,
-          mensaje: `${cobro.cliente_nombre} subió comprobante por ${money(cobro.monto)} (${cobro.concepto})${referencia.trim() ? ` · Ref: ${referencia.trim()}` : ""}.`,
-          tipo: "success",
-          url: "portal_clientes",
-          leida: false,
-          creado: fechaSubida
-        }).catch(() => {});
+        try {
+          await sb.from("notificaciones").insert({
+            id: "not_" + Math.random().toString(36).slice(2, 11),
+            org_id: cobro.org_id,
+            titulo: `Comprobante recibido: ${cobro.cliente_nombre}`,
+            mensaje: `${cobro.cliente_nombre} subió comprobante por ${money(cobro.monto)} (${cobro.concepto})${referencia.trim() ? ` · Ref: ${referencia.trim()}` : ""}.`,
+            tipo: "success",
+            url: "portal_clientes",
+            leida: false,
+            creado: fechaSubida
+          });
+        } catch (_) {}
       }
 
       setCobro(updatedCfg);
       setRowData(prev => ({ ...prev, config: updatedCfg }));
       setPreview(null);
+      setReferencia("");
+      setNota("");
       sileo.success("¡Comprobante enviado correctamente!");
+      try {
+        scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+      } catch (_) {}
     } catch (e) {
       console.error("Error enviando comprobante:", e);
       sileo.error("No se pudo subir el comprobante. Intenta de nuevo.");
@@ -216,7 +224,7 @@ export function CobroPublico({ token }) {
   };
 
   return (
-    <div style={{ height: "100dvh", overflowY: "auto", WebkitOverflowScrolling: "touch", background: "#F4F4F5", padding: "24px 14px 56px", fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#09090B" }}>
+    <div ref={scrollContainerRef} style={{ height: "100dvh", overflowY: "auto", WebkitOverflowScrolling: "touch", background: "#F4F4F5", padding: "24px 14px 56px", fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#09090B" }}>
       <Toaster position="top-center" theme="dark" />
       <div style={{ maxWidth: 620, margin: "0 auto", display: "flex", flexDirection: "column", gap: 16 }}>
 
@@ -328,7 +336,7 @@ export function CobroPublico({ token }) {
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
               <div style={{ padding: "10px 12px", borderRadius: 9, background: "#FAFAFA", border: "1px solid #E4E4E7" }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Tipo de Cuenta</div>
                 <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>{bank.tipo_cuenta}</div>
@@ -415,7 +423,7 @@ export function CobroPublico({ token }) {
               )}
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: "#52525B", marginBottom: 4 }}>N° Comprobante / Referencia</div>
                 <input

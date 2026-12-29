@@ -97,24 +97,28 @@ export function WidgetPublico({ token }) {
       }
 
       if (orgId) {
-        await sb.from("notificaciones").insert({
-          id: "not_" + Math.random().toString(36).slice(2, 11),
-          org_id: orgId,
-          titulo: `Nuevo lead Web: ${nombre.trim()}`,
-          mensaje: `${nombre.trim()} (${telefono.trim()})${tema ? ` · Interés: ${tema}` : ""}${mensaje.trim() ? ` — "${mensaje.trim().slice(0, 80)}"` : ""}`,
-          tipo: "success",
-          url: "pipeline",
-          leida: false,
-          creado: new Date().toISOString()
-        }).catch(() => {});
+        try {
+          await sb.from("notificaciones").insert({
+            id: "not_" + Math.random().toString(36).slice(2, 11),
+            org_id: orgId,
+            titulo: `Nuevo lead Web: ${nombre.trim()}`,
+            mensaje: `${nombre.trim()} (${telefono.trim()})${tema ? ` · Interés: ${tema}` : ""}${mensaje.trim() ? ` — "${mensaje.trim().slice(0, 80)}"` : ""}`,
+            tipo: "success",
+            url: "pipeline",
+            leida: false,
+            creado: new Date().toISOString()
+          });
+        } catch (_) {}
       }
 
       if (rowData?.id) {
-        const nextCapturas = (Number(widget.capturas) || 0) + 1;
-        await sb.from("landing_pages").update({
-          contenido: { capturas: nextCapturas },
-          config: { ...(rowData.config || {}), capturas: nextCapturas }
-        }).eq("id", rowData.id).catch(() => {});
+        try {
+          const nextCapturas = (Number(widget.capturas) || 0) + 1;
+          await sb.from("landing_pages").update({
+            contenido: { capturas: nextCapturas },
+            config: { ...(rowData.config || {}), capturas: nextCapturas }
+          }).eq("id", rowData.id);
+        } catch (_) {}
       }
 
       setDone(true);
