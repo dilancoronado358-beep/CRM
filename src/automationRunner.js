@@ -3,6 +3,30 @@ import { sendCrmEmail } from "./utils/emailSender.js";
 
 const LOGS_KEY = "crm_auto_logs";
 const TEST_MODE_KEY = "crm_auto_test_mode";
+const INACT_FIRED_KEY = "crm_auto_inact_fired";
+
+const getInactFiredMap = () => {
+  try { return JSON.parse(localStorage.getItem(INACT_FIRED_KEY) || "{}"); } catch { return {}; }
+};
+const markInactFired = (key) => {
+  try {
+    const map = getInactFiredMap();
+    map[key] = Date.now();
+    // Mantener limpio (máximo 500 marcas recientes)
+    const entries = Object.entries(map).slice(-500);
+    localStorage.setItem(INACT_FIRED_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+};
+
+const buildPublicHashUrl = (path) => {
+  if (typeof window === "undefined") return `#/${path}`;
+  return `${window.location.origin}${window.location.pathname}#/${path}`;
+};
+
+const addDaysToYmd = (days = 30) => {
+  const d = new Date(Date.now() + (Number(days) || 30) * 86400000);
+  return d.toISOString().slice(0, 10);
+};
 
 export const getAutomationLogs = () => {
   try {
@@ -385,6 +409,264 @@ export const executeSingleRule = async (db, rule, deal, helpers = {}) => {
         break;
       }
 
+      // ─── NUEVAS ACCIONES PRO (OPCIONES 1, 2 Y 4) ───────────────────────────
+      case "post_team_chat": {
+        const rooms = Array.isArray(db.team_chat_rooms) ? db.team_chat_rooms : [];
+        let targetRoom = rooms.find(r => r && r.id === cfg.room_id)
+          || rooms.find(r => r && r.es_general)
+          || rooms.find(r => r && r.tipo === "group")
+          || null;
+
+        const nowIso = new Date().toISOString();
+        if (!targetRoom) {
+          const orgId = db.usuario?.org_id || "00000000-0000-0000-0000-000000000001";
+          targetRoom = {
+            id: `tgrp_general_${orgId}`,
+            org_id: orgId,
+            tipo: "group",
+            es_general: true,
+            nombre: "General",
+            descripcion: "Canal general del equipo",
+            icono: "🏢",
+            color: "#111111",
+            miembros: [],
+            admins: [],
+            creado: nowIso,
+            ultima_actividad: nowIso
+          };
+        }
+
+        const texto = replaceVars(
+          cfg.mensaje || `🚀 Actualización en Pipeline: *{titulo}* (${contacto?.nombre || "Cliente"}) — $${deal.valor || 0} · Resp: {responsable}`,
+          deal, contacto, empresa, db.campos_personalizados
+        );
+
+        const msg = {
+          id: "tmsg_" + uid(),
+          org_id: db.usuario?.org_id,
+          room_id: targetRoom.id,
+          sender_id: db.usuario?.id || "sistema_auto",
+          sender_name: cfg.remitente || "Automatización CRM",
+          sender_avatar: "⚡",
+          sender_role: "admin",
+          texto,
+          deal_ref: { id: deal.id, titulo: deal.titulo || "Lead", valor: deal.valor || 0 },
+          reacciones: {},
+          editado: false,
+          eliminado: false,
+          creado: nowIso
+        };
+
+        const { error: msgErr } = await guardarEnSupa("team_chat_messages", msg);
+        if (msgErr) throw msgErr;
+        await guardarEnSupa("team_chat_rooms", {
+          ...targetRoom,
+          ultimo_mensaje: texto.slice(0, 120),
+          ultimo_mensaje_por: msg.sender_name,
+          ultima_actividad: nowIso
+        }).catch(() => {});
+        detail = `Publicado en Chat de Equipo (${targetRoom.es_general ? "#General" : targetRoom.nombre})`;
+        break;
+      }
+
+      case "create_portal": {
+        const orgActual = (db.organizacion || []).find(o => o.id === db.usuario?.org_id);
+        const orgName = orgActual?.nombre || db.empresaConfigs?.nombre || "Ensing";
+        const existingPortal = (db.client_portals || []).find(p => p && p.deal_id === deal.id);
+        let portal = existingPortal;
+
+        if (!portal) {
+          const token = "cli" + uid();
+          portal = {
+            id: "pt" + uid(),
+            token,
+            deal_id: deal.id,
+            contacto_id: contacto?.id || null,
+            cliente_nombre: contacto?.nombre || deal.titulo || "Cliente",
+            cliente_email: contacto?.email || "",
+            cliente_telefono: contacto?.telefono || "",
+            proyecto_titulo: deal.titulo || "Proyecto Activo",
+            empresa_emisora: orgName,
+            asesor_nombre: deal.responsable || db.usuario?.name || "Ejecutivo",
+            asesor_telefono: db.usuario?.telefono || "",
+            mensaje_bienvenida: cfg.bienvenida || "Aquí puedes seguir el avance de tu proyecto en tiempo real, descargar tus propuestas y consultar tus facturas.",
+            mostrar_etapas: true,
+            mostrar_cotizaciones: true,
+            mostrar_facturas: true,
+            activo: true,
+            creado: new Date().toISOString()
+          };
+          const { error: pErr } = await guardarEnSupa("client_portals", portal);
+          if (pErr) throw pErr;
+        }
+
+        const portalUrl = buildPublicHashUrl(`portal/${portal.token || portal.id}`);
+        let sentNote = "";
+        if (cfg.enviar_wa !== false && contacto?.telefono) {
+          const rawMsg = cfg.mensaje || `Hola {nombre} 👋 Ya tienes listo tu *Portal de Cliente* para ver el avance de *{titulo}* y tus documentos en tiempo real:\n\n{link_portal}`;
+          const texto = replaceVars(rawMsg, deal, contacto, empresa, db.campos_personalizados)
+            .replace(/{link_portal}/g, portalUrl);
+          const accId = cfg.account_id || db.whatsapp_accounts?.[0]?.id || "";
+          const r = await fetch(`${apiBase}/api/whatsapp/send`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ accountId: accId, phone: contacto.telefono, text: texto, dealId: deal.id, org_id: db.usuario?.org_id })
+          });
+          const j = await r.json().catch(() => ({}));
+          sentNote = (r.ok && j.ok) ? ` y enviado por WhatsApp a ${contacto.telefono}` : " (portal creado, WhatsApp no disponible)";
+        }
+        detail = `${existingPortal ? "Portal reutilizado" : "Portal creado"}${sentNote}`;
+        break;
+      }
+
+      case "create_recurring_billing": {
+        const exists = (db.cobros_recurrentes || []).find(c => c && c.deal_id === deal.id && c.estado === "activo");
+        if (exists) {
+          detail = `Ya existe un cobro recurrente activo para "${deal.titulo}"`;
+          break;
+        }
+        const montoFinal = Number(cfg.monto) > 0 ? Number(cfg.monto) : (Number(deal.valor) || 0);
+        if (montoFinal <= 0) throw new Error("El monto del cobro recurrente debe ser mayor a 0");
+        const diasPrimer = Math.max(1, Number(cfg.dias_primer_cobro) || 30);
+        const rec = {
+          id: "rec" + uid(),
+          contacto_id: contacto?.id || null,
+          deal_id: deal.id,
+          cliente_nombre: contacto?.nombre || deal.titulo || "Cliente",
+          cliente_telefono: contacto?.telefono || "",
+          cliente_email: contacto?.email || "",
+          concepto: replaceVars(cfg.concepto || `Suscripción / Mensualidad: {titulo}`, deal, contacto, empresa, db.campos_personalizados),
+          monto: montoFinal,
+          frecuencia: cfg.frecuencia || "mensual",
+          proximo_cobro: addDaysToYmd(diasPrimer),
+          notas: "Creado automáticamente por regla del Pipeline",
+          estado: "activo",
+          historial_pagos: [],
+          creado: new Date().toISOString()
+        };
+        const { error: cErr } = await guardarEnSupa("cobros_recurrentes", rec);
+        if (cErr) throw cErr;
+        detail = `Cobro ${rec.frecuencia} de $${montoFinal} programado para ${rec.proximo_cobro}`;
+        break;
+      }
+
+      case "send_booking_link": {
+        const phone = contacto?.telefono;
+        if (!phone) throw new Error("El contacto vinculado no tiene número de teléfono");
+        const bks = Array.isArray(db.booking_links) ? db.booking_links : [];
+        const bk = bks.find(b => b && b.id === cfg.booking_id) || bks.find(b => b && b.activo !== false) || bks[0];
+        if (!bk) throw new Error("Crea primero una Agenda de Citas Online en Agenda → Agenda de Citas");
+        const agendaUrl = buildPublicHashUrl(`agendar/${bk.slug || bk.id}`);
+        const rawMsg = cfg.mensaje || `Hola {nombre} 👋 Te comparto mi calendario para que elijas día, hora y plataforma (Meet, Teams o Zoom) para conversar sobre *{titulo}*:\n\n{link_agenda}`;
+        const texto = replaceVars(rawMsg, deal, contacto, empresa, db.campos_personalizados)
+          .replace(/{link_agenda}/g, agendaUrl);
+        const accId = cfg.account_id || db.whatsapp_accounts?.[0]?.id || "";
+        const r = await fetch(`${apiBase}/api/whatsapp/send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accountId: accId, phone, text: texto, dealId: deal.id, org_id: db.usuario?.org_id })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) throw new Error(j.error || `Error HTTP ${r.status}`);
+        detail = `Enlace de agenda "${bk.titulo}" enviado por WhatsApp a ${phone}`;
+        break;
+      }
+
+      case "schedule_followup": {
+        const canal = cfg.canal === "email" ? "email" : "whatsapp";
+        const destino = canal === "email" ? contacto?.email : contacto?.telefono;
+        if (!destino) throw new Error(canal === "email" ? "El contacto no tiene correo electrónico" : "El contacto no tiene teléfono");
+        const valNum = Math.max(1, Number(cfg.delay_valor) || 24);
+        const unit = cfg.delay_unidad || "horas";
+        const multMs = unit === "minutos" ? 60000 : unit === "dias" ? 86400000 : 3600000;
+        const sendAt = new Date(Date.now() + valNum * multMs).toISOString();
+
+        const bks = Array.isArray(db.booking_links) ? db.booking_links : [];
+        const bk = bks.find(b => b && b.activo !== false) || bks[0];
+        const agendaUrl = bk ? buildPublicHashUrl(`agendar/${bk.slug || bk.id}`) : "";
+        const latestQuote = (db.cotizaciones || []).find(q => q && q.deal_id === deal.id);
+        const propUrl = latestQuote ? buildPublicHashUrl(`propuesta/${latestQuote.token || latestQuote.id}`) : "";
+
+        const texto = replaceVars(
+          cfg.mensaje || `Hola {nombre}, paso a dar seguimiento a *{titulo}*. ¿Tienes alguna duda para avanzar?`,
+          deal, contacto, empresa, db.campos_personalizados
+        )
+          .replace(/{link_agenda}/g, agendaUrl)
+          .replace(/{link_propuesta}/g, propUrl);
+
+        const asunto = canal === "email"
+          ? replaceVars(cfg.asunto || `Seguimiento: {titulo}`, deal, contacto, empresa, db.campos_personalizados)
+          : "";
+
+        const sched = {
+          id: "sch" + uid(),
+          canal,
+          account_id: cfg.account_id || "",
+          contacto_id: contacto?.id || null,
+          contacto_nombre: contacto?.nombre || deal.titulo || "Cliente",
+          destino_nombre: contacto?.nombre || deal.titulo || "Cliente",
+          destino,
+          deal_id: deal.id,
+          asunto,
+          mensaje: texto,
+          programado_para: sendAt,
+          estado: "pendiente",
+          creado_por_id: db.usuario?.id || "",
+          creado_por_nombre: db.usuario?.name || "Automatización",
+          cancel_on_stage_change: cfg.cancelar_si_cambia_etapa !== false,
+          origin_etapa_id: deal.etapa_id || "",
+          auto_rule_id: rule.id,
+          creado: new Date().toISOString()
+        };
+        const { error: sErr } = await guardarEnSupa("scheduled_messages", sched);
+        if (sErr) throw sErr;
+        detail = `Seguimiento (${canal}) programado en ${valNum} ${unit} para ${destino}`;
+        break;
+      }
+
+      case "round_robin": {
+        const myOrg = db.usuario?.org_id;
+        const orgUsers = (db.usuariosApp || []).filter(u => u && (!myOrg || !u.org_id || u.org_id === myOrg));
+        const selectedIds = Array.isArray(cfg.miembros_ids) && cfg.miembros_ids.length > 0
+          ? cfg.miembros_ids.map(String)
+          : orgUsers.map(u => String(u.id));
+        const pool = orgUsers.filter(u => selectedIds.includes(String(u.id)));
+        if (pool.length === 0) throw new Error("No hay ejecutivos disponibles para el reparto Round-Robin");
+
+        const lsKey = `crm_rr_idx_${rule.id}`;
+        const prevIdx = Number(cfg.rr_last_index ?? (typeof localStorage !== "undefined" ? localStorage.getItem(lsKey) : -1));
+        const nextIdx = (isNaN(prevIdx) || prevIdx < 0) ? 0 : (prevIdx + 1) % pool.length;
+        const chosen = pool[nextIdx];
+
+        const { error: uErr } = await guardarEnSupa("deals", {
+          ...deal,
+          responsable: chosen.name,
+          responsable_id: chosen.id
+        });
+        if (uErr) throw uErr;
+
+        try { if (typeof localStorage !== "undefined") localStorage.setItem(lsKey, String(nextIdx)); } catch (_) {}
+        guardarEnSupa("automatizaciones", {
+          ...rule,
+          config: { ...cfg, rr_last_index: nextIdx }
+        }).catch(() => {});
+
+        if (cfg.notificar_vendedor !== false && chosen.id) {
+          guardarEnSupa("notificaciones", {
+            id: uuid(),
+            usuario_id: chosen.id,
+            titulo: `🎯 Nuevo lead asignado (turno): ${deal.titulo}`,
+            mensaje: `Se te asignó automáticamente el lead "${deal.titulo}" (${contacto?.nombre || "Cliente"}).`,
+            tipo: "info",
+            url: "pipeline",
+            leida: false,
+            creado: new Date().toISOString()
+          }).catch(() => {});
+        }
+        detail = `Lead asignado por turno (Round-Robin) a ${chosen.name}`;
+        break;
+      }
+
       default:
         throw new Error(`Tipo de acción "${rule.tipo}" no soportado`);
     }
@@ -410,7 +692,7 @@ export const executeRules = async (db, deal, stageId, helpers = {}) => {
   const rules = (db.automatizaciones || []).filter(r => {
     if (!r || r.activo === false || r.pipeline_id !== deal.pipeline_id) return false;
     const disp = r.config?.disparador || "ambos";
-    if (disp === "campo_completado") return false;
+    if (disp === "campo_completado" || disp === "inactividad") return false;
     if (r.etapa_id === stageId || r.etapa_id === "*") return true;
     // También disparar si la regla tiene una condición explícita de cambio de etapa hacia stageId
     const conds = r.config?.condiciones || [];
@@ -457,7 +739,7 @@ export const executeFieldRules = async (db, deal, prevDeal = null, helpers = {})
 
     const disp = r.config?.disparador;
     const hasFieldCond = conds.some(c => c.fieldId !== "cambio_etapa" && c.fieldId !== "etapa_id" && c.fieldId !== "etapa_anterior");
-    if (disp === "cambio_etapa") return false;
+    if (disp === "cambio_etapa" || disp === "inactividad") return false;
     if (disp !== "campo_completado" && disp !== "ambos" && !hasFieldCond) return false;
     if (conds.length === 0) return false;
 
@@ -489,5 +771,75 @@ export const executeFieldRules = async (db, deal, prevDeal = null, helpers = {})
     );
     results.push({ rule, ...r });
   }
+  return results;
+};
+
+/**
+ * MOTOR DE AUTOMATIZACIÓN POR INACTIVIDAD / TIEMPO ESTANCADO EN ETAPA (OPCIÓN 3)
+ * Revisa periódicamente leads abiertos que llevan >= X horas/días sin movimiento en su etapa.
+ */
+export const evaluateInactivityRules = async (db, helpers = {}) => {
+  if (!db?.usuario?.id) return [];
+  const rules = (db.automatizaciones || []).filter(r =>
+    r && r.activo !== false && r.config?.disparador === "inactividad"
+  );
+  if (rules.length === 0) return [];
+
+  const pipelines = db.pipelines || [];
+  const actsByDeal = new Map();
+  (db.actividades || []).forEach(a => {
+    if (!a?.deal_id) return;
+    const ts = new Date(a.creado || a.fecha || 0).getTime();
+    if (!isNaN(ts)) actsByDeal.set(a.deal_id, Math.max(actsByDeal.get(a.deal_id) || 0, ts));
+  });
+  (db.whatsapp_messages || []).forEach(m => {
+    if (!m?.deal_id) return;
+    const ts = new Date(m.creado || 0).getTime();
+    if (!isNaN(ts)) actsByDeal.set(m.deal_id, Math.max(actsByDeal.get(m.deal_id) || 0, ts));
+  });
+
+  const firedMap = getInactFiredMap();
+  const nowMs = Date.now();
+  const results = [];
+
+  for (const rule of rules) {
+    const cfg = rule.config || {};
+    const val = Math.max(1, Number(cfg.inactividad_valor) || 48);
+    const unit = cfg.inactividad_unidad || "horas";
+    const thresholdMs = val * (unit === "dias" ? 86400000 : 3600000);
+
+    const candidateDeals = (db.deals || []).filter(d => {
+      if (!d || d.pipeline_id !== rule.pipeline_id) return false;
+      const pl = pipelines.find(p => p.id === d.pipeline_id);
+      const et = pl?.etapas?.find(e => e.id === d.etapa_id);
+      if (et?.es_ganado || et?.es_perdido) return false;
+      if (rule.etapa_id && rule.etapa_id !== "*" && d.etapa_id !== rule.etapa_id) return false;
+      return true;
+    });
+
+    for (const deal of candidateDeals) {
+      const lastTouch = Math.max(
+        actsByDeal.get(deal.id) || 0,
+        new Date(deal.actualizado || deal.creado || 0).getTime() || 0
+      );
+      if (!lastTouch || (nowMs - lastTouch) < thresholdMs) continue;
+
+      const fireKey = `${rule.id}_${deal.id}_${deal.etapa_id}`;
+      const prevFired = Number(firedMap[fireKey] || 0);
+      if (prevFired > 0) {
+        if (!cfg.repetir_inactividad) continue;
+        if ((nowMs - prevFired) < thresholdMs) continue;
+      }
+
+      markInactFired(fireKey);
+      const res = await executeSingleRule(db, rule, deal, {
+        ...helpers,
+        fromStageId: deal.etapa_id,
+        toStageId: deal.etapa_id
+      });
+      results.push({ rule, deal, ...res });
+    }
+  }
+
   return results;
 };

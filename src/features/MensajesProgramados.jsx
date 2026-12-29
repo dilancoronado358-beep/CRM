@@ -44,11 +44,15 @@ export const MensajesProgramados = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       .sort((a, b) => new Date(a.programado_para || 0) - new Date(b.programado_para || 0));
   }, [db.scheduled_messages, db.usuario?.id, db.usuario?.role]);
 
-  const filtered = items.filter(m => (m.estado || "pendiente") === tab);
+  const filtered = items.filter(m => {
+    const st = m.estado || "pendiente";
+    if (tab === "fallido") return st === "fallido" || st === "cancelado";
+    return st === tab;
+  });
   const counts = {
     pendiente: items.filter(m => (m.estado || "pendiente") === "pendiente").length,
     enviado: items.filter(m => m.estado === "enviado").length,
-    fallido: items.filter(m => m.estado === "fallido").length
+    fallido: items.filter(m => m.estado === "fallido" || m.estado === "cancelado").length
   };
 
   const applyPresetTime = (type) => {
@@ -144,7 +148,7 @@ export const MensajesProgramados = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         {[
           { id: "pendiente", label: `Pendientes (${counts.pendiente})` },
           { id: "enviado", label: `Enviados (${counts.enviado})` },
-          { id: "fallido", label: `Fallidos (${counts.fallido})` }
+          { id: "fallido", label: `Fallidos / Cancelados (${counts.fallido})` }
         ].map(t => (
           <button
             key={t.id}
@@ -184,6 +188,16 @@ export const MensajesProgramados = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                     <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <span>{m.destino_nombre || m.destino}</span>
                       <span style={{ fontSize: 11, fontWeight: 500, color: T.whiteDim }}>({m.destino})</span>
+                      {m.cancel_on_stage_change && m.estado === "pendiente" && (
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: T.bg2, border: `1px solid ${T.borderHi}`, color: T.whiteOff }}>
+                          ⚡ Auto-cancela si avanza
+                        </span>
+                      )}
+                      {m.estado === "cancelado" && (
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: T.bg2, color: T.whiteDim }}>
+                          Cancelado
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2, display: "flex", alignItems: "center", gap: 6 }}>
                       <Ico k="clock" size={11} />
@@ -217,8 +231,8 @@ export const MensajesProgramados = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               </div>
 
               {m.error_msg && (
-                <div style={{ fontSize: 11.5, color: T.red, fontWeight: 600 }}>
-                  Error: {m.error_msg}
+                <div style={{ fontSize: 11.5, color: m.estado === "cancelado" ? T.whiteDim : T.red, fontWeight: 600 }}>
+                  {m.estado === "cancelado" ? m.error_msg : `Error: ${m.error_msg}`}
                 </div>
               )}
             </Tarjeta>

@@ -81,6 +81,7 @@ import {
   markReminderFired
 } from "./utils/reminderNotifications";
 import { dispatchScheduledMessage } from "./utils/scheduledSender";
+import { evaluateInactivityRules } from "./automationRunner";
 
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 // DICCIONARIO GLOBAL COMPLETO  (es = clave, en/ru/fr = traducciones)
@@ -733,6 +734,22 @@ export default function App() {
       for (const item of due) {
         schedInFlightRef.current.add(item.id);
         try {
+          // Cancelación inteligente: si el seguimiento venía de automatización y el lead ya cambió de etapa o se cerró, omitir
+          if (item.cancel_on_stage_change && item.deal_id) {
+            const linkedDeal = (latestDb.deals || []).find(d => d && d.id === item.deal_id);
+            const pl = linkedDeal ? (latestDb.pipelines || []).find(p => p.id === linkedDeal.pipeline_id) : null;
+            const et = pl?.etapas?.find(e => e.id === linkedDeal?.etapa_id);
+            const stageChanged = !linkedDeal || et?.es_ganado || et?.es_perdido || (item.origin_etapa_id && linkedDeal.etapa_id !== item.origin_etapa_id);
+            if (stageChanged) {
+              await guardarEnSupa("scheduled_messages", {
+                ...item,
+                estado: "cancelado",
+                error_msg: "Cancelado automáticamente porque el lead ya avanzó de etapa o se cerró"
+              }).catch(() => {});
+              continue;
+            }
+          }
+
           const res = await dispatchScheduledMessage(item, latestDb, guardarEnSupa);
           const prefs = reminderPrefsRef.current || getReminderPrefs(latestDb.usuario);
           if (res.ok) {
@@ -768,6 +785,30 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [db.usuario?.id, db.scheduled_messages?.length]);
+
+  // Motor de Automatizaciones por Inactividad (leads estancados en una etapa X horas/días)
+  useEffect(() => {
+    if (!db.usuario?.id) return;
+    let running = false;
+    const runInactivity = async () => {
+      if (running) return;
+      const latestDb = dbLatestRef.current;
+      if (!latestDb?.usuario?.id || !canConfigureLeadSettings(latestDb.usuario)) return;
+      running = true;
+      try {
+        await evaluateInactivityRules(latestDb, { guardarEnSupa, eliminarDeSupa });
+      } catch (_) {}
+      finally {
+        running = false;
+      }
+    };
+    const t0 = setTimeout(runInactivity, 9000);
+    const iv = setInterval(runInactivity, 60000);
+    return () => {
+      clearTimeout(t0);
+      clearInterval(iv);
+    };
+  }, [db.usuario?.id, db.automatizaciones?.length]);
 
   useEffect(() => {
     const clickAfuera = (e) => {

@@ -15,7 +15,8 @@ import {
 
 // ─── CATEGORÍAS REALES Y FUNCIONALES ─────────────────────────────────────────
 const CATEGORIES = [
-  { id: "comunicacion", label: "Comunicación y Webhooks", icon: "mail" },
+  { id: "comunicacion", label: "Comunicación y Seguimientos", icon: "mail" },
+  { id: "ventas_pro", label: "Portal, Cobros y Equipo", icon: "star" },
   { id: "workflow", label: "Pipeline y Oportunidades", icon: "board" },
   { id: "tareas", label: "Tareas y Notificaciones", icon: "check" },
   { id: "cliente", label: "Contacto y Datos", icon: "user" },
@@ -32,14 +33,22 @@ const OPERATORS = [
   { id: "not_set", label: "está vacío" },
 ];
 
-// ─── 16 REGLAS REALES (100% IMPLEMENTADAS EN automationRunner.js) ────────────
+// ─── 22 REGLAS REALES (100% IMPLEMENTADAS EN automationRunner.js) ────────────
 const ALL_RULES = [
-  // COMUNICACIÓN
+  // COMUNICACIÓN Y SEGUIMIENTOS
   { cat: "comunicacion", id: "enviar_wa", label: "Enviar mensaje de WhatsApp", sub: "Envía un mensaje automático de WhatsApp al contacto del deal.", icon: "phone" },
+  { cat: "comunicacion", id: "schedule_followup", label: "Programar seguimiento futuro (X horas/días)", sub: "Encola un WhatsApp o correo con espera real y cancelación automática si el lead avanza.", icon: "clock" },
+  { cat: "comunicacion", id: "send_booking_link", label: "Enviar enlace de Agenda de Citas (WhatsApp)", sub: "Manda automáticamente tu link tipo Calendly (#/agendar/...) para que reserve su reunión.", icon: "calendar" },
   { cat: "comunicacion", id: "enviar_email", label: "Enviar correo electrónico", sub: "Envía un email automático desde tu cuenta conectada al cliente del deal.", icon: "mail" },
   { cat: "comunicacion", id: "run_webhook", label: "Ejecutar Webhook (Make / Zapier / n8n)", sub: "Envía el deal y contacto en JSON por POST a una URL externa.", icon: "link" },
 
+  // PORTAL, COBROS Y EQUIPO (NUEVO)
+  { cat: "ventas_pro", id: "post_team_chat", label: "Publicar aviso en Chat de Equipo", sub: "Anuncia cierres o alertas automáticamente en #General o cualquier grupo interno.", icon: "message" },
+  { cat: "ventas_pro", id: "create_portal", label: "Crear y enviar Portal del Cliente", sub: "Genera automáticamente el enlace #/portal/... del proyecto y lo envía por WhatsApp.", icon: "link" },
+  { cat: "ventas_pro", id: "create_recurring_billing", label: "Crear Cobro Recurrente / Mensualidad", sub: "Registra automáticamente la renovación mensual/anual del cliente en Portal & Cobros.", icon: "credit-card" },
+
   // PIPELINE Y OPORTUNIDADES
+  { cat: "workflow", id: "round_robin", label: "Repartir lead por turno (Round-Robin)", sub: "Asigna leads nuevos de forma equitativa entre tus vendedores y les avisa con sonido.", icon: "users" },
   { cat: "workflow", id: "change_stage", label: "Cambiar etapa del Deal", sub: "Mueve automáticamente la oportunidad a otra etapa del pipeline.", icon: "arrow" },
   { cat: "workflow", id: "change_resp", label: "Cambiar responsable", sub: "Reasigna la oportunidad a otro miembro del equipo.", icon: "users" },
   { cat: "workflow", id: "mod_item", label: "Modificar campos del Deal", sub: "Actualiza monto, probabilidad, título u otro campo de la oportunidad.", icon: "edit" },
@@ -65,6 +74,7 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
   const [pipelineId, setPipelineId] = useState(db.pipelines?.[0]?.id || "");
   const [wfs, setWfs] = useState(Array.isArray(db.automatizaciones) ? db.automatizaciones : []);
   const [showAdd, setShowAdd] = useState(false);
+  const [showRecipes, setShowRecipes] = useState(false);
   const [addStageId, setAddStageId] = useState(null);
   const [catSel, setCatSel] = useState("comunicacion");
   const [q, setQ] = useState("");
@@ -152,13 +162,41 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
         hora: "inmediatamente",
         condiciones: [],
         campos: [],
-        mensaje: ruleId === "enviar_wa" ? "Hola {nombre}, gracias por tu interés en {titulo}." : "",
-        asunto: ruleId === "enviar_email" ? "Seguimiento: {titulo}" : "",
-        account_id: ruleId === "enviar_wa"
+        mensaje: ruleId === "enviar_wa"
+          ? "Hola {nombre}, gracias por tu interés en {titulo}."
+          : ruleId === "schedule_followup"
+            ? "Hola {nombre}, paso a dar seguimiento a *{titulo}*. ¿Pudiste revisarlo? Quedo atento."
+            : ruleId === "send_booking_link"
+              ? "Hola {nombre} 👋 Elige el día, hora y plataforma (Meet, Teams o Zoom) para nuestra reunión sobre *{titulo}* aquí:\n{link_agenda}"
+              : ruleId === "post_team_chat"
+                ? "🎉 ¡Actualización importante! *{titulo}* ({nombre}) por ${valor} · Asesor: {responsable}"
+                : ruleId === "create_portal"
+                  ? "Hola {nombre} 👋 Ya tienes listo tu *Portal de Cliente* para ver el avance de *{titulo}* y tus documentos:\n\n{link_portal}"
+                  : "",
+        asunto: (ruleId === "enviar_email" || ruleId === "schedule_followup") ? "Seguimiento: {titulo}" : "",
+        account_id: (ruleId === "enviar_wa" || ruleId === "send_booking_link" || ruleId === "create_portal" || ruleId === "schedule_followup")
           ? (db.whatsapp_accounts?.[0]?.id || "")
           : ruleId === "enviar_email"
             ? ((db.email_accounts || []).find(a => a.active)?.id || db.email_accounts?.[0]?.id || "")
             : "",
+        canal: "whatsapp",
+        delay_valor: 48,
+        delay_unidad: "horas",
+        cancelar_si_cambia_etapa: true,
+        inactividad_valor: 48,
+        inactividad_unidad: "horas",
+        repetir_inactividad: false,
+        room_id: (db.team_chat_rooms || []).find(r => r && r.es_general)?.id || (db.team_chat_rooms || [])[0]?.id || "",
+        remitente: "Automatización CRM",
+        booking_id: (db.booking_links || []).find(b => b && b.activo !== false)?.id || (db.booking_links || [])[0]?.id || "",
+        enviar_wa: true,
+        bienvenida: "Aquí puedes seguir el avance de tu proyecto en tiempo real, descargar tus propuestas y consultar tus facturas.",
+        concepto: "Suscripción / Mensualidad: {titulo}",
+        monto: 0,
+        frecuencia: "mensual",
+        dias_primer_cobro: 30,
+        miembros_ids: [],
+        notificar_vendedor: true,
         etapa_destino: etapas[1]?.id || etapas[0]?.id || "",
         pipeline_destino: db.pipelines?.[0]?.id || "",
         responsable_id: usuarios[0]?.id || "",
@@ -180,6 +218,170 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
     setEditRule(newRule);
     const { error } = await guardarEnSupa("automatizaciones", newRule);
     if (!error) sileo.success("Regla agregada. Configúrala y guarda los cambios.");
+  };
+
+  // Recetas listas en 1 clic adaptadas automáticamente a las etapas del pipeline activo
+  const firstStage = etapas[0] || { id: "*", nombre: "Primera etapa" };
+  const proposalStage = etapas.find(e => /propuesta|cotiz|negoci/i.test(String(e.nombre || ""))) || etapas[Math.min(1, etapas.length - 1)] || firstStage;
+  const wonStage = etapas.find(e => e.es_ganado) || etapas.find(e => /ganad|cerrad/i.test(String(e.nombre || ""))) || etapas[etapas.length - 1] || firstStage;
+  const defaultWaId = db.whatsapp_accounts?.[0]?.id || "";
+  const defaultGeneralRoomId = (db.team_chat_rooms || []).find(r => r && r.es_general)?.id || (db.team_chat_rooms || [])[0]?.id || "";
+  const defaultBookingId = (db.booking_links || []).find(b => b && b.activo !== false)?.id || (db.booking_links || [])[0]?.id || "";
+
+  const RECIPES = [
+    {
+      id: "rec_welcome_booking",
+      badge: firstStage.nombre,
+      title: "Bienvenida + Enlace de Agenda de Citas",
+      desc: "Al entrar un lead a la primera etapa, le envía automáticamente por WhatsApp tu enlace para agendar reunión por Meet, Teams o Zoom.",
+      rules: [{
+        nombre: "Bienvenida + Agenda Online",
+        etapa_id: firstStage.id,
+        tipo: "send_booking_link",
+        config: {
+          sub: "Envía tu calendario online por WhatsApp al entrar un lead.",
+          disparador: "cambio_etapa",
+          booking_id: defaultBookingId,
+          account_id: defaultWaId,
+          mensaje: "Hola {nombre} 👋 Gracias por contactarnos por *{titulo}*. Elige el día, la hora y la plataforma (Meet, Teams o Zoom) para conversar aquí:\n\n{link_agenda}",
+          condiciones: []
+        }
+      }]
+    },
+    {
+      id: "rec_followup_48h",
+      badge: proposalStage.nombre,
+      title: "Seguimiento automático a las 48 horas",
+      desc: "Al mover un lead a Propuesta, programa un WhatsApp en 48h. Si el cliente ya avanzó o cerró antes, se cancela automáticamente.",
+      rules: [{
+        nombre: "Seguimiento 48h post-propuesta",
+        etapa_id: proposalStage.id,
+        tipo: "schedule_followup",
+        config: {
+          sub: "WhatsApp programado en 48h con cancelación inteligente si avanza.",
+          disparador: "cambio_etapa",
+          canal: "whatsapp",
+          delay_valor: 48,
+          delay_unidad: "horas",
+          cancelar_si_cambia_etapa: true,
+          account_id: defaultWaId,
+          mensaje: "Hola {nombre} 👋 ¿Pudiste revisar nuestra propuesta para *{titulo}*? Quedo atento a cualquier consulta para ayudarte a iniciar.",
+          condiciones: []
+        }
+      }]
+    },
+    {
+      id: "rec_won_celebrate_portal",
+      badge: wonStage.nombre,
+      title: "Celebrar Venta Ganada + Portal del Cliente",
+      desc: "Crea 2 reglas al ganar: anuncia el cierre en #General del Chat de Equipo y envía automáticamente su Portal del Cliente (#/portal/...) por WhatsApp.",
+      rules: [
+        {
+          nombre: "Anunciar venta ganada en #General",
+          etapa_id: wonStage.id,
+          tipo: "post_team_chat",
+          config: {
+            sub: "Publica el logro automáticamente en el Chat de Equipo.",
+            disparador: "cambio_etapa",
+            room_id: defaultGeneralRoomId,
+            remitente: "Bot de Ventas",
+            mensaje: "🎉 ¡NUEVA VENTA CERRADA! *{titulo}* ({nombre}) por *${valor}* · Felicitaciones a {responsable} 🚀",
+            condiciones: []
+          }
+        },
+        {
+          nombre: "Crear y enviar Portal del Cliente",
+          etapa_id: wonStage.id,
+          tipo: "create_portal",
+          config: {
+            sub: "Crea el portal del proyecto y envía el enlace por WhatsApp.",
+            disparador: "cambio_etapa",
+            enviar_wa: true,
+            account_id: defaultWaId,
+            mensaje: "¡Bienvenido {nombre}! 🎉 Ya creamos tu *Portal de Cliente* donde podrás ver el avance de *{titulo}*, tus propuestas firmadas y facturas:\n\n{link_portal}",
+            condiciones: []
+          }
+        }
+      ]
+    },
+    {
+      id: "rec_won_recurring",
+      badge: wonStage.nombre,
+      title: "Activar Cobro Recurrente al Ganar",
+      desc: "Cuando un negocio pasa a Ganado, registra automáticamente su mensualidad en Portal & Cobros con alertas antes del próximo cobro.",
+      rules: [{
+        nombre: "Registrar mensualidad automática",
+        etapa_id: wonStage.id,
+        tipo: "create_recurring_billing",
+        config: {
+          sub: "Crea cobro mensual automático tomando el valor del deal.",
+          disparador: "cambio_etapa",
+          concepto: "Mensualidad / Servicio: {titulo}",
+          monto: 0,
+          frecuencia: "mensual",
+          dias_primer_cobro: 30,
+          condiciones: []
+        }
+      }]
+    },
+    {
+      id: "rec_cold_72h",
+      badge: `${proposalStage.nombre} · 72h`,
+      title: "Alerta de Lead Frío (+3 días sin movimiento)",
+      desc: "Si un lead permanece 3 días estancado sin mensajes ni actividades, crea automáticamente una tarea urgente para reactivarlo.",
+      rules: [{
+        nombre: "Alerta lead estancado (+3 días)",
+        etapa_id: proposalStage.id,
+        tipo: "create_task",
+        config: {
+          sub: "Disparador por inactividad: crea tarea alta a los 3 días.",
+          disparador: "inactividad",
+          inactividad_valor: 3,
+          inactividad_unidad: "dias",
+          repetir_inactividad: false,
+          titulo_tarea: "🔥 Reactivar lead frío: {titulo} ({nombre})",
+          desc_tarea: "Este lead lleva más de 3 días sin seguimiento en esta etapa.",
+          prioridad: "alta",
+          condiciones: []
+        }
+      }]
+    },
+    {
+      id: "rec_round_robin",
+      badge: firstStage.nombre,
+      title: "Reparto Equitativo de Leads (Round-Robin)",
+      desc: "Cada lead nuevo se asigna automáticamente por turno entre tus ejecutivos activos y les manda notificación con sonido.",
+      rules: [{
+        nombre: "Asignación por turno (Round-Robin)",
+        etapa_id: firstStage.id,
+        tipo: "round_robin",
+        config: {
+          sub: "Rota automáticamente el responsable entre el equipo de ventas.",
+          disparador: "cambio_etapa",
+          miembros_ids: [],
+          notificar_vendedor: true,
+          condiciones: []
+        }
+      }]
+    }
+  ];
+
+  const handleActivarReceta = async (recipe) => {
+    const created = recipe.rules.map(r => ({
+      id: uuid(),
+      nombre: r.nombre,
+      etapa_id: r.etapa_id,
+      pipeline_id: pipeline?.id || pipelineId,
+      tipo: r.tipo,
+      config: r.config,
+      activo: true
+    }));
+    setWfs(prev => [...prev, ...created]);
+    for (const rule of created) {
+      await guardarEnSupa("automatizaciones", rule);
+    }
+    setShowRecipes(false);
+    sileo.success(`Receta "${recipe.title}" activada (${created.length} ${created.length === 1 ? "regla" : "reglas"})`);
   };
 
   const handleUpdateRule = async (updated) => {
@@ -412,8 +614,44 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                 <option value="ambos">Al cambiar de etapa o al llenar/actualizar un campo del lead</option>
                 <option value="campo_completado">Solo al llenar/actualizar un campo del lead (sin mover etapa)</option>
                 <option value="cambio_etapa">Solo al entrar a la etapa</option>
+                <option value="inactividad">Por inactividad (si lleva X horas/días sin movimiento en esta etapa)</option>
               </Sel>
             </Campo>
+
+            {editRule.config?.disparador === "inactividad" && (
+              <div style={{ padding: 12, borderRadius: 8, background: T.bg0, border: `1px solid ${T.amber}60`, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: T.amber, textTransform: "uppercase", letterSpacing: ".05em" }}>
+                  Configuración de Inactividad (Anti-enfriamiento)
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <Campo label="Disparar después de">
+                    <Inp
+                      type="number"
+                      min="1"
+                      value={editRule.config?.inactividad_valor ?? 48}
+                      onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, inactividad_valor: Math.max(1, Number(e.target.value) || 1) } })}
+                    />
+                  </Campo>
+                  <Campo label="Unidad de tiempo">
+                    <Sel
+                      value={editRule.config?.inactividad_unidad || "horas"}
+                      onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, inactividad_unidad: e.target.value } })}
+                    >
+                      <option value="horas">Horas sin actividad</option>
+                      <option value="dias">Días sin actividad</option>
+                    </Sel>
+                  </Campo>
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.white, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editRule.config?.repetir_inactividad)}
+                    onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, repetir_inactividad: e.target.checked } })}
+                  />
+                  Repetir si sigue sin movimiento otro período igual
+                </label>
+              </div>
+            )}
 
             {editRule.tipo === "enviar_wa" && (
               <>
@@ -594,6 +832,211 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                   </div>
                 ))}
               </div>
+            )}
+
+            {/* EDITORES DE LAS 6 NUEVAS ACCIONES PRO */}
+            {editRule.tipo === "schedule_followup" && (
+              <>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+                  <Campo label="Canal">
+                    <Sel value={editRule.config?.canal || "whatsapp"} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, canal: e.target.value } })}>
+                      <option value="whatsapp">WhatsApp</option>
+                      <option value="email">Correo electrónico</option>
+                    </Sel>
+                  </Campo>
+                  <Campo label="Esperar">
+                    <Inp type="number" min="1" value={editRule.config?.delay_valor ?? 48} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, delay_valor: Math.max(1, Number(e.target.value) || 1) } })} />
+                  </Campo>
+                  <Campo label="Unidad">
+                    <Sel value={editRule.config?.delay_unidad || "horas"} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, delay_unidad: e.target.value } })}>
+                      <option value="minutos">Minutos</option>
+                      <option value="horas">Horas</option>
+                      <option value="dias">Días</option>
+                    </Sel>
+                  </Campo>
+                </div>
+                {editRule.config?.canal === "email" ? (
+                  <>
+                    <Campo label="Cuenta emisora">
+                      <Sel value={editRule.config?.account_id || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, account_id: e.target.value } })}>
+                        <option value="">Primera cuenta activa</option>
+                        {(db.email_accounts || []).map(acc => <option key={acc.id} value={acc.id}>{acc.email}</option>)}
+                      </Sel>
+                    </Campo>
+                    <Campo label="Asunto del correo">
+                      <Inp value={editRule.config?.asunto || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, asunto: e.target.value } })} placeholder="Seguimiento: {titulo}" />
+                    </Campo>
+                  </>
+                ) : (
+                  <Campo label="Canal de WhatsApp">
+                    <Sel value={editRule.config?.account_id || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, account_id: e.target.value } })}>
+                      <option value="">Canal conectado automáticamente</option>
+                      {(db.whatsapp_accounts || []).map(acc => <option key={acc.id} value={acc.id}>{acc.nombre}</option>)}
+                    </Sel>
+                  </Campo>
+                )}
+                <Campo label="Mensaje programado">
+                  <Inp rows={4} value={editRule.config?.mensaje || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, mensaje: e.target.value } })} />
+                </Campo>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase" }}>Variables:</span>
+                  {[...varsRapidas, "{link_agenda}", "{link_propuesta}"].map(v => (
+                    <button key={v} type="button" onClick={() => appendVar("mensaje", v)} style={{ padding: "2px 8px", borderRadius: 4, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, fontSize: 11, fontFamily: "monospace", cursor: "pointer" }}>{v}</button>
+                  ))}
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, fontWeight: 600, color: T.white, cursor: "pointer", padding: "8px 10px", borderRadius: 6, background: T.bg0, border: `1px solid ${T.border}` }}>
+                  <input
+                    type="checkbox"
+                    checked={editRule.config?.cancelar_si_cambia_etapa !== false}
+                    onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, cancelar_si_cambia_etapa: e.target.checked } })}
+                  />
+                  Cancelar envío automáticamente si el lead ya cambió de etapa o pasó a Ganado
+                </label>
+              </>
+            )}
+
+            {editRule.tipo === "post_team_chat" && (
+              <>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <Campo label="Sala / Grupo del Chat de Equipo">
+                    <Sel value={editRule.config?.room_id || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, room_id: e.target.value } })}>
+                      <option value="">#General (automático)</option>
+                      {(db.team_chat_rooms || []).filter(r => r && r.tipo === "group").map(r => (
+                        <option key={r.id} value={r.id}>{r.es_general ? "#General" : `${r.icono || "💬"} ${r.nombre}`}</option>
+                      ))}
+                    </Sel>
+                  </Campo>
+                  <Campo label="Nombre remitente">
+                    <Inp value={editRule.config?.remitente || "Automatización CRM"} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, remitente: e.target.value } })} />
+                  </Campo>
+                </div>
+                <Campo label="Mensaje para el equipo">
+                  <Inp rows={3} value={editRule.config?.mensaje || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, mensaje: e.target.value } })} />
+                </Campo>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase" }}>Variables:</span>
+                  {varsRapidas.map(v => (
+                    <button key={v} type="button" onClick={() => appendVar("mensaje", v)} style={{ padding: "2px 8px", borderRadius: 4, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, fontSize: 11, fontFamily: "monospace", cursor: "pointer" }}>{v}</button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {editRule.tipo === "create_portal" && (
+              <>
+                <Campo label="Mensaje de bienvenida dentro del portal">
+                  <Inp rows={2} value={editRule.config?.bienvenida || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, bienvenida: e.target.value } })} />
+                </Campo>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 600, color: T.white, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={editRule.config?.enviar_wa !== false}
+                    onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, enviar_wa: e.target.checked } })}
+                  />
+                  Enviar enlace del portal automáticamente por WhatsApp al cliente
+                </label>
+                {editRule.config?.enviar_wa !== false && (
+                  <>
+                    <Campo label="Canal de WhatsApp">
+                      <Sel value={editRule.config?.account_id || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, account_id: e.target.value } })}>
+                        <option value="">Canal conectado automáticamente</option>
+                        {(db.whatsapp_accounts || []).map(acc => <option key={acc.id} value={acc.id}>{acc.nombre}</option>)}
+                      </Sel>
+                    </Campo>
+                    <Campo label="Mensaje WhatsApp (usa {link_portal})">
+                      <Inp rows={3} value={editRule.config?.mensaje || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, mensaje: e.target.value } })} />
+                    </Campo>
+                  </>
+                )}
+              </>
+            )}
+
+            {editRule.tipo === "create_recurring_billing" && (
+              <>
+                <Campo label="Concepto del cobro">
+                  <Inp value={editRule.config?.concepto || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, concepto: e.target.value } })} placeholder="Mensualidad / Servicio: {titulo}" />
+                </Campo>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+                  <Campo label="Monto fijo (0 = valor del deal)">
+                    <Inp type="number" min="0" value={editRule.config?.monto ?? 0} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, monto: Number(e.target.value) || 0 } })} />
+                  </Campo>
+                  <Campo label="Frecuencia">
+                    <Sel value={editRule.config?.frecuencia || "mensual"} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, frecuencia: e.target.value } })}>
+                      <option value="mensual">Mensual</option>
+                      <option value="trimestral">Trimestral</option>
+                      <option value="semestral">Semestral</option>
+                      <option value="anual">Anual</option>
+                    </Sel>
+                  </Campo>
+                  <Campo label="1.er cobro en (días)">
+                    <Inp type="number" min="1" value={editRule.config?.dias_primer_cobro ?? 30} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, dias_primer_cobro: Math.max(1, Number(e.target.value) || 30) } })} />
+                  </Campo>
+                </div>
+              </>
+            )}
+
+            {editRule.tipo === "send_booking_link" && (
+              <>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                  <Campo label="Agenda de Citas Online">
+                    <Sel value={editRule.config?.booking_id || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, booking_id: e.target.value } })}>
+                      <option value="">Primera agenda activa</option>
+                      {(db.booking_links || []).map(b => <option key={b.id} value={b.id}>{b.titulo} (#/agendar/{b.slug})</option>)}
+                    </Sel>
+                  </Campo>
+                  <Campo label="Canal de WhatsApp">
+                    <Sel value={editRule.config?.account_id || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, account_id: e.target.value } })}>
+                      <option value="">Canal conectado automáticamente</option>
+                      {(db.whatsapp_accounts || []).map(acc => <option key={acc.id} value={acc.id}>{acc.nombre}</option>)}
+                    </Sel>
+                  </Campo>
+                </div>
+                <Campo label="Mensaje WhatsApp (usa {link_agenda})">
+                  <Inp rows={4} value={editRule.config?.mensaje || ""} onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, mensaje: e.target.value } })} />
+                </Campo>
+              </>
+            )}
+
+            {editRule.tipo === "round_robin" && (
+              <>
+                <div style={{ padding: 12, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase" }}>
+                    Ejecutivos que participan en el turno (deja vacío para incluir a todos)
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {usuarios.map(u => {
+                      const currIds = Array.isArray(editRule.config?.miembros_ids) ? editRule.config.miembros_ids.map(String) : [];
+                      const checked = currIds.includes(String(u.id));
+                      return (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            const next = checked ? currIds.filter(id => id !== String(u.id)) : [...currIds, String(u.id)];
+                            setEditRule({ ...editRule, config: { ...editRule.config, miembros_ids: next } });
+                          }}
+                          style={{
+                            padding: "6px 10px", borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+                            background: checked ? T.teal : T.bg1,
+                            color: checked ? T.btnText : T.whiteOff,
+                            border: `1px solid ${checked ? T.teal : T.borderHi}`
+                          }}
+                        >
+                          {checked ? "✓ " : ""}{u.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 600, color: T.white, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={editRule.config?.notificar_vendedor !== false}
+                    onChange={e => setEditRule({ ...editRule, config: { ...editRule.config, notificar_vendedor: e.target.checked } })}
+                  />
+                  Avisar con notificación y sonido al vendedor cuando le toque un lead
+                </label>
+              </>
             )}
           </div>
 
@@ -852,6 +1295,9 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
               <Btn variant="primario" size="sm" style={{ height: 34, fontSize: 12 }} onClick={() => { setAddStageId(etapas[0]?.id); setShowAdd(true); }}>
                 <Ico k="plus" size={12} /> Crear Regla
               </Btn>
+              <Btn variant="secundario" size="sm" style={{ height: 34, fontSize: 12 }} onClick={() => setShowRecipes(true)}>
+                <Ico k="zap" size={12} /> Recetas Listas
+              </Btn>
               <div style={{ width: 200 }}>
                 <Sel value={pipeline?.id || ""} onChange={e => setPipelineId(e.target.value)}>
                   {(db.pipelines || []).map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
@@ -930,6 +1376,22 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                               const tc = conds.find(c => c.fieldId === "cambio_etapa");
                               const cfCond = conds.find(c => customDealFields.some(cf => cf.id === c.fieldId));
                               const badges = [];
+                              if (r.config?.disparador === "inactividad") {
+                                badges.push(
+                                  <div key="inact" style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 7px", borderRadius: 4, background: T.amberS, border: `1px solid ${T.amber}`, fontSize: 10.5, fontWeight: 700, color: T.amber }}>
+                                    <Ico k="clock" size={10} />
+                                    <span>Inactivo {r.config.inactividad_valor || 48} {r.config.inactividad_unidad || "horas"}</span>
+                                  </div>
+                                );
+                              }
+                              if (r.tipo === "schedule_followup") {
+                                badges.push(
+                                  <div key="delay" style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 7px", borderRadius: 4, background: T.bg0, border: `1px solid ${T.borderHi}`, fontSize: 10.5, fontWeight: 600, color: T.white }}>
+                                    <Ico k="clock" size={10} />
+                                    <span>En {r.config?.delay_valor || 48} {r.config?.delay_unidad || "horas"}</span>
+                                  </div>
+                                );
+                              }
                               if (tc) {
                                 const fromNom = tc.fromStageId && tc.fromStageId !== "*"
                                   ? (etapas.find(x => x.id === tc.fromStageId)?.nombre || "Origen")
@@ -997,7 +1459,10 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                   ["{email}", "Correo electrónico del contacto"],
                   ["{telefono}", "Teléfono del contacto"],
                   ["{empresa}", "Empresa asociada al deal o contacto"],
-                  ["{responsable}", "Nombre del asesor responsable asignado"]
+                  ["{responsable}", "Nombre del asesor responsable asignado"],
+                  ["{link_agenda}", "Enlace público de tu Agenda de Citas Online (#/agendar/...)"],
+                  ["{link_portal}", "Enlace público del Portal del Cliente (#/portal/...)"],
+                  ["{link_propuesta}", "Enlace de la última propuesta/cotización vinculada al lead"]
                 ].map(([v, d]) => (
                   <tr key={v} style={{ borderBottom: `1px solid ${T.border}` }}>
                     <td style={{ padding: "10px 14px", fontSize: 12.5, fontWeight: 600, color: T.white, fontFamily: "monospace" }}>{v}</td>
@@ -1079,6 +1544,33 @@ export const Automatizaciones = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) =
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL DE RECETAS LISTAS EN 1 CLIC */}
+      <Modal open={showRecipes} onClose={() => setShowRecipes(false)} title="Recetas Listas de Automatización (1 clic)" width={680}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ fontSize: 12.5, color: T.whiteDim }}>
+            Activa flujos profesionales preconfigurados para el pipeline <strong style={{ color: T.white }}>{pipeline?.nombre || "actual"}</strong>. Luego podrás editar textos, tiempos o condiciones cuando quieras.
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 10, maxHeight: 440, overflowY: "auto", paddingRight: 4 }}>
+            {RECIPES.map(rec => (
+              <div key={rec.id} style={{ padding: 14, borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, lineHeight: 1.3 }}>{rec.title}</div>
+                  <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: T.bg2, border: `1px solid ${T.borderHi}`, color: T.whiteOff, whiteSpace: "nowrap" }}>
+                    {rec.badge}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: T.whiteDim, lineHeight: 1.45, flex: 1 }}>{rec.desc}</div>
+                <div style={{ paddingTop: 4 }}>
+                  <Btn size="sm" full onClick={() => handleActivarReceta(rec)}>
+                    <Ico k="zap" size={12} /> Activar en 1 clic
+                  </Btn>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </Modal>
