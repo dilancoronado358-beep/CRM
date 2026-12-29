@@ -362,12 +362,28 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const abrirWaPayLink = (pl) => {
     const url = buildCobroLink(pl.token || pl.id);
     const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    const emisor = pl.empresa_emisora || orgName;
+    const banco = pl.datos_bancarios?.banco || bankDetails.banco;
+    let title = `Enviar enlace de cobro · ${pl.cliente_nombre}`;
+    let texto = `Hola ${pl.cliente_nombre}, aquí tienes tu enlace de pago por *${pl.concepto}* (${money(pl.monto)}).\n\nDentro encontrarás nuestros datos de *${banco}* y podrás subir la foto de tu comprobante en 1 clic para recibir tu recibo oficial:\n${url}`;
+
+    if (pl.estado === "aprobado") {
+      title = `Enviar confirmación y recibo · ${pl.cliente_nombre}`;
+      texto = `¡Hola ${pl.cliente_nombre}! ✅\n\n*¡Pago Confirmado y Aprobado!*\nTu pago por *${pl.concepto}* (${money(pl.monto)}) fue verificado correctamente.\n\nPuedes descargar tu *Recibo Oficial en PDF* aquí:\n${url}\n\n¡Gracias por tu confianza en ${emisor}!`;
+    } else if (pl.estado === "comprobante_subido") {
+      title = `Confirmar recepción de comprobante · ${pl.cliente_nombre}`;
+      texto = `Hola ${pl.cliente_nombre} 👋\n\nRecibimos tu comprobante de pago por *${pl.concepto}* (${money(pl.monto)}) y ya se encuentra *en verificación*.\n\nApenas sea aprobado podrás descargar tu *Recibo Oficial PDF* en el mismo enlace:\n${url}`;
+    } else if (pl.estado === "rechazado") {
+      title = `Solicitar nuevo comprobante · ${pl.cliente_nombre}`;
+      texto = `Hola ${pl.cliente_nombre}, revisamos tu comprobante por *${pl.concepto}* (${money(pl.monto)}), pero tuvimos una observación:\n_${pl.motivo_rechazo || "No pudimos validar el depósito correctamente."}_\n\nPor favor vuelve a subir el comprobante desde aquí:\n${url}`;
+    }
+
     setWaModal({
-      title: `Enviar enlace de cobro · ${pl.cliente_nombre}`,
+      title,
       phone: pl.cliente_telefono || "",
       accountId: activeWa?.id || "",
       dealId: pl.deal_id || null,
-      texto: `Hola ${pl.cliente_nombre}, aquí tienes tu enlace de pago por *${pl.concepto}* (${money(pl.monto)}).\n\nDentro encontrarás nuestros datos de *${bankDetails.banco}* y podrás subir la foto de tu comprobante en 1 clic para recibir tu recibo oficial:\n${url}`
+      texto
     });
   };
 
@@ -416,6 +432,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
 
     setViewReceiptLink(null);
     sileo.success("Pago aprobado y Recibo PDF generado");
+    abrirWaPayLink(updated);
   };
 
   const rechazarComprobante = async (pl) => {
@@ -841,7 +858,14 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                         </Btn>
                       )}
                       <Btn size="sm" onClick={() => abrirWaPayLink(pl)} style={{ height: 29, fontSize: 11.5 }}>
-                        <Ico k="phone" size={12} /> Enviar por WhatsApp
+                        <Ico k="phone" size={12} />{" "}
+                        {pl.estado === "aprobado"
+                          ? "Enviar Recibo por WhatsApp"
+                          : pl.estado === "comprobante_subido"
+                            ? "Avisar Recepción WA"
+                            : pl.estado === "rechazado"
+                              ? "Notificar Observación WA"
+                              : "Enviar por WhatsApp"}
                       </Btn>
                       <Btn
                         size="sm"
