@@ -1,7 +1,7 @@
 import { useState, useMemo } from "react";
 import { T } from "../theme";
 import { money, uid, fdate } from "../utils";
-import { Btn, Ico, Tarjeta, Modal, Inp, Sel, EncabezadoSeccion, KPI } from "../components/ui";
+import { Btn, Ico, Tarjeta, Modal, Inp, Sel, Campo, EncabezadoSeccion, KPI } from "../components/ui";
 import { sileo } from "../utils/sileo";
 
 export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
@@ -271,18 +271,16 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       </Modal>
 
       {showGastoModal && (
-        <Modal open={true} title="Nuevo Gasto" onClose={() => setShowGastoModal(false)}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            <div>
-              <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim }}>VINCULAR A NEGOCIO (OPCIONAL)</label>
+        <Modal open={true} title="Registrar Nuevo Gasto" onClose={() => setShowGastoModal(false)} width={520}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <Campo label="Vincular a Negocio (Opcional)">
               <Sel value={fGasto.deal_id} onChange={e => setFGasto({ ...fGasto, deal_id: e.target.value })}>
                 <option value="">Gasto General (Sin Deal)</option>
                 {deals.map(d => <option key={d.id} value={d.id}>{d.titulo || d.name || d.id}</option>)}
               </Sel>
-            </div>
+            </Campo>
             <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim }}>CATEGORÍA</label>
+              <Campo label="Categoría">
                 <Sel value={fGasto.categoria} onChange={e => setFGasto({ ...fGasto, categoria: e.target.value })}>
                   <option>Publicidad</option>
                   <option>Viáticos</option>
@@ -290,19 +288,17 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   <option>Legales</option>
                   <option>Otros</option>
                 </Sel>
-              </div>
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim }}>MONTO</label>
+              </Campo>
+              <Campo label="Monto ($)">
                 <Inp type="number" value={fGasto.monto} onChange={e => setFGasto({ ...fGasto, monto: Number(e.target.value) })} />
-              </div>
+              </Campo>
             </div>
-            <div>
-              <label style={{ fontSize: 11, fontWeight: 700, color: T.whiteDim }}>DESCRIPCIÓN</label>
+            <Campo label="Descripción">
               <Inp value={fGasto.descripcion} onChange={e => setFGasto({ ...fGasto, descripcion: e.target.value })} placeholder="Ej: Campaña Facebook Ads" />
-            </div>
-            <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
-              <Btn variant="secundario" onClick={() => setShowGastoModal(false)} full>Cancelar</Btn>
-              <Btn onClick={handleGuardarGasto} full>Guardar Gasto</Btn>
+            </Campo>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 12, borderTop: `1px solid ${T.border}` }}>
+              <Btn variant="secundario" onClick={() => setShowGastoModal(false)}>Cancelar</Btn>
+              <Btn onClick={handleGuardarGasto}>Guardar Gasto</Btn>
             </div>
           </div>
         </Modal>

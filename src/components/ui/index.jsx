@@ -38,14 +38,14 @@ export const Btn = ({ children, variant = "primario", size = "md", onClick, disa
     exito: { bg: T.bg1, color: T.green, border: T.green },
     turquesa: { bg: T.bg1, color: T.teal, border: T.teal },
   };
-  const S = { sm: { padding: "4px 9px", fontSize: 11 }, md: { padding: "6px 12px", fontSize: 12 }, lg: { padding: "8px 16px", fontSize: 13 } };
+  const S = { sm: { padding: "5px 10px", fontSize: 11.5 }, md: { padding: "7px 14px", fontSize: 12.5 }, lg: { padding: "9px 18px", fontSize: 13 } };
   const v = V[variant] || V.primario; const s = S[size] || S.md;
   return (
     <button type={type} onClick={onClick} disabled={disabled}
       onMouseEnter={e => {
         if (disabled) return;
-        e.currentTarget.style.opacity = "0.92";
-        e.currentTarget.style.boxShadow = variant === "fantasma" ? "none" : "var(--shadow-md)";
+        e.currentTarget.style.opacity = "0.9";
+        e.currentTarget.style.boxShadow = variant === "fantasma" ? "none" : "var(--shadow-sm)";
         if (variant === "fantasma") e.currentTarget.style.background = "rgba(148,163,184,0.12)";
       }}
       onMouseLeave={e => {
@@ -53,19 +53,19 @@ export const Btn = ({ children, variant = "primario", size = "md", onClick, disa
         e.currentTarget.style.boxShadow = v.shadow || "none";
         if (variant === "fantasma") e.currentTarget.style.background = "transparent";
       }}
-      style={{ background: v.bg, color: v.color, border: `1px solid ${v.border}`, boxShadow: v.shadow, ...s, borderRadius: 6, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? .5 : 1, fontWeight: 600, display: "inline-flex", alignItems: "center", gap: 6, transition: "all .15s ease", width: full ? "100%" : undefined, justifyContent: full ? "center" : undefined, ...style }}>
+      style={{ background: v.bg, color: v.color, border: `1px solid ${v.border}`, boxShadow: v.shadow, ...s, borderRadius: 5, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? .5 : 1, fontWeight: 600, letterSpacing: "-0.01em", display: "inline-flex", alignItems: "center", gap: 6, transition: "all .15s ease", width: full ? "100%" : undefined, justifyContent: full ? "center" : undefined, ...style }}>
       {children}
     </button>
   );
 };
 
 export const Inp = ({ value, onChange, placeholder, type = "text", style = {}, rows, readOnly, defaultValue, ...props }) => {
-  const base = { background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 6, color: T.white, fontSize: 13, outline: "none", width: "100%", boxSizing: "border-box", fontFamily: "inherit", transition: "border-color 0.15s ease, box-shadow 0.15s ease" };
+  const base = { background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 5, color: T.white, fontSize: 13, outline: "none", width: "100%", boxSizing: "border-box", fontFamily: "inherit", transition: "border-color 0.15s ease, box-shadow 0.15s ease" };
   const sharedProps = { 
     value, onChange, placeholder, readOnly, defaultValue, 
     onFocus: (e) => {
       e.target.style.borderColor = T.teal;
-      e.target.style.boxShadow = "0 0 0 2px rgba(15, 118, 110, 0.12)"; 
+      e.target.style.boxShadow = "0 0 0 2px rgba(15, 23, 42, 0.10)"; 
       if (props.onFocus) props.onFocus(e);
     },
     onBlur: (e) => {
@@ -75,8 +75,8 @@ export const Inp = ({ value, onChange, placeholder, type = "text", style = {}, r
     },
     ...props 
   };
-  if (rows) return <textarea {...sharedProps} rows={rows} style={{ ...base, padding: "7px 10px", fontSize: 12.5, resize: "vertical", ...style }} />;
-  return <input type={type} {...sharedProps} style={{ ...base, padding: "7px 10px", fontSize: 12.5, ...style }} />;
+  if (rows) return <textarea {...sharedProps} rows={rows} style={{ ...base, padding: "8px 11px", fontSize: 12.5, lineHeight: 1.5, resize: "vertical", ...style }} />;
+  return <input type={type} {...sharedProps} style={{ ...base, height: 36, padding: "0 11px", fontSize: 12.5, ...style }} />;
 };
 
 // ð¡ï¸ COMPONENTE ANTI-RERENDER: El arma definitiva contra la pérdida de texto.
@@ -210,22 +210,23 @@ export const Sel = ({ value, onChange, children, style = {}, innerStyle = {}, pl
       <div onClick={handleToggle}
         style={{ 
           background: style.background || innerStyle.background || T.bg1, 
-          border: innerStyle.border || (open ? `1px solid ${T.teal}` : (style.border || `1px solid ${T.border}`)),
-          borderRadius: style.borderRadius || innerStyle.borderRadius || 6, 
-          padding: "0 10px", 
+          border: innerStyle.border || (open ? `1px solid ${T.teal}` : (style.border || `1px solid ${T.borderHi}`)),
+          borderRadius: style.borderRadius || innerStyle.borderRadius || 5, 
+          padding: "0 11px", 
           display: "flex", 
           justifyContent: "space-between", 
           alignItems: "center", 
           cursor: "pointer", 
           transition: "border-color .15s, background .15s",
-          height: style.height || innerStyle.height || 34,
+          height: style.height || innerStyle.height || 36,
+          boxSizing: "border-box",
           ...innerStyle,
         }}
         onMouseEnter={e => {
-          if (!open) e.currentTarget.style.borderColor = T.borderHi;
+          if (!open) e.currentTarget.style.borderColor = T.teal;
         }}
         onMouseLeave={e => {
-          if (!open) e.currentTarget.style.borderColor = T.border;
+          if (!open) e.currentTarget.style.borderColor = T.borderHi;
         }}
       >
         <span style={{ fontSize: style.fontSize || 12.5, color: txtColor, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, marginRight: 8 }}>
@@ -291,7 +292,7 @@ export const Sel = ({ value, onChange, children, style = {}, innerStyle = {}, pl
 
 
 
-export const Lbl = ({ children }) => <label style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", display: "block", marginBottom: 5 }}>{children}</label>;
+export const Lbl = ({ children }) => <label style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", display: "block", marginBottom: 5 }}>{children}</label>;
 
 export const Campo = ({ label, children, col = 1, style = {} }) => (
   <div style={{ gridColumn: `span ${col}`, ...style }}>
@@ -304,13 +305,13 @@ export const Modal = ({ open, onClose, title, children, width = 640, zIndex = 90
   if (!open) return null;
   const widthCss = typeof width === "number" ? `${width}px` : width;
   return createPortal(
-    <div className="crm-modal-backdrop" onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(17,24,39,.7)", backdropFilter: "blur(12px)", zIndex, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .3s" }}>
-      <div className="crm-modal-box" onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 12, width: "100%", maxWidth: `min(${widthCss}, 96vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "var(--shadow-premium)", animation: "slideIn .2s ease-out" }}>
-        <div className="crm-modal-header" style={{ padding: "18px 24px", borderBottom: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexShrink: 0 }}>
-          <span style={{ fontWeight: 700, fontSize: 16, color: T.white, letterSpacing: "-.02em", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{title}</span>
-          <button onClick={onClose} style={{ background: "rgba(255,255,255,0.05)", border: "none", color: T.whiteDim, cursor: "pointer", padding: 6, borderRadius: 8, display: "flex", flexShrink: 0, transition: "all .2s" }} onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.1)"; e.currentTarget.style.color = T.white; }} onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.05)"; e.currentTarget.style.color = T.whiteDim; }}><Ico k="x" size={18} /></button>
+    <div className="crm-modal-backdrop" onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.56)", backdropFilter: "blur(4px)", zIndex, display: "flex", alignItems: "center", justifyContent: "center", padding: 20, animation: "fadeIn .2s" }}>
+      <div className="crm-modal-box" onClick={e => e.stopPropagation()} style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderTop: `3px solid ${T.teal}`, borderRadius: 8, width: "100%", maxWidth: `min(${widthCss}, 96vw)`, maxHeight: "92vh", display: "flex", flexDirection: "column", boxShadow: "0 20px 50px rgba(15, 23, 42, 0.22)", overflow: "hidden", animation: "slideIn .18s ease-out" }}>
+        <div className="crm-modal-header" style={{ padding: "14px 22px", background: T.bg0, borderBottom: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexShrink: 0 }}>
+          <span style={{ fontWeight: 700, fontSize: 14.5, color: T.white, letterSpacing: "-.015em", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{title}</span>
+          <button onClick={onClose} aria-label="Cerrar" style={{ background: "transparent", border: `1px solid ${T.border}`, color: T.whiteDim, cursor: "pointer", padding: 5, borderRadius: 5, display: "flex", flexShrink: 0, transition: "all .15s" }} onMouseEnter={e => { e.currentTarget.style.background = T.bg2; e.currentTarget.style.color = T.white; }} onMouseLeave={e => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = T.whiteDim; }}><Ico k="x" size={15} /></button>
         </div>
-        <div className="crm-modal-body" style={{ padding: 24, overflowY: "auto", flex: 1 }}>{children}</div>
+        <div className="crm-modal-body" style={{ padding: "20px 22px", overflowY: "auto", flex: 1 }}>{children}</div>
       </div>
     </div>,
     document.body

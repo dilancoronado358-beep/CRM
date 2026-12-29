@@ -241,12 +241,12 @@ export function CobroPublico({ token }) {
   };
 
   const statusPill = aprobado
-    ? { label: "✓ Pago Aprobado", bg: "#16A34A", color: "#FFFFFF" }
+    ? { label: "PAGADO · VERIFICADO", bg: "#ECFDF5", color: "#065F46", border: "#A7F3D0" }
     : enRevision
-      ? { label: "● En verificación", bg: "#D97706", color: "#FFFFFF" }
+      ? { label: "EN VERIFICACIÓN", bg: "#FFFBEB", color: "#92400E", border: "#FDE68A" }
       : rechazado
-        ? { label: "Comprobante observado", bg: "#DC2626", color: "#FFFFFF" }
-        : { label: "Pendiente de pago", bg: "rgba(255,255,255,0.14)", color: "#FFFFFF" };
+        ? { label: "COMPROBANTE OBSERVADO", bg: "#FEF2F2", color: "#991B1B", border: "#FECACA" }
+        : { label: "PENDIENTE DE PAGO", bg: "#F8FAFC", color: "#334155", border: "#CBD5E1" };
 
   return (
     <div
@@ -255,99 +255,122 @@ export function CobroPublico({ token }) {
         height: "100dvh",
         overflowY: "auto",
         WebkitOverflowScrolling: "touch",
-        background: "#F4F4F5",
+        background: "#F1F5F9",
         padding: "28px 14px 56px",
         fontFamily: "Inter, system-ui, -apple-system, sans-serif",
-        color: "#09090B"
+        color: "#0F172A"
       }}
     >
       <Toaster position="top-center" theme="dark" />
 
-      {/* TARJETA ÚNICA UNIFICADA DE COBRO / RECIBO */}
+      {/* DOCUMENTO CORPORATIVO FORMAL UNIFICADO */}
       <div
         style={{
-          maxWidth: 560,
+          maxWidth: 600,
           margin: "0 auto",
           background: "#FFFFFF",
-          borderRadius: 20,
-          border: "1px solid #E4E4E7",
-          boxShadow: "0 20px 50px rgba(9,9,11,0.08)",
+          borderRadius: 8,
+          border: "1px solid #CBD5E1",
+          borderTop: "4px solid #0F172A",
+          boxShadow: "0 12px 36px rgba(15,23,42,0.07)",
           overflow: "hidden"
         }}
       >
-        {/* CABECERA NEGRO MATE INTEGRADA */}
-        <div style={{ background: "#09090B", color: "#FFFFFF", padding: "24px 26px 22px" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", color: "rgba(255,255,255,0.68)" }}>
-              {emisor} · {aprobado ? "Recibo de Pago" : "Orden de Cobro"}
-            </span>
-            <span style={{ fontSize: 11, fontWeight: 700, padding: "4px 11px", borderRadius: 99, background: statusPill.bg, color: statusPill.color }}>
+        {/* MEMBRETE FORMAL CON LOGOTIPO CORPORATIVO */}
+        <div style={{ padding: "22px 26px 18px", borderBottom: "1px solid #E2E8F0", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 14, flexWrap: "wrap" }}>
+          <div>
+            <img
+              src="/brand/logo-dark.png"
+              alt={emisor}
+              onError={(e) => { e.currentTarget.style.display = "none"; }}
+              style={{ height: 32, width: "auto", objectFit: "contain", display: "block", marginBottom: 6 }}
+            />
+            <div style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase", color: "#0F172A" }}>
+              {emisor}
+            </div>
+            <div style={{ fontSize: 11, color: "#64748B", marginTop: 1 }}>
+              Departamento de Facturación y Cobranzas
+            </div>
+          </div>
+
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, letterSpacing: ".03em", color: "#0F172A" }}>
+              {aprobado ? "COMPROBANTE DE PAGO" : "ORDEN DE COBRO"}
+            </div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: "#475569", marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+              N.º {receiptNumber}
+            </div>
+            <span style={{
+              display: "inline-block",
+              marginTop: 7,
+              fontSize: 10,
+              fontWeight: 700,
+              letterSpacing: ".05em",
+              padding: "3px 9px",
+              borderRadius: 4,
+              background: statusPill.bg,
+              color: statusPill.color,
+              border: `1px solid ${statusPill.border}`
+            }}>
               {statusPill.label}
             </span>
           </div>
+        </div>
 
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 18, flexWrap: "wrap", gap: 12 }}>
+        {/* BANDA FINANCIERA EJECUTIVA */}
+        <div style={{ background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", padding: "18px 26px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12 }}>
             <div>
-              <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".05em", color: "rgba(255,255,255,0.58)" }}>
-                {aprobado ? "Total Pagado" : "Total a Pagar"}
+              <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", color: "#64748B" }}>
+                {aprobado ? "Importe Pagado" : "Importe Total a Pagar"}
               </div>
-              <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: "-0.03em", lineHeight: 1.1, marginTop: 3, fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontSize: 30, fontWeight: 800, letterSpacing: "-0.025em", color: "#0F172A", lineHeight: 1.15, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
                 {money(cobro.monto)}
               </div>
             </div>
             {(aprobado ? cobro.fecha_aprobacion : cobro.fecha_vencimiento) && (
               <div style={{ textAlign: "right" }}>
-                <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".05em", color: "rgba(255,255,255,0.58)" }}>
-                  {aprobado ? "Fecha de Pago" : "Vencimiento"}
+                <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", color: "#64748B" }}>
+                  {aprobado ? "Fecha de Verificación" : "Fecha Límite"}
                 </div>
-                <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#0F172A", marginTop: 2 }}>
                   {fdate(aprobado ? cobro.fecha_aprobacion : cobro.fecha_vencimiento)}
                 </div>
               </div>
             )}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginTop: 18, paddingTop: 16, borderTop: "1px solid rgba(255,255,255,0.12)" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginTop: 14, paddingTop: 14, borderTop: "1px solid #E2E8F0" }}>
             <div>
-              <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: ".06em", color: "rgba(255,255,255,0.55)" }}>Cliente</div>
-              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{cobro.cliente_nombre}</div>
+              <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", color: "#64748B" }}>Titular / Cliente</div>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: "#0F172A", marginTop: 2 }}>{cobro.cliente_nombre}</div>
             </div>
             <div>
-              <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: ".06em", color: "rgba(255,255,255,0.55)" }}>Concepto</div>
-              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{cobro.concepto}</div>
+              <div style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", color: "#64748B" }}>Concepto</div>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: "#0F172A", marginTop: 2 }}>{cobro.concepto}</div>
             </div>
           </div>
         </div>
 
-        {/* CUERPO BLANCO UNIFICADO */}
-        <div style={{ padding: "24px 26px 26px", display: "flex", flexDirection: "column", gap: 20 }}>
+        {/* CUERPO FORMAL */}
+        <div style={{ padding: "22px 26px 24px", display: "flex", flexDirection: "column", gap: 18 }}>
 
-          {/* ═══ ESTADO 1: PAGO APROBADO (COMPROBANTE EJECUTIVO) ═══ */}
+          {/* ═══ ESTADO 1: PAGO APROBADO (COMPROBANTE CORPORATIVO FORMAL) ═══ */}
           {aprobado && (
             <>
-              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-                <div style={{ width: 46, height: 46, borderRadius: 12, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "#16A34A", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-                  <Ico k="check" size={24} />
-                </div>
-                <div>
-                  <div style={{ fontSize: 17, fontWeight: 800, color: "#09090B", letterSpacing: "-0.01em" }}>
-                    Pago confirmado y verificado
-                  </div>
-                  <div style={{ fontSize: 13, color: "#52525B", marginTop: 2 }}>
-                    Tu transacción fue aprobada por <strong>{emisor}</strong>. Ya puedes descargar tu comprobante oficial.
-                  </div>
-                </div>
+              <div style={{ padding: "12px 14px", background: "#F8FAFC", border: "1px solid #E2E8F0", borderLeft: "3px solid #065F46", fontSize: 13, color: "#334155", lineHeight: 1.5 }}>
+                <strong style={{ color: "#0F172A" }}>Transacción verificada y liquidada.</strong> El pago ha sido validado correctamente por <strong>{emisor}</strong>. Puede descargar su comprobante oficial en formato PDF a continuación.
               </div>
 
-              {/* TABLA DE DETALLES DEL RECIBO */}
-              <div style={{ borderRadius: 12, border: "1px solid #E4E4E7", background: "#FAFAFA", overflow: "hidden" }}>
+              {/* TABLA CONTABLE DE DETALLES DEL RECIBO */}
+              <div style={{ border: "1px solid #CBD5E1", background: "#FFFFFF" }}>
                 {[
-                  ["N° de Recibo", receiptNumber, true],
-                  ["Método de pago", `Transferencia · ${bank.banco}`, false],
-                  ...(cobro.comprobante_referencia ? [["N° Referencia bancaria", cobro.comprobante_referencia, true]] : []),
-                  ...(cobro.comprobante_nota ? [["Observación", cobro.comprobante_nota, false]] : []),
-                  ["Fecha de aprobación", fdate(cobro.fecha_aprobacion || new Date().toISOString().slice(0, 10)), false],
-                  ["Estado", "Verificado y liquidado", false, "#16A34A"]
+                  ["N.º de Comprobante", receiptNumber, true],
+                  ["Método de Liquidación", `Transferencia bancaria · ${bank.banco}`, false],
+                  ...(cobro.comprobante_referencia ? [["N.º Referencia Bancaria", cobro.comprobante_referencia, true]] : []),
+                  ...(cobro.comprobante_nota ? [["Observaciones", cobro.comprobante_nota, false]] : []),
+                  ["Fecha de Aprobación", fdate(cobro.fecha_aprobacion || new Date().toISOString().slice(0, 10)), false],
+                  ["Estado Contable", "Pagado y verificado", false, "#065F46"]
                 ].map(([label, val, mono, accentColor], idx, arr) => (
                   <div
                     key={label}
@@ -356,32 +379,32 @@ export function CobroPublico({ token }) {
                       justifyContent: "space-between",
                       alignItems: "center",
                       gap: 12,
-                      padding: "11px 14px",
-                      borderBottom: idx < arr.length - 1 ? "1px solid #E4E4E7" : "none",
-                      fontSize: 13
+                      padding: "10px 14px",
+                      borderBottom: idx < arr.length - 1 ? "1px solid #E2E8F0" : "none",
+                      fontSize: 12.5
                     }}
                   >
-                    <span style={{ color: "#71717A", fontWeight: 500 }}>{label}</span>
-                    <span style={{ color: accentColor || "#09090B", fontWeight: 700, textAlign: "right", fontVariantNumeric: mono ? "tabular-nums" : undefined }}>
+                    <span style={{ color: "#64748B", fontWeight: 500 }}>{label}</span>
+                    <span style={{ color: accentColor || "#0F172A", fontWeight: 700, textAlign: "right", fontVariantNumeric: mono ? "tabular-nums" : undefined }}>
                       {val}
                     </span>
                   </div>
                 ))}
               </div>
 
-              {/* BOTONES DE ACCIÓN */}
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {/* ACCIONES */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <button
                   type="button"
                   onClick={handleDownloadPdf}
                   style={{
                     width: "100%",
-                    height: 46,
-                    borderRadius: 11,
+                    height: 44,
+                    borderRadius: 6,
                     border: "none",
-                    background: "#09090B",
+                    background: "#0F172A",
                     color: "#FFFFFF",
-                    fontSize: 14,
+                    fontSize: 13.5,
                     fontWeight: 700,
                     cursor: "pointer",
                     fontFamily: "inherit",
@@ -391,7 +414,7 @@ export function CobroPublico({ token }) {
                     gap: 8
                   }}
                 >
-                  <Ico k="download" size={15} /> Descargar Recibo Oficial en PDF
+                  <Ico k="download" size={14} /> Descargar Comprobante Oficial (PDF)
                 </button>
 
                 {cobro.comprobante_data && String(cobro.comprobante_mime || "").startsWith("image/") && (
@@ -400,12 +423,12 @@ export function CobroPublico({ token }) {
                     onClick={() => setZoomImg(cobro.comprobante_data)}
                     style={{
                       width: "100%",
-                      height: 38,
-                      borderRadius: 10,
-                      border: "1px solid #E4E4E7",
+                      height: 36,
+                      borderRadius: 6,
+                      border: "1px solid #CBD5E1",
                       background: "#FFFFFF",
-                      color: "#3F3F46",
-                      fontSize: 12.5,
+                      color: "#334155",
+                      fontSize: 12,
                       fontWeight: 600,
                       cursor: "pointer",
                       fontFamily: "inherit",
@@ -415,13 +438,13 @@ export function CobroPublico({ token }) {
                       gap: 7
                     }}
                   >
-                    <Ico k="eye" size={13} /> Ver comprobante bancario adjunto
+                    <Ico k="eye" size={13} /> Consultar respaldo bancario adjunto
                   </button>
                 )}
               </div>
 
-              <div style={{ textAlign: "center", fontSize: 11.5, color: "#A1A1AA", paddingTop: 4 }}>
-                Documento verificado y emitido electrónicamente por {emisor}
+              <div style={{ textAlign: "center", fontSize: 11, color: "#94A3B8", paddingTop: 4, borderTop: "1px solid #F1F5F9" }}>
+                Documento emitido y verificado electrónicamente por {emisor} · Ref. {receiptNumber}
               </div>
             </>
           )}

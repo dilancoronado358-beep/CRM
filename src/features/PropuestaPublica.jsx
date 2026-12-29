@@ -209,31 +209,34 @@ export function PropuestaPublica({ token }) {
   const aceptada = quote.estado === "aceptada";
 
   return (
-    <div className="proposal-print-page" style={{ height: "100dvh", overflowY: "auto", WebkitOverflowScrolling: "touch", background: "#F4F4F5", padding: "24px 14px 56px", fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#09090B" }}>
+    <div className="proposal-print-page" style={{ height: "100dvh", overflowY: "auto", WebkitOverflowScrolling: "touch", background: "#F1F5F9", padding: "28px 14px 56px", fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#0F172A" }}>
       <div className="no-print"><Toaster position="top-center" theme="dark" /></div>
-      <div className="proposal-print-card" style={{ maxWidth: 780, margin: "0 auto", background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", boxShadow: "0 12px 32px rgba(15,23,42,0.08)", overflow: "hidden" }}>
-        {/* CABECERA */}
-        <div style={{ padding: "24px 24px 20px", background: "#111111", color: "#FFFFFF", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 14 }}>
+      <div className="proposal-print-card" style={{ maxWidth: 780, margin: "0 auto", background: "#FFFFFF", borderRadius: 8, border: "1px solid #CBD5E1", borderTop: "4px solid #0F172A", boxShadow: "0 12px 36px rgba(15,23,42,0.07)", overflow: "hidden" }}>
+        {/* MEMBRETE FORMAL CORPORATIVO */}
+        <div style={{ padding: "24px 28px 20px", borderBottom: "1.5px solid #0F172A", display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 16 }}>
           <div>
-            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.7 }}>
-              Propuesta Comercial
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", marginTop: 4 }}>
-              {quote.empresa_emisora || "Ensing CRM"}
+            <img
+              src="/brand/logo-dark.png"
+              alt={quote.empresa_emisora || "Ensing"}
+              onError={(e) => { e.currentTarget.style.display = "none"; }}
+              style={{ height: 34, width: "auto", objectFit: "contain", display: "block", marginBottom: 7 }}
+            />
+            <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: ".05em", textTransform: "uppercase", color: "#0F172A" }}>
+              {quote.empresa_emisora || "Ensing"}
             </div>
             {quote.deal_titulo && (
-              <div style={{ fontSize: 13, opacity: 0.85, marginTop: 4 }}>{quote.deal_titulo}</div>
+              <div style={{ fontSize: 12.5, color: "#64748B", marginTop: 2 }}>{quote.deal_titulo}</div>
             )}
           </div>
-          <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
-            <div style={{ fontSize: 18, fontWeight: 800 }}>{quote.numero}</div>
-            <div style={{ fontSize: 12, opacity: 0.75 }}>Fecha: {fdate(quote.fecha)}</div>
-            <div style={{ fontSize: 11.5, opacity: 0.75 }}>Válida por {quote.validez_dias || 15} días</div>
+          <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
+            <div style={{ fontSize: 15, fontWeight: 800, letterSpacing: ".03em", color: "#0F172A" }}>PROPUESTA COMERCIAL</div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: "#334155", fontVariantNumeric: "tabular-nums" }}>N.º {quote.numero}</div>
+            <div style={{ fontSize: 11.5, color: "#64748B" }}>Fecha: {fdate(quote.fecha)} · Vigencia: {quote.validez_dias || 15} días</div>
             <button
               type="button"
               className="no-print"
               onClick={() => downloadProposalPdf(quote)}
-              style={{ marginTop: 6, padding: "5px 11px", borderRadius: 6, border: "1px solid rgba(255,255,255,0.28)", background: "rgba(255,255,255,0.1)", color: "#FFFFFF", fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 5 }}
+              style={{ marginTop: 6, padding: "5px 11px", borderRadius: 5, border: "1px solid #CBD5E1", background: "#F8FAFC", color: "#0F172A", fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 5 }}
             >
               <Ico k="download" size={12} /> Descargar PDF
             </button>
@@ -241,38 +244,41 @@ export function PropuestaPublica({ token }) {
         </div>
 
         {/* CUERPO */}
-        <div style={{ padding: "22px 24px", display: "flex", flexDirection: "column", gap: 20 }}>
+        <div style={{ padding: "24px 28px", display: "flex", flexDirection: "column", gap: 20 }}>
           {/* DATOS CLIENTE */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12, padding: 14, background: "#FAFAFA", borderRadius: 10, border: "1px solid #E4E4E7" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 14, padding: "14px 16px", background: "#F8FAFC", border: "1px solid #E2E8F0" }}>
             <div>
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Preparado para</div>
-              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{quote.cliente_nombre || "Cliente"}</div>
-              {quote.cliente_email && <div style={{ fontSize: 12, color: "#52525B" }}>{quote.cliente_email}</div>}
+              <div style={{ fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: ".05em" }}>Preparado para</div>
+              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 3, color: "#0F172A" }}>{quote.cliente_nombre || "Cliente"}</div>
+              {quote.cliente_email && <div style={{ fontSize: 12, color: "#475569", marginTop: 1 }}>{quote.cliente_email}</div>}
             </div>
             <div>
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Asesor comercial</div>
-              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{quote.vendedor_nombre || "Ejecutivo"}</div>
+              <div style={{ fontSize: 10, fontWeight: 700, color: "#64748B", textTransform: "uppercase", letterSpacing: ".05em" }}>Asesor comercial</div>
+              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 3, color: "#0F172A" }}>{quote.vendedor_nombre || "Ejecutivo"}</div>
+              <div style={{ fontSize: 11.5, color: aceptada ? "#065F46" : "#64748B", fontWeight: 600, marginTop: 1 }}>
+                {aceptada ? "Estado: Aceptada y firmada" : "Estado: Propuesta vigente"}
+              </div>
             </div>
           </div>
 
           {/* TABLA DE ÍTEMS */}
-          <div style={{ overflowX: "auto", border: "1px solid #E4E4E7", borderRadius: 10 }}>
+          <div style={{ overflowX: "auto", border: "1px solid #CBD5E1" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
-                <tr style={{ background: "#FAFAFA", borderBottom: "1px solid #E4E4E7" }}>
-                  <th style={{ textAlign: "left", padding: "11px 14px", fontSize: 11, color: "#71717A", textTransform: "uppercase" }}>Descripción</th>
-                  <th style={{ textAlign: "center", padding: "11px 10px", fontSize: 11, color: "#71717A", textTransform: "uppercase" }}>Cant.</th>
-                  <th style={{ textAlign: "right", padding: "11px 12px", fontSize: 11, color: "#71717A", textTransform: "uppercase" }}>Precio</th>
-                  <th style={{ textAlign: "right", padding: "11px 14px", fontSize: 11, color: "#71717A", textTransform: "uppercase" }}>Subtotal</th>
+                <tr style={{ background: "#0F172A", color: "#FFFFFF" }}>
+                  <th style={{ textAlign: "left", padding: "10px 14px", fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>Descripción</th>
+                  <th style={{ textAlign: "center", padding: "10px 10px", fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>Cant.</th>
+                  <th style={{ textAlign: "right", padding: "10px 12px", fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>Precio Unit.</th>
+                  <th style={{ textAlign: "right", padding: "10px 14px", fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>Subtotal</th>
                 </tr>
               </thead>
               <tbody>
                 {(quote.items || []).map((it, idx) => (
-                  <tr key={idx} style={{ borderBottom: idx < quote.items.length - 1 ? "1px solid #F4F4F5" : "none" }}>
-                    <td style={{ padding: "12px 14px", fontWeight: 600 }}>{it.desc}</td>
-                    <td style={{ padding: "12px 10px", textAlign: "center", color: "#52525B" }}>{it.qty}</td>
-                    <td style={{ padding: "12px 12px", textAlign: "right", color: "#52525B", fontVariantNumeric: "tabular-nums" }}>{money(it.precio)}</td>
-                    <td style={{ padding: "12px 14px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{money(Number(it.qty) * Number(it.precio))}</td>
+                  <tr key={idx} style={{ borderBottom: idx < quote.items.length - 1 ? "1px solid #E2E8F0" : "none" }}>
+                    <td style={{ padding: "12px 14px", fontWeight: 600, color: "#0F172A" }}>{it.desc}</td>
+                    <td style={{ padding: "12px 10px", textAlign: "center", color: "#475569" }}>{it.qty}</td>
+                    <td style={{ padding: "12px 12px", textAlign: "right", color: "#475569", fontVariantNumeric: "tabular-nums" }}>{money(it.precio)}</td>
+                    <td style={{ padding: "12px 14px", textAlign: "right", fontWeight: 700, color: "#0F172A", fontVariantNumeric: "tabular-nums" }}>{money(Number(it.qty) * Number(it.precio))}</td>
                   </tr>
                 ))}
               </tbody>
@@ -313,27 +319,34 @@ export function PropuestaPublica({ token }) {
 
           {/* ZONA DE ACEPTACIÓN Y FIRMA */}
           {aceptada ? (
-            <div style={{ padding: 20, borderRadius: 12, background: "#F0FDF4", border: "1px solid #86EFAC", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, textAlign: "center" }}>
-              <div style={{ width: 44, height: 44, borderRadius: "50%", background: "#16A34A", color: "#FFFFFF", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                <Ico k="check" size={24} />
+            <div style={{ border: "1px solid #0F172A", background: "#FFFFFF", overflow: "hidden" }}>
+              <div style={{ padding: "10px 16px", background: "#F8FAFC", borderBottom: "1px solid #E2E8F0", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".05em", textTransform: "uppercase", color: "#0F172A" }}>
+                  Certificado de Aceptación y Firma Electrónica
+                </span>
+                <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 4, background: "#ECFDF5", color: "#065F46", border: "1px solid #A7F3D0" }}>
+                  FIRMADA · VERIFICADA
+                </span>
               </div>
-              <div style={{ fontSize: 18, fontWeight: 800, color: "#166534" }}>¡Propuesta Aceptada y Firmada!</div>
-              <div style={{ fontSize: 13, color: "#15803D" }}>
-                Firmada por <strong>{quote.firmado_por || quote.cliente_nombre}</strong> el {fdate(quote.fecha_firma)}. Tu asesor ya fue notificado.
-              </div>
-              {quote.firma_img && (
-                <div style={{ marginTop: 6, padding: 10, background: "#FFFFFF", borderRadius: 8, border: "1px solid #DCFCE7" }}>
-                  <img src={quote.firma_img} alt="Firma registrada" style={{ maxHeight: 74, display: "block" }} />
+              <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, textAlign: "center" }}>
+                <div style={{ fontSize: 13, color: "#334155" }}>
+                  Aceptada y firmada electrónicamente por <strong style={{ color: "#0F172A" }}>{quote.firmado_por || quote.cliente_nombre}</strong> el {fdate(quote.fecha_firma)}.
                 </div>
-              )}
-              <div className="no-print" style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center", marginTop: 8 }}>
-                <button
-                  type="button"
-                  onClick={() => downloadProposalPdf(quote)}
-                  style={{ padding: "10px 20px", borderRadius: 8, border: "none", background: "#111111", color: "#FFFFFF", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 8 }}
-                >
-                  <Ico k="download" size={14} /> Descargar PDF Firmado
-                </button>
+                {quote.firma_img && (
+                  <div style={{ marginTop: 4, padding: "10px 24px", background: "#FFFFFF", borderBottom: "1px solid #CBD5E1" }}>
+                    <img src={quote.firma_img} alt="Firma registrada" style={{ maxHeight: 74, display: "block" }} />
+                  </div>
+                )}
+                <div style={{ fontSize: 11, color: "#64748B" }}>Ref. {quote.numero}</div>
+                <div className="no-print" style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center", marginTop: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => downloadProposalPdf(quote)}
+                    style={{ padding: "10px 20px", borderRadius: 6, border: "none", background: "#0F172A", color: "#FFFFFF", fontWeight: 700, fontSize: 13, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 8 }}
+                  >
+                    <Ico k="download" size={14} /> Descargar PDF Firmado
+                  </button>
+                </div>
               </div>
             </div>
           ) : (

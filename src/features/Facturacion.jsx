@@ -170,64 +170,70 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
 
   const imprimir = (fac) => {
     const { subtotal, ivaAmt, total } = calcTotales(fac.items || [], fac.iva_pct || 12);
+    const orgAct = (db.organizacion || []).find(o => o.id === db.usuario?.org_id);
+    const emp = orgAct?.nombre || db.empresaConfigs?.nombre || "Ensing";
+    const logoSrc = `${window.location.origin}/brand/logo-dark.png`;
     const html = `
       <html><head><meta charset="utf-8"><title>Factura ${fac.numero}</title>
       <style>
-        body { font-family: Arial, sans-serif; color: #1e293b; margin: 0; padding: 32px; }
-        .header { display: flex; justify-content: space-between; margin-bottom: 32px; }
-        .logo { font-size: 24px; font-weight: 900; color: #0D9488; }
-        .badge { background: ${ESTADOS[fac.estado]?.bg || "#f0f0f0"}; color: ${ESTADOS[fac.estado]?.color || "#000"}; padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 700; text-transform: uppercase; }
-        table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 13px; }
-        th { background: #f1f5f9; padding: 10px; text-align: left; font-size: 11px; text-transform: uppercase; color: #64748b; }
-        td { padding: 10px; border-bottom: 1px solid #e2e8f0; }
-        .total-section { margin-top: 24px; border-top: 2px solid #0D9488; padding-top: 16px; text-align: right; }
-        .total-line { display: flex; justify-content: flex-end; gap: 32px; margin-bottom: 8px; font-size: 14px; }
-        .grand-total { font-size: 20px; font-weight: 900; color: #0D9488; }
-        .client-box { background: #f8fafc; border-radius: 10px; padding: 16px; margin-bottom: 24px; }
+        body { font-family: 'Inter', Arial, sans-serif; color: #0F172A; margin: 0; padding: 36px 40px; border-top: 4px solid #0F172A; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 20px; border-bottom: 1.5px solid #0F172A; margin-bottom: 24px; }
+        .badge { display: inline-block; margin-top: 6px; padding: 3px 10px; border: 1px solid #CBD5E1; background: #F8FAFC; color: #0F172A; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; font-size: 12.5px; }
+        th { background: #0F172A; color: #FFFFFF; padding: 9px 10px; text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
+        td { padding: 10px; border-bottom: 1px solid #E2E8F0; }
+        .total-section { margin-top: 18px; margin-left: auto; width: 260px; }
+        .total-line { display: flex; justify-content: space-between; padding: 5px 0; font-size: 13px; color: #334155; }
+        .grand-total { font-size: 16px; font-weight: 800; color: #0F172A; border-top: 1.5px solid #0F172A; border-bottom: 1px solid #CBD5E1; padding: 9px 0; margin-top: 6px; }
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid #E2E8F0; background: #F8FAFC; margin-bottom: 24px; }
+        .info-col { padding: 14px 16px; }
+        .info-col:first-child { border-right: 1px solid #E2E8F0; }
+        .lbl { font-size: 10px; font-weight: 700; color: #64748B; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px; }
       </style></head>
       <body>
         <div class="header">
           <div>
-            <div class="logo">Ensing CRM</div>
-            <div style="font-size:12px;color:#64748b;margin-top:4px;">Sistema de Gestión Empresarial</div>
+            <img src="${logoSrc}" alt="${emp}" style="height:34px;object-fit:contain;margin-bottom:6px;display:block;" onerror="this.style.display='none'" />
+            <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;">${emp}</div>
+            <div style="font-size:11px;color:#64748B;margin-top:2px;">Departamento de Facturación y Cobranzas</div>
           </div>
           <div style="text-align:right;">
-            <div style="font-size:22px;font-weight:800;">FACTURA</div>
-            <div style="font-size:18px;color:#0D9488;font-weight:900;">${fac.numero}</div>
+            <div style="font-size:18px;font-weight:800;letter-spacing:.02em;">FACTURA</div>
+            <div style="font-size:13px;color:#334155;font-weight:700;margin-top:2px;">N.º ${fac.numero}</div>
             <div class="badge">${ESTADOS[fac.estado]?.label || fac.estado}</div>
           </div>
         </div>
-        <div style="display:flex;gap:24px;margin-bottom:24px;">
-          <div class="client-box" style="flex:1;">
-            <div style="font-size:11px;font-weight:700;color:#64748b;margin-bottom:8px;">CLIENTE</div>
-            <div style="font-size:16px;font-weight:800;">${fac.cliente_nombre}</div>
-            ${fac.cliente_cedula ? `<div style="font-size:12px;color:#64748b;">CI/RUC: ${fac.cliente_cedula}</div>` : ""}
-            ${fac.cliente_email ? `<div style="font-size:12px;color:#64748b;">${fac.cliente_email}</div>` : ""}
-            ${fac.cliente_telefono ? `<div style="font-size:12px;color:#64748b;">${fac.cliente_telefono}</div>` : ""}
+        <div class="info-grid">
+          <div class="info-col">
+            <div class="lbl">Facturado a</div>
+            <div style="font-size:14.5px;font-weight:700;">${fac.cliente_nombre}</div>
+            ${fac.cliente_cedula ? `<div style="font-size:12px;color:#475569;margin-top:3px;">CI/RUC: ${fac.cliente_cedula}</div>` : ""}
+            ${fac.cliente_email ? `<div style="font-size:12px;color:#475569;">${fac.cliente_email}</div>` : ""}
+            ${fac.cliente_telefono ? `<div style="font-size:12px;color:#475569;">${fac.cliente_telefono}</div>` : ""}
           </div>
-          <div class="client-box" style="flex:1;">
-            <div style="font-size:11px;font-weight:700;color:#64748b;margin-bottom:8px;">DETALLES</div>
-            <div style="font-size:12px;margin-bottom:4px;"><b>Emisión:</b> ${fac.fecha_emision}</div>
-            ${fac.fecha_vencimiento ? `<div style="font-size:12px;margin-bottom:4px;"><b>Vence:</b> ${fac.fecha_vencimiento}</div>` : ""}
-            <div style="font-size:12px;"><b>Método:</b> ${fac.metodo_pago}</div>
+          <div class="info-col">
+            <div class="lbl">Información del Documento</div>
+            <div style="font-size:12px;margin-bottom:4px;"><b>Fecha de emisión:</b> ${fac.fecha_emision}</div>
+            ${fac.fecha_vencimiento ? `<div style="font-size:12px;margin-bottom:4px;"><b>Fecha de vencimiento:</b> ${fac.fecha_vencimiento}</div>` : ""}
+            <div style="font-size:12px;"><b>Método de pago:</b> ${fac.metodo_pago}</div>
           </div>
         </div>
         <table>
-          <thead><tr><th>Descripción</th><th>Cant.</th><th>P. Unitario</th><th>Desc.</th><th>Subtotal</th></tr></thead>
+          <thead><tr><th>Descripción</th><th style="text-align:center;">Cant.</th><th style="text-align:right;">P. Unitario</th><th style="text-align:center;">Desc.</th><th style="text-align:right;">Subtotal</th></tr></thead>
           <tbody>
             ${(fac.items || []).map(i => {
               const base = (i.cantidad || 0) * (i.precio_unitario || 0);
               const dsc = base * ((i.descuento || 0) / 100);
-              return `<tr><td>${i.descripcion}</td><td>${i.cantidad}</td><td>$${Number(i.precio_unitario).toFixed(2)}</td><td>${i.descuento || 0}%</td><td>$${(base - dsc).toFixed(2)}</td></tr>`;
+              return `<tr><td><b>${i.descripcion}</b></td><td style="text-align:center;">${i.cantidad}</td><td style="text-align:right;">USD ${Number(i.precio_unitario).toFixed(2)}</td><td style="text-align:center;">${i.descuento || 0}%</td><td style="text-align:right;font-weight:700;">USD ${(base - dsc).toFixed(2)}</td></tr>`;
             }).join("")}
           </tbody>
         </table>
         <div class="total-section">
-          <div class="total-line"><span>Subtotal:</span><span>$${subtotal.toFixed(2)}</span></div>
-          <div class="total-line"><span>IVA (${fac.iva_pct || 0}%):</span><span>$${ivaAmt.toFixed(2)}</span></div>
-          <div class="total-line grand-total"><span>TOTAL:</span><span>$${total.toFixed(2)}</span></div>
+          <div class="total-line"><span>Subtotal</span><span>USD ${subtotal.toFixed(2)}</span></div>
+          <div class="total-line"><span>IVA (${fac.iva_pct || 0}%)</span><span>USD ${ivaAmt.toFixed(2)}</span></div>
+          <div class="total-line grand-total"><span>TOTAL</span><span>USD ${total.toFixed(2)}</span></div>
         </div>
-        ${fac.notas ? `<div style="margin-top:24px;padding:12px;background:#f8fafc;border-radius:8px;font-size:12px;color:#64748b;"><b>Notas:</b> ${fac.notas}</div>` : ""}
+        ${fac.notas ? `<div style="margin-top:24px;padding:12px 14px;background:#F8FAFC;border:1px solid #E2E8F0;border-left:3px solid #0F172A;font-size:12px;color:#475569;"><b>Observaciones:</b> ${fac.notas}</div>` : ""}
       </body></html>
     `;
     const w = window.open("", "_blank");
@@ -243,7 +249,7 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
       <EncabezadoSeccion
-        title="🧾 Facturación"
+        title="Facturación"
         sub={`${totalEmitidas} facturas emitidas · ${totalPendientes} pendientes · ${totalVencidas} vencidas`}
         actions={
           <Btn onClick={() => { setEditando(null); setF(defaultF); setItems([{ ...defaultItem }]); setShowForm(true); }}>
@@ -262,8 +268,8 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
 
       {/* Filtros */}
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-        <input value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="🔍 Buscar por número o cliente..."
-          style={{ background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "9px 14px", fontSize: 13, color: T.white, outline: "none", width: "min(260px, 100%)", flex: "1 1 200px", fontFamily: "inherit" }} />
+        <input value={busqueda} onChange={e => setBusqueda(e.target.value)} placeholder="Buscar por número o cliente..."
+          style={{ background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "0 12px", height: 36, fontSize: 12.5, color: T.white, outline: "none", width: "min(280px, 100%)", flex: "1 1 200px", fontFamily: "inherit" }} />
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {["todos", ...Object.keys(ESTADOS)].map(est => (
             <button key={est} onClick={() => setFiltroEstado(est)}
@@ -350,8 +356,8 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
       </Tarjeta>
 
       {/* MODAL CREAR/EDITAR FACTURA */}
-      <Modal open={showForm} onClose={() => { setShowForm(false); setEditando(null); }} title={editando ? `✏️ Editar ${editando.numero}` : "🧾 Nueva Factura"} width={820}>
-        <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 20 }}>
+      <Modal open={showForm} onClose={() => { setShowForm(false); setEditando(null); }} title={editando ? `Editar Factura ${editando.numero}` : "Nueva Factura"} width={800}>
+        <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 18 }}>
           <Campo label="Nombre del Cliente *">
             <div style={{ position: "relative" }}>
               <Inp value={f.cliente_nombre} onChange={e => setF(prev => ({ ...prev, cliente_nombre: e.target.value }))} placeholder="Nombre o empresa..." />
@@ -423,31 +429,28 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
             <Inp type="date" value={f.fecha_vencimiento} onChange={e => setF(p => ({ ...p, fecha_vencimiento: e.target.value }))} />
           </Campo>
           <Campo label="Método de Pago">
-            <select value={f.metodo_pago} onChange={e => setF(p => ({ ...p, metodo_pago: e.target.value }))}
-              style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, color: T.white, outline: "none" }}>
+            <Sel value={f.metodo_pago} onChange={e => setF(p => ({ ...p, metodo_pago: e.target.value }))}>
               {METODOS_PAGO.map(m => <option key={m} value={m}>{m}</option>)}
-            </select>
+            </Sel>
           </Campo>
           <Campo label="IVA (%)">
-            <select value={f.iva_pct} onChange={e => setF(p => ({ ...p, iva_pct: Number(e.target.value) }))}
-              style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, color: T.white, outline: "none" }}>
+            <Sel value={f.iva_pct} onChange={e => setF(p => ({ ...p, iva_pct: Number(e.target.value) }))}>
               {IVA_OPTS.map(v => <option key={v} value={v}>{v}%</option>)}
-            </select>
+            </Sel>
           </Campo>
           {editando && (
             <Campo label="Estado">
-              <select value={f.estado} onChange={e => setF(p => ({ ...p, estado: e.target.value }))}
-                style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 10, padding: "10px 14px", fontSize: 13, color: T.white, outline: "none" }}>
+              <Sel value={f.estado} onChange={e => setF(p => ({ ...p, estado: e.target.value }))}>
                 {Object.keys(ESTADOS).map(s => <option key={s} value={s}>{ESTADOS[s].label}</option>)}
-              </select>
+              </Sel>
             </Campo>
           )}
         </div>
 
         {/* ÍTEMS */}
         <div style={{ marginBottom: 16 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-            <div style={{ fontSize: 13, fontWeight: 800, color: T.white }}>📋 Ítems de la Factura</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Detalle de Ítems</div>
           </div>
 
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
@@ -476,7 +479,7 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
                         onFocus={() => setActiveRow(idx)}
                         onBlur={() => setTimeout(() => setActiveRow(null), 200)}
                         placeholder="Escribe para buscar o selecciona de la lista..."
-                        style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: "7px 10px", fontSize: 13, color: T.white, outline: "none", fontFamily: "inherit" }} 
+                        style={{ width: "100%", height: 34, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "0 10px", fontSize: 12.5, color: T.white, outline: "none", fontFamily: "inherit", boxSizing: "border-box" }} 
                       />
                       
                       {/* Desplegable de productos Automático */}
@@ -499,7 +502,7 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
                               onMouseEnter={e => e.currentTarget.style.background = T.bg2} onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
                                 <div>
                                   <div style={{ fontWeight: 700 }}>{p.nombre}</div>
-                                  <div style={{ fontSize: 11, color: T.whiteDim }}>SKU: {p.sku || "N/A"} · {p.stock > 0 ? `Stock: ${p.stock}` : "⚠️ Sin stock"}</div>
+                                  <div style={{ fontSize: 11, color: T.whiteDim }}>SKU: {p.sku || "N/A"} · {p.stock > 0 ? `Stock: ${p.stock}` : "Sin stock"}</div>
                                 </div>
                                 <div style={{ textAlign: "right" }}>
                                   <div style={{ fontWeight: 800, color: T.green }}>{money(p.precio)}</div>
@@ -513,17 +516,17 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
                     </td>
                     <td style={{ padding: "6px" }}>
                       <input type="number" value={item.cantidad} onChange={e => upd("cantidad", e.target.value)} min={1}
-                        style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: "7px 8px", fontSize: 13, color: T.white, outline: "none", textAlign: "center", fontFamily: "inherit" }} />
+                        style={{ width: "100%", height: 34, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "0 8px", fontSize: 12.5, color: T.white, outline: "none", textAlign: "center", fontFamily: "inherit", boxSizing: "border-box" }} />
                     </td>
                     <td style={{ padding: "6px" }}>
                       <input type="number" value={item.precio_unitario} onChange={e => upd("precio_unitario", e.target.value)} min={0} step="0.01"
-                        style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: "7px 8px", fontSize: 13, color: T.white, outline: "none", textAlign: "center", fontFamily: "inherit" }} />
+                        style={{ width: "100%", height: 34, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "0 8px", fontSize: 12.5, color: T.white, outline: "none", textAlign: "center", fontFamily: "inherit", boxSizing: "border-box" }} />
                     </td>
                     <td style={{ padding: "6px" }}>
                       <input type="number" value={item.descuento} onChange={e => upd("descuento", e.target.value)} min={0} max={100}
-                        style={{ width: "100%", background: T.bg2, border: `1px solid ${T.borderHi}`, borderRadius: 8, padding: "7px 8px", fontSize: 13, color: T.white, outline: "none", textAlign: "center", fontFamily: "inherit" }} />
+                        style={{ width: "100%", height: 34, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "0 8px", fontSize: 12.5, color: T.white, outline: "none", textAlign: "center", fontFamily: "inherit", boxSizing: "border-box" }} />
                     </td>
-                    <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: T.green, fontSize: 14 }}>${sub.toFixed(2)}</td>
+                    <td style={{ padding: "6px", textAlign: "right", fontWeight: 700, color: T.white, fontSize: 13, fontVariantNumeric: "tabular-nums" }}>${sub.toFixed(2)}</td>
                     <td style={{ padding: "6px" }}>
                       {items.length > 1 && (
                         <button onClick={() => setItems(prev => prev.filter((_, i) => i !== idx))}
@@ -539,24 +542,24 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           </table>
 
           <button onClick={() => setItems(prev => [...prev, { ...defaultItem }])}
-            style={{ marginTop: 10, background: "transparent", border: `1px dashed ${T.teal}`, borderRadius: 8, padding: "8px 16px", color: T.teal, fontSize: 13, fontWeight: 700, cursor: "pointer", width: "100%", transition: "all .2s" }}
-            onMouseEnter={e => e.currentTarget.style.background = T.tealSoft}
-            onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
-            + Agregar ítem
+            style={{ marginTop: 10, background: T.bg0, border: `1px solid ${T.borderHi}`, borderRadius: 5, padding: "7px 14px", color: T.white, fontSize: 12, fontWeight: 600, cursor: "pointer", width: "100%", transition: "all .15s", fontFamily: "inherit" }}
+            onMouseEnter={e => e.currentTarget.style.background = T.bg2}
+            onMouseLeave={e => e.currentTarget.style.background = T.bg0}>
+            + Agregar línea
           </button>
         </div>
 
         {/* Totales */}
-        <div style={{ background: T.bg2, borderRadius: 14, padding: 16, marginBottom: 16 }}>
-          <div style={{ display: "flex", justifyContent: "flex-end", flexDirection: "column", gap: 6, alignItems: "flex-end" }}>
-            <div style={{ display: "flex", gap: 32, fontSize: 13, color: T.whiteDim }}>
-              <span>Subtotal:</span><span style={{ color: T.white, fontWeight: 700 }}>{money(subtotal)}</span>
+        <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, padding: "12px 16px", marginBottom: 14 }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", flexDirection: "column", gap: 5, alignItems: "flex-end" }}>
+            <div style={{ display: "flex", gap: 32, fontSize: 12.5, color: T.whiteDim }}>
+              <span>Subtotal</span><span style={{ color: T.white, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{money(subtotal)}</span>
             </div>
-            <div style={{ display: "flex", gap: 32, fontSize: 13, color: T.whiteDim }}>
-              <span>IVA ({f.iva_pct}%):</span><span style={{ color: T.white, fontWeight: 700 }}>{money(ivaAmt)}</span>
+            <div style={{ display: "flex", gap: 32, fontSize: 12.5, color: T.whiteDim }}>
+              <span>IVA ({f.iva_pct}%)</span><span style={{ color: T.white, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>{money(ivaAmt)}</span>
             </div>
-            <div style={{ display: "flex", gap: 32, fontSize: 18, color: T.green, fontWeight: 900, borderTop: `1px solid ${T.borderHi}`, paddingTop: 8, marginTop: 4 }}>
-              <span>TOTAL:</span><span>{money(total)}</span>
+            <div style={{ display: "flex", gap: 32, fontSize: 16, color: T.white, fontWeight: 800, borderTop: `1px solid ${T.borderHi}`, paddingTop: 8, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
+              <span>TOTAL</span><span>{money(total)}</span>
             </div>
           </div>
         </div>
@@ -565,15 +568,15 @@ export const Facturacion = ({ db, setDb, guardarEnSupa, eliminarDeSupa }) => {
           <Inp value={f.notas} onChange={e => setF(p => ({ ...p, notas: e.target.value }))} placeholder="Términos de pago, condiciones, observaciones..." rows={2} />
         </Campo>
 
-        <div style={{ display: "flex", gap: 12, justifyContent: "flex-end", marginTop: 20 }}>
+        <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 16, paddingTop: 14, borderTop: `1px solid ${T.border}` }}>
           <Btn variant="secundario" onClick={() => { setShowForm(false); setEditando(null); }}>Cancelar</Btn>
-          <Btn onClick={guardar}>💾 {editando ? "Actualizar Factura" : "Crear Factura"}</Btn>
+          <Btn onClick={guardar}>{editando ? "Actualizar Factura" : "Emitir Factura"}</Btn>
         </div>
       </Modal>
 
       {/* VIEWER */}
       {showViewer && (
-        <Modal open onClose={() => setShowViewer(null)} title={`📄 Factura ${showViewer.numero}`} width={700}>
+        <Modal open onClose={() => setShowViewer(null)} title={`Factura ${showViewer.numero}`} width={700}>
           <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 16 }}>
             <div>
               <div style={{ fontSize: 22, fontWeight: 900, color: T.white }}>{showViewer.cliente_nombre}</div>
