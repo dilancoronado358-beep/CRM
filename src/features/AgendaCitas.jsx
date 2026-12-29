@@ -44,6 +44,8 @@ export const AgendaCitas = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) =>
   const [saving, setSaving] = useState(false);
   const [waModal, setWaModal] = useState(null);
   const [sendingWa, setSendingWa] = useState(false);
+  const [cancelModal, setCancelModal] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
 
   const pipelines = db.pipelines || [];
   const defaultPl = pipelines[0] || null;
@@ -253,6 +255,79 @@ export const AgendaCitas = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) =>
     });
   };
 
+  const abrirCancelarCita = (act) => {
+    const notasStr = String(act.notas || "");
+    const telMatch = notasStr.match(/Tel:\s*([^·\n]+)/i);
+    const cliMatch = notasStr.match(/Cliente:\s*([^·\n]+)/i);
+    const contact = (db.contactos || []).find(c => c.id === act.contacto_id);
+    const phone = contact?.telefono || (telMatch?.[1] || "").trim();
+    const cliente = contact?.nombre || (cliMatch?.[1] || "Cliente").trim();
+    const fechaTxt = act.fecha ? `${fdate(act.fecha)} ${String(act.fecha).includes("T") ? String(act.fecha).slice(11, 16) : ""}` : "";
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    const firstActiveBk = bookingLinks.find(b => b.activo !== false) || bookingLinks[0];
+    const rescheduleLink = firstActiveBk ? buildBookingLink(firstActiveBk.slug) : "";
+
+    setCancelModal({
+      act,
+      cliente,
+      fechaTxt,
+      phone,
+      notifyWa: false,
+      accountId: activeWa?.id || "",
+      texto: `Hola ${cliente}, lamentamos informarte que debemos cancelar nuestra reunión *${act.titulo}* programada para el *${fechaTxt}*.${rescheduleLink ? `\n\nSi deseas reagendar en otro horario disponible, puedes hacerlo aquí:\n${rescheduleLink}` : "\n\nCon gusto coordinamos un nuevo horario."}`
+    });
+  };
+
+  const confirmarCancelarCita = async () => {
+    if (!cancelModal?.act) return;
+    const { act, phone, notifyWa, accountId, texto } = cancelModal;
+    setCancelling(true);
+    try {
+      if (eliminarDeSupa) {
+        const res = await eliminarDeSupa("actividades", act.id);
+        if (res?.error) {
+          sileo.error("No se pudo cancelar la reunión: " + res.error.message);
+          return;
+        }
+      }
+
+      if (notifyWa && String(texto || "").trim()) {
+        const cleanPhone = String(phone || "").trim();
+        const chosenAcc = waAccs.find(a => String(a.id) === String(accountId)) || waAccs[0];
+        let sentViaCrm = false;
+        if (chosenAcc && cleanPhone) {
+          try {
+            const r = await fetch(`${getApiUrl(db)}/api/whatsapp/send`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                accountId: chosenAcc.id,
+                phone: cleanPhone,
+                text: texto.trim(),
+                dealId: act.deal_id || null,
+                org_id: db.usuario?.org_id
+              })
+            });
+            const j = await r.json().catch(() => ({}));
+            if (r.ok && j.ok) sentViaCrm = true;
+          } catch (_) {}
+        }
+        if (!sentViaCrm) {
+          const digits = cleanPhone.replace(/\D/g, "");
+          const waUrl = digits
+            ? `https://wa.me/${digits}?text=${encodeURIComponent(texto.trim())}`
+            : `https://wa.me/?text=${encodeURIComponent(texto.trim())}`;
+          window.open(waUrl, "_blank", "noopener,noreferrer");
+        }
+      }
+
+      sileo.success("Reunión cancelada y horario liberado");
+      setCancelModal(null);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   const enviarAgendaWhatsApp = async () => {
     if (!waModal) return;
     const cleanPhone = String(waModal.phone || "").trim();
@@ -431,7 +506,7 @@ export const AgendaCitas = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) =>
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {onlineBookings.slice(0, 10).map(a => {
+            {onlineBookings.slice(0, 50).map(a => {
               const notasStr = String(a.notas || "");
               const platMatch = notasStr.match(/Plataforma:\s*([^·\n]+)/i);
               const linkMatch = notasStr.match(/Enlace:\s*([^·\n]+)/i);
@@ -466,6 +541,11 @@ export const AgendaCitas = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) =>
                         <a href={buildTeamsCalendarUrl(evPayload)} target="_blank" rel="noopener noreferrer" title="Agregar a Microsoft Teams" style={{ padding: "5px 8px", borderRadius: 6, border: `1px solid ${T.borderHi}`, background: T.bg1, color: T.white, fontSize: 11, fontWeight: 600, textDecoration: "none" }}>Teams</a>
                         <button type="button" onClick={() => { downloadIcsCalendarFile({ ...evPayload, filename: `cita_${String(a.fecha).slice(0, 10)}.ics` }); sileo.success("Archivo .ics descargado para Zoom / Apple / Outlook"); }} title="Descargar .ics para Zoom / Apple Calendar" style={{ padding: "5px 8px", borderRadius: 6, border: `1px solid ${T.borderHi}`, background: T.bg1, color: T.white, fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Zoom (.ics)</button>
                       </>
+                    )}
+                    {eliminarDeSupa && (
+                      <Btn variant="peligro" size="sm" onClick={() => abrirCancelarCita(a)} style={{ height: 27, fontSize: 11 }}>
+                        <Ico k="x" size={11} /> Cancelar
+                      </Btn>
                     )}
                   </div>
                 </div>
@@ -659,6 +739,58 @@ export const AgendaCitas = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) =>
               <Btn variant="secundario" onClick={() => setWaModal(null)}>Cancelar</Btn>
               <Btn onClick={enviarAgendaWhatsApp} disabled={sendingWa}>
                 <Ico k="send" size={13} /> {sendingWa ? "Enviando..." : "Confirmar y Enviar"}
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
+      {/* MODAL CANCELAR REUNIÓN */}
+      <Modal open={Boolean(cancelModal)} onClose={() => { if (!cancelling) setCancelModal(null); }} title="Cancelar reunión" width={470}>
+        {cancelModal && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+            <div style={{ padding: "12px 14px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.red}40` }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white }}>{cancelModal.act.titulo}</div>
+              <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 3 }}>
+                Cliente: <strong>{cancelModal.cliente}</strong> · Fecha: <strong>{cancelModal.fechaTxt || "Sin fecha"}</strong>
+              </div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 6 }}>
+                Al cancelar se eliminará del Calendario Global y el horario volverá a quedar disponible para nuevas reservas.
+              </div>
+            </div>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 600, color: T.white, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={Boolean(cancelModal.notifyWa)}
+                onChange={e => setCancelModal(p => ({ ...p, notifyWa: e.target.checked }))}
+              />
+              Avisar al cliente por WhatsApp sobre la cancelación
+            </label>
+
+            {cancelModal.notifyWa && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {waAccs.length > 0 && (
+                  <Campo label="Enviar desde línea de WhatsApp">
+                    <Sel value={cancelModal.accountId} onChange={e => setCancelModal(p => ({ ...p, accountId: e.target.value }))}>
+                      {waAccs.map(acc => (
+                        <option key={acc.id} value={acc.id}>{acc.nombre || acc.phone || acc.id}</option>
+                      ))}
+                    </Sel>
+                  </Campo>
+                )}
+                <Campo label="Número de WhatsApp del cliente">
+                  <Inp value={cancelModal.phone} onChange={e => setCancelModal(p => ({ ...p, phone: e.target.value }))} placeholder="+593 99 123 4567" />
+                </Campo>
+                <Campo label="Mensaje de cancelación (puedes editarlo)">
+                  <Inp rows={4} value={cancelModal.texto} onChange={e => setCancelModal(p => ({ ...p, texto: e.target.value }))} />
+                </Campo>
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+              <Btn variant="secundario" onClick={() => setCancelModal(null)} disabled={cancelling}>Volver</Btn>
+              <Btn variant="peligro" onClick={confirmarCancelarCita} disabled={cancelling}>
+                <Ico k="x" size={13} /> {cancelling ? "Cancelando..." : "Confirmar Cancelación"}
               </Btn>
             </div>
           </div>
