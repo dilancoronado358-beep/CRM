@@ -13,7 +13,7 @@ export const DEFAULT_BANK_DETAILS = {
   cedula: "1005058241",
   titular: "DILAN CORONADO",
   link_pago_extra: "",
-  instrucciones: "Realiza la transferencia o depósito a la cuenta indicada y sube aquí la foto o PDF de tu comprobante para validar tu pago y emitir tu recibo oficial."
+  instrucciones: "Realiza tu transferencia o depósito a la cuenta indicada y sube la foto o PDF del comprobante para emitir tu recibo oficial."
 };
 
 export const buildCobroLink = (token) => {
@@ -21,7 +21,6 @@ export const buildCobroLink = (token) => {
   return `${window.location.origin}${window.location.pathname}#/cobro/${token}`;
 };
 
-// Comprimir imágenes grandes en navegador para guardar el comprobante rápido y liviano
 const compressFileToDataUrl = (file) => new Promise((resolve, reject) => {
   const isImg = file.type.startsWith("image/");
   if (!isImg) {
@@ -63,9 +62,7 @@ const compressFileToDataUrl = (file) => new Promise((resolve, reject) => {
 });
 
 /**
- * Vista Pública de Enlace de Cobro (#/cobro/{token})
- * Permite copiar los datos bancarios en 1 clic, subir el comprobante de depósito/transferencia
- * y descargar el Recibo Oficial PDF apenas el pago es aprobado.
+ * Vista Pública Unificada de Enlace de Cobro (#/cobro/{token})
  */
 export function CobroPublico({ token }) {
   const [rowData, setRowData] = useState(null);
@@ -73,7 +70,7 @@ export function CobroPublico({ token }) {
   const [loading, setLoading] = useState(true);
   const [referencia, setReferencia] = useState("");
   const [nota, setNota] = useState("");
-  const [preview, setPreview] = useState(null); // { dataUrl, name, mime }
+  const [preview, setPreview] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [showReplaceForm, setShowReplaceForm] = useState(false);
   const [zoomImg, setZoomImg] = useState(null);
@@ -157,7 +154,6 @@ export function CobroPublico({ token }) {
 
       if (error) throw error;
 
-      // Notificación urgente al CRM (envuelta en try/catch porque PostgrestBuilder no tiene .catch)
       if (cobro.org_id) {
         try {
           await sb.from("notificaciones").insert({
@@ -193,8 +189,8 @@ export function CobroPublico({ token }) {
 
   if (loading) {
     return (
-      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#F4F4F5", color: "#111", fontFamily: "Inter, system-ui, sans-serif" }}>
-        Cargando enlace de pago...
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#F4F4F5", color: "#52525B", fontSize: 13.5, fontFamily: "Inter, system-ui, sans-serif" }}>
+        Cargando orden de cobro...
       </div>
     );
   }
@@ -212,6 +208,8 @@ export function CobroPublico({ token }) {
   const aprobado = cobro.estado === "aprobado";
   const enRevision = cobro.estado === "comprobante_subido";
   const rechazado = cobro.estado === "rechazado";
+  const receiptNumber = `REC-${String(cobro.token || cobro.id).slice(-6).toUpperCase()}`;
+  const emisor = cobro.empresa_emisora || "Ensing";
 
   const copyAllBankText = () => {
     const txt = [
@@ -226,314 +224,438 @@ export function CobroPublico({ token }) {
     copyText(txt, "Todos los datos bancarios");
   };
 
+  const handleDownloadPdf = () => {
+    downloadPaymentReceiptPdf({
+      empresa: emisor,
+      numero: receiptNumber,
+      fecha: cobro.fecha_aprobacion || new Date().toISOString().slice(0, 10),
+      clienteNombre: cobro.cliente_nombre,
+      clienteEmail: cobro.cliente_email,
+      clienteTelefono: cobro.cliente_telefono,
+      concepto: cobro.concepto,
+      monto: Number(cobro.monto) || 0,
+      metodoPago: `Transferencia / Depósito (${bank.banco})`,
+      notas: cobro.comprobante_referencia ? `Referencia bancaria: ${cobro.comprobante_referencia}` : "Pago verificado en línea.",
+      recibidoPor: cobro.aprobado_por || bank.titular
+    });
+  };
+
+  const statusPill = aprobado
+    ? { label: "✓ Pago Aprobado", bg: "#16A34A", color: "#FFFFFF" }
+    : enRevision
+      ? { label: "● En verificación", bg: "#D97706", color: "#FFFFFF" }
+      : rechazado
+        ? { label: "Comprobante observado", bg: "#DC2626", color: "#FFFFFF" }
+        : { label: "Pendiente de pago", bg: "rgba(255,255,255,0.14)", color: "#FFFFFF" };
+
   return (
-    <div ref={scrollContainerRef} style={{ height: "100dvh", overflowY: "auto", WebkitOverflowScrolling: "touch", background: "#F4F4F5", padding: "24px 14px 56px", fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#09090B" }}>
+    <div
+      ref={scrollContainerRef}
+      style={{
+        height: "100dvh",
+        overflowY: "auto",
+        WebkitOverflowScrolling: "touch",
+        background: "#F4F4F5",
+        padding: "28px 14px 56px",
+        fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+        color: "#09090B"
+      }}
+    >
       <Toaster position="top-center" theme="dark" />
-      <div style={{ maxWidth: 620, margin: "0 auto", display: "flex", flexDirection: "column", gap: 16 }}>
 
-        {/* CABECERA CORPORATIVA */}
-        <div style={{ background: "#111111", color: "#FFFFFF", borderRadius: 16, padding: "24px 22px", boxShadow: "0 12px 32px rgba(15,23,42,0.12)" }}>
+      {/* TARJETA ÚNICA UNIFICADA DE COBRO / RECIBO */}
+      <div
+        style={{
+          maxWidth: 560,
+          margin: "0 auto",
+          background: "#FFFFFF",
+          borderRadius: 20,
+          border: "1px solid #E4E4E7",
+          boxShadow: "0 20px 50px rgba(9,9,11,0.08)",
+          overflow: "hidden"
+        }}
+      >
+        {/* CABECERA NEGRO MATE INTEGRADA */}
+        <div style={{ background: "#09090B", color: "#FFFFFF", padding: "24px 26px 22px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.7 }}>
-              {cobro.empresa_emisora || "Ensing"} · Orden de Cobro
+            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", color: "rgba(255,255,255,0.68)" }}>
+              {emisor} · {aprobado ? "Recibo de Pago" : "Orden de Cobro"}
             </span>
-            <span style={{
-              fontSize: 11, fontWeight: 700, padding: "3px 10px", borderRadius: 99,
-              background: aprobado ? "#16A34A" : enRevision ? "#D97706" : rechazado ? "#DC2626" : "rgba(255,255,255,0.14)",
-              color: "#FFFFFF"
-            }}>
-              {aprobado ? "✓ Pago Aprobado" : enRevision ? "En revisión" : rechazado ? "Comprobante rechazado" : "Pendiente de pago"}
+            <span style={{ fontSize: 11, fontWeight: 700, padding: "4px 11px", borderRadius: 99, background: statusPill.bg, color: statusPill.color }}>
+              {statusPill.label}
             </span>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, marginTop: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 18, flexWrap: "wrap", gap: 12 }}>
             <div>
-              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".05em", opacity: 0.6 }}>Cliente</div>
-              <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{cobro.cliente_nombre}</div>
+              <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: ".05em", color: "rgba(255,255,255,0.58)" }}>
+                {aprobado ? "Total Pagado" : "Total a Pagar"}
+              </div>
+              <div style={{ fontSize: 34, fontWeight: 800, letterSpacing: "-0.03em", lineHeight: 1.1, marginTop: 3, fontVariantNumeric: "tabular-nums" }}>
+                {money(cobro.monto)}
+              </div>
             </div>
-            <div>
-              <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".05em", opacity: 0.6 }}>Concepto</div>
-              <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{cobro.concepto}</div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 16, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.14)", flexWrap: "wrap", gap: 10 }}>
-            <div>
-              <div style={{ fontSize: 10.5, textTransform: "uppercase", opacity: 0.65 }}>Total a Pagar</div>
-              <div style={{ fontSize: 32, fontWeight: 800, letterSpacing: "-0.03em", lineHeight: 1.1 }}>{money(cobro.monto)}</div>
-            </div>
-            {cobro.fecha_vencimiento && (
+            {(aprobado ? cobro.fecha_aprobacion : cobro.fecha_vencimiento) && (
               <div style={{ textAlign: "right" }}>
-                <div style={{ fontSize: 10.5, textTransform: "uppercase", opacity: 0.65 }}>Vencimiento</div>
-                <div style={{ fontSize: 13.5, fontWeight: 700 }}>{fdate(cobro.fecha_vencimiento)}</div>
+                <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".05em", color: "rgba(255,255,255,0.58)" }}>
+                  {aprobado ? "Fecha de Pago" : "Vencimiento"}
+                </div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>
+                  {fdate(aprobado ? cobro.fecha_aprobacion : cobro.fecha_vencimiento)}
+                </div>
               </div>
             )}
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginTop: 18, paddingTop: 16, borderTop: "1px solid rgba(255,255,255,0.12)" }}>
+            <div>
+              <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: ".06em", color: "rgba(255,255,255,0.55)" }}>Cliente</div>
+              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{cobro.cliente_nombre}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: ".06em", color: "rgba(255,255,255,0.55)" }}>Concepto</div>
+              <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{cobro.concepto}</div>
+            </div>
           </div>
         </div>
 
-        {/* ESTADO APROBADO */}
-        {aprobado && (
-          <div style={{ background: "#F0FDF4", border: "1px solid #86EFAC", borderRadius: 14, padding: "22px 20px", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
-            <div style={{ width: 46, height: 46, borderRadius: "50%", background: "#16A34A", color: "#FFFFFF", display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <Ico k="check" size={24} />
-            </div>
-            <div style={{ fontSize: 18, fontWeight: 800, color: "#166534" }}>¡Pago Confirmado y Aprobado!</div>
-            <div style={{ fontSize: 13, color: "#15803D" }}>
-              Gracias {cobro.cliente_nombre}. Tu pago por <strong>{money(cobro.monto)}</strong> fue verificado correctamente.
-            </div>
-            <button
-              type="button"
-              onClick={() => downloadPaymentReceiptPdf({
-                empresa: cobro.empresa_emisora || "Ensing",
-                numero: `REC-${String(cobro.token || cobro.id).slice(-6).toUpperCase()}`,
-                fecha: cobro.fecha_aprobacion || new Date().toISOString().slice(0, 10),
-                clienteNombre: cobro.cliente_nombre,
-                clienteEmail: cobro.cliente_email,
-                clienteTelefono: cobro.cliente_telefono,
-                concepto: cobro.concepto,
-                monto: Number(cobro.monto) || 0,
-                metodoPago: `Transferencia / Depósito (${bank.banco})`,
-                notas: cobro.comprobante_referencia ? `Referencia bancaria: ${cobro.comprobante_referencia}` : "Pago verificado en línea.",
-                recibidoPor: cobro.aprobado_por || bank.titular
-              })}
-              style={{
-                marginTop: 4, padding: "10px 18px", borderRadius: 10, border: "none",
-                background: "#111111", color: "#FFFFFF", fontSize: 13, fontWeight: 700,
-                cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 7
-              }}
-            >
-              <Ico k="download" size={14} /> Descargar Recibo Oficial PDF
-            </button>
-          </div>
-        )}
+        {/* CUERPO BLANCO UNIFICADO */}
+        <div style={{ padding: "24px 26px 26px", display: "flex", flexDirection: "column", gap: 20 }}>
 
-        {/* ESTADO EN REVISIÓN — TARJETA LIMPIA EJECUTIVA */}
-        {enRevision && (
-          <div style={{ background: "#FFFFFF", border: "1px solid #E4E4E7", borderRadius: 16, padding: "22px 22px", boxShadow: "0 4px 18px rgba(15,23,42,0.04)", display: "flex", flexDirection: "column", gap: 18 }}>
-            {/* PASOS DE ESTADO */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
-              {[
-                { num: "✓", label: "Comprobante enviado", done: true },
-                { num: "2", label: "Validando pago", active: true },
-                { num: "3", label: "Recibo Oficial PDF", pending: true }
-              ].map((st, idx) => (
-                <div
-                  key={idx}
+          {/* ═══ ESTADO 1: PAGO APROBADO (COMPROBANTE EJECUTIVO) ═══ */}
+          {aprobado && (
+            <>
+              <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+                <div style={{ width: 46, height: 46, borderRadius: 12, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "#16A34A", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                  <Ico k="check" size={24} />
+                </div>
+                <div>
+                  <div style={{ fontSize: 17, fontWeight: 800, color: "#09090B", letterSpacing: "-0.01em" }}>
+                    Pago confirmado y verificado
+                  </div>
+                  <div style={{ fontSize: 13, color: "#52525B", marginTop: 2 }}>
+                    Tu transacción fue aprobada por <strong>{emisor}</strong>. Ya puedes descargar tu comprobante oficial.
+                  </div>
+                </div>
+              </div>
+
+              {/* TABLA DE DETALLES DEL RECIBO */}
+              <div style={{ borderRadius: 12, border: "1px solid #E4E4E7", background: "#FAFAFA", overflow: "hidden" }}>
+                {[
+                  ["N° de Recibo", receiptNumber, true],
+                  ["Método de pago", `Transferencia · ${bank.banco}`, false],
+                  ...(cobro.comprobante_referencia ? [["N° Referencia bancaria", cobro.comprobante_referencia, true]] : []),
+                  ...(cobro.comprobante_nota ? [["Observación", cobro.comprobante_nota, false]] : []),
+                  ["Fecha de aprobación", fdate(cobro.fecha_aprobacion || new Date().toISOString().slice(0, 10)), false],
+                  ["Estado", "Verificado y liquidado", false, "#16A34A"]
+                ].map(([label, val, mono, accentColor], idx, arr) => (
+                  <div
+                    key={label}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 12,
+                      padding: "11px 14px",
+                      borderBottom: idx < arr.length - 1 ? "1px solid #E4E4E7" : "none",
+                      fontSize: 13
+                    }}
+                  >
+                    <span style={{ color: "#71717A", fontWeight: 500 }}>{label}</span>
+                    <span style={{ color: accentColor || "#09090B", fontWeight: 700, textAlign: "right", fontVariantNumeric: mono ? "tabular-nums" : undefined }}>
+                      {val}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* BOTONES DE ACCIÓN */}
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={handleDownloadPdf}
                   style={{
-                    padding: "9px 10px", borderRadius: 10, textAlign: "center",
-                    background: st.done ? "#F0FDF4" : st.active ? "#111111" : "#FAFAFA",
-                    border: `1px solid ${st.done ? "#BBF7D0" : st.active ? "#111111" : "#E4E4E7"}`,
-                    color: st.done ? "#166534" : st.active ? "#FFFFFF" : "#A1A1AA"
+                    width: "100%",
+                    height: 46,
+                    borderRadius: 11,
+                    border: "none",
+                    background: "#09090B",
+                    color: "#FFFFFF",
+                    fontSize: 14,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8
                   }}
                 >
-                  <div style={{ fontSize: 11, fontWeight: 800 }}>{st.num}</div>
-                  <div style={{ fontSize: 11, fontWeight: 700, marginTop: 2 }}>{st.label}</div>
-                </div>
-              ))}
-            </div>
+                  <Ico k="download" size={15} /> Descargar Recibo Oficial en PDF
+                </button>
 
-            {/* RESUMEN + MINIATURA COMPACTA AL COSTADO */}
-            <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
-              {cobro.comprobante_data && String(cobro.comprobante_mime || "").startsWith("image/") && (
+                {cobro.comprobante_data && String(cobro.comprobante_mime || "").startsWith("image/") && (
+                  <button
+                    type="button"
+                    onClick={() => setZoomImg(cobro.comprobante_data)}
+                    style={{
+                      width: "100%",
+                      height: 38,
+                      borderRadius: 10,
+                      border: "1px solid #E4E4E7",
+                      background: "#FFFFFF",
+                      color: "#3F3F46",
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 7
+                    }}
+                  >
+                    <Ico k="eye" size={13} /> Ver comprobante bancario adjunto
+                  </button>
+                )}
+              </div>
+
+              <div style={{ textAlign: "center", fontSize: 11.5, color: "#A1A1AA", paddingTop: 4 }}>
+                Documento verificado y emitido electrónicamente por {emisor}
+              </div>
+            </>
+          )}
+
+          {/* ═══ ESTADO 2: COMPROBANTE EN VERIFICACIÓN ═══ */}
+          {enRevision && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+                {[
+                  { num: "✓", label: "Enviado", done: true },
+                  { num: "2", label: "Validando", active: true },
+                  { num: "3", label: "Recibo PDF", pending: true }
+                ].map((st, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      padding: "9px 8px", borderRadius: 10, textAlign: "center",
+                      background: st.done ? "#ECFDF5" : st.active ? "#09090B" : "#FAFAFA",
+                      border: `1px solid ${st.done ? "#A7F3D0" : st.active ? "#09090B" : "#E4E4E7"}`,
+                      color: st.done ? "#166534" : st.active ? "#FFFFFF" : "#A1A1AA"
+                    }}
+                  >
+                    <div style={{ fontSize: 11, fontWeight: 800 }}>{st.num}</div>
+                    <div style={{ fontSize: 11, fontWeight: 700, marginTop: 2 }}>{st.label}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", padding: 14, borderRadius: 12, background: "#FAFAFA", border: "1px solid #E4E4E7" }}>
+                {cobro.comprobante_data && String(cobro.comprobante_mime || "").startsWith("image/") && (
+                  <div
+                    onClick={() => setZoomImg(cobro.comprobante_data)}
+                    style={{
+                      width: 88, height: 116, borderRadius: 9, border: "1px solid #E4E4E7",
+                      background: "#FFFFFF", overflow: "hidden", cursor: "zoom-in", flexShrink: 0,
+                      position: "relative"
+                    }}
+                  >
+                    <img src={cobro.comprobante_data} alt="Comprobante enviado" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                    <span style={{ position: "absolute", bottom: 5, left: "50%", transform: "translateX(-50%)", background: "rgba(9,9,11,0.8)", color: "#FFFFFF", fontSize: 9.5, fontWeight: 700, padding: "2px 7px", borderRadius: 99, whiteSpace: "nowrap" }}>
+                      Ampliar
+                    </span>
+                  </div>
+                )}
+
+                <div style={{ flex: 1, minWidth: 200, display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ fontSize: 15.5, fontWeight: 800, color: "#09090B" }}>
+                    Comprobante recibido
+                  </div>
+                  <div style={{ fontSize: 13, color: "#52525B", lineHeight: 1.5 }}>
+                    Estamos validando tu depósito. Apenas sea aprobado, aquí mismo aparecerá tu botón de <strong>Recibo Oficial PDF</strong>.
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 2 }}>
+                    {cobro.comprobante_referencia && (
+                      <span style={{ fontSize: 11.5, fontWeight: 700, padding: "3px 9px", borderRadius: 6, background: "#FFFFFF", border: "1px solid #E4E4E7", color: "#18181B" }}>
+                        Ref: {cobro.comprobante_referencia}
+                      </span>
+                    )}
+                    {cobro.comprobante_nota && (
+                      <span style={{ fontSize: 11.5, fontWeight: 600, padding: "3px 9px", borderRadius: 6, background: "#FFFFFF", border: "1px solid #E4E4E7", color: "#52525B" }}>
+                        {cobro.comprobante_nota}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ textAlign: "center" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowReplaceForm(v => !v)}
+                  style={{ background: "none", border: "none", color: "#71717A", fontSize: 12, fontWeight: 600, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}
+                >
+                  {showReplaceForm ? "Ocultar datos bancarios y formulario" : "¿Subiste un archivo incorrecto? Reemplazar comprobante"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* AVISO DE RECHAZO */}
+          {rechazado && (
+            <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 11, padding: "12px 14px", color: "#991B1B", fontSize: 13, lineHeight: 1.5 }}>
+              <strong>Comprobante observado:</strong> {cobro.motivo_rechazo || "No se pudo validar el depósito. Sube una nueva foto más clara."}
+            </div>
+          )}
+
+          {/* ═══ ESTADO 3: PENDIENTE / REEMPLAZAR (DATOS BANCARIOS + SUBIR COMPROBANTE) ═══ */}
+          {!aprobado && (!enRevision || showReplaceForm) && (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                  <div>
+                    <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase", letterSpacing: ".06em" }}>Transferencia o Depósito</div>
+                    <div style={{ fontSize: 16, fontWeight: 800, marginTop: 1 }}>{bank.banco}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyAllBankText}
+                    style={{ padding: "6px 12px", borderRadius: 8, border: "1px solid #D4D4D8", background: "#FAFAFA", color: "#111111", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 6 }}
+                  >
+                    <Ico k="copy" size={12} /> Copiar todo
+                  </button>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 9 }}>
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FAFAFA", border: "1px solid #E4E4E7" }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Tipo de Cuenta</div>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>{bank.tipo_cuenta}</div>
+                  </div>
+
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FAFAFA", border: "1px solid #E4E4E7", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>N° de Cuenta</div>
+                      <div style={{ fontSize: 14, fontWeight: 800, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{bank.numero_cuenta}</div>
+                    </div>
+                    <button type="button" onClick={() => copyText(bank.numero_cuenta, "Número de cuenta")} style={{ padding: "5px 9px", borderRadius: 6, border: "1px solid #D4D4D8", background: "#FFFFFF", cursor: "pointer", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>
+                      Copiar
+                    </button>
+                  </div>
+
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FAFAFA", border: "1px solid #E4E4E7" }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Titular</div>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>{bank.titular}</div>
+                  </div>
+
+                  <div style={{ padding: "10px 12px", borderRadius: 10, background: "#FAFAFA", border: "1px solid #E4E4E7", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Cédula / RUC</div>
+                      <div style={{ fontSize: 14, fontWeight: 800, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{bank.cedula}</div>
+                    </div>
+                    <button type="button" onClick={() => copyText(bank.cedula, "Cédula / RUC")} style={{ padding: "5px 9px", borderRadius: 6, border: "1px solid #D4D4D8", background: "#FFFFFF", cursor: "pointer", fontSize: 11, fontWeight: 700, flexShrink: 0 }}>
+                      Copiar
+                    </button>
+                  </div>
+                </div>
+
+                {bank.link_pago_extra && (
+                  <a
+                    href={bank.link_pago_extra}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      padding: "11px 16px", borderRadius: 10, background: "#09090B", color: "#FFFFFF",
+                      fontWeight: 700, fontSize: 13, textDecoration: "none", textAlign: "center",
+                      display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8
+                    }}
+                  >
+                    <Ico k="credit-card" size={14} /> Pagar en línea con Tarjeta / Link Directo
+                  </a>
+                )}
+              </div>
+
+              <div style={{ height: 1, background: "#E4E4E7" }} />
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                <div>
+                  <div style={{ fontSize: 14.5, fontWeight: 800 }}>
+                    {enRevision ? "Subir nuevo comprobante" : "Subir Comprobante de Pago"}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "#71717A", marginTop: 2 }}>{bank.instrucciones}</div>
+                </div>
+
                 <div
-                  onClick={() => setZoomImg(cobro.comprobante_data)}
+                  onClick={() => fileRef.current?.click()}
                   style={{
-                    width: 104, height: 136, borderRadius: 10, border: "1px solid #E4E4E7",
-                    background: "#FAFAFA", overflow: "hidden", cursor: "zoom-in", flexShrink: 0,
-                    position: "relative", display: "flex", alignItems: "center", justifyContent: "center"
+                    border: "1.5px dashed #D4D4D8", borderRadius: 12, padding: "20px 14px", textAlign: "center",
+                    cursor: "pointer", background: "#FAFAFA"
                   }}
                 >
-                  <img src={cobro.comprobante_data} alt="Comprobante enviado" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                  <span style={{ position: "absolute", bottom: 6, left: "50%", transform: "translateX(-50%)", background: "rgba(9,9,11,0.78)", color: "#FFFFFF", fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99, whiteSpace: "nowrap" }}>
-                    Ver foto
-                  </span>
-                </div>
-              )}
-
-              <div style={{ flex: 1, minWidth: 210, display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 6, width: "fit-content", padding: "3px 10px", borderRadius: 99, background: "#FEF3C7", color: "#92400E", fontSize: 11, fontWeight: 700 }}>
-                  ● En verificación bancaria
-                </div>
-                <div style={{ fontSize: 16, fontWeight: 800, color: "#09090B" }}>
-                  ¡Recibimos tu comprobante!
-                </div>
-                <div style={{ fontSize: 13, color: "#52525B", lineHeight: 1.55 }}>
-                  Nuestro equipo está validando tu transferencia. Apenas se apruebe, podrás descargar tu <strong>Recibo Oficial PDF</strong> en esta misma página.
-                </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-                  {cobro.comprobante_referencia && (
-                    <span style={{ fontSize: 11.5, fontWeight: 700, padding: "4px 9px", borderRadius: 7, background: "#F4F4F5", color: "#18181B" }}>
-                      Ref: {cobro.comprobante_referencia}
-                    </span>
-                  )}
-                  {cobro.comprobante_nota && (
-                    <span style={{ fontSize: 11.5, fontWeight: 600, padding: "4px 9px", borderRadius: 7, background: "#F4F4F5", color: "#52525B" }}>
-                      {cobro.comprobante_nota}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div style={{ paddingTop: 12, borderTop: "1px solid #F4F4F5", display: "flex", justifyContent: "center" }}>
-              <button
-                type="button"
-                onClick={() => setShowReplaceForm(v => !v)}
-                style={{ background: "none", border: "none", color: "#52525B", fontSize: 12.5, fontWeight: 600, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}
-              >
-                {showReplaceForm ? "Ocultar formulario y datos bancarios" : "¿Subiste un archivo incorrecto? Reemplazar comprobante o ver datos bancarios"}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* AVISO DE RECHAZO */}
-        {rechazado && (
-          <div style={{ background: "#FEF2F2", border: "1px solid #FECACA", borderRadius: 12, padding: "14px 16px", color: "#991B1B", fontSize: 13 }}>
-            <strong>Tu comprobante anterior fue observado:</strong> {cobro.motivo_rechazo || "No se pudo validar el depósito. Por favor vuelve a subir una imagen clara."}
-          </div>
-        )}
-
-        {/* DATOS BANCARIOS PARA TRANSFERENCIA / DEPÓSITO (ocultos mientras está en revisión salvo que el cliente pida reemplazar) */}
-        {!aprobado && (!enRevision || showReplaceForm) && (
-          <div style={{ background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", padding: "20px 20px", display: "flex", flexDirection: "column", gap: 14 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#71717A", textTransform: "uppercase", letterSpacing: ".06em" }}>Transferencia o Depósito Bancario</div>
-                <div style={{ fontSize: 16, fontWeight: 800, marginTop: 2 }}>{bank.banco}</div>
-              </div>
-              <button
-                type="button"
-                onClick={copyAllBankText}
-                style={{ padding: "7px 12px", borderRadius: 8, border: "1px solid #D4D4D8", background: "#FAFAFA", color: "#111111", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 6 }}
-              >
-                <Ico k="copy" size={12} /> Copiar todo
-              </button>
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
-              <div style={{ padding: "10px 12px", borderRadius: 9, background: "#FAFAFA", border: "1px solid #E4E4E7" }}>
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Tipo de Cuenta</div>
-                <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>{bank.tipo_cuenta}</div>
-              </div>
-
-              <div style={{ padding: "10px 12px", borderRadius: 9, background: "#FAFAFA", border: "1px solid #E4E4E7", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>N° de Cuenta</div>
-                  <div style={{ fontSize: 14, fontWeight: 800, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{bank.numero_cuenta}</div>
-                </div>
-                <button type="button" onClick={() => copyText(bank.numero_cuenta, "Número de cuenta")} style={{ padding: "5px 8px", borderRadius: 6, border: "1px solid #D4D4D8", background: "#FFFFFF", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>
-                  Copiar
-                </button>
-              </div>
-
-              <div style={{ padding: "10px 12px", borderRadius: 9, background: "#FAFAFA", border: "1px solid #E4E4E7" }}>
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Titular</div>
-                <div style={{ fontSize: 13.5, fontWeight: 700, marginTop: 2 }}>{bank.titular}</div>
-              </div>
-
-              <div style={{ padding: "10px 12px", borderRadius: 9, background: "#FAFAFA", border: "1px solid #E4E4E7", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: "#71717A", textTransform: "uppercase" }}>Cédula / RUC</div>
-                  <div style={{ fontSize: 14, fontWeight: 800, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>{bank.cedula}</div>
-                </div>
-                <button type="button" onClick={() => copyText(bank.cedula, "Cédula / RUC")} style={{ padding: "5px 8px", borderRadius: 6, border: "1px solid #D4D4D8", background: "#FFFFFF", cursor: "pointer", fontSize: 11, fontWeight: 700 }}>
-                  Copiar
-                </button>
-              </div>
-            </div>
-
-            {bank.link_pago_extra && (
-              <a
-                href={bank.link_pago_extra}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  padding: "11px 16px", borderRadius: 10, background: "#111111", color: "#FFFFFF",
-                  fontWeight: 700, fontSize: 13, textDecoration: "none", textAlign: "center",
-                  display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8
-                }}
-              >
-                <Ico k="credit-card" size={14} /> Pagar en línea con Tarjeta / Link Directo
-              </a>
-            )}
-          </div>
-        )}
-
-        {/* FORMULARIO PARA SUBIR COMPROBANTE */}
-        {!aprobado && (!enRevision || showReplaceForm) && (
-          <div style={{ background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", padding: "20px 20px", display: "flex", flexDirection: "column", gap: 12 }}>
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 800 }}>
-                {enRevision ? "¿Deseas reemplazar el comprobante?" : "Subir Comprobante de Pago"}
-              </div>
-              <div style={{ fontSize: 12.5, color: "#71717A", marginTop: 2 }}>{bank.instrucciones}</div>
-            </div>
-
-            <div
-              onClick={() => fileRef.current?.click()}
-              style={{
-                border: "2px dashed #D4D4D8", borderRadius: 12, padding: "22px 16px", textAlign: "center",
-                cursor: "pointer", background: "#FAFAFA"
-              }}
-            >
-              <input ref={fileRef} type="file" accept="image/*,.pdf" hidden onChange={handleFileChange} />
-              {preview ? (
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-                  {preview.mime.startsWith("image/") ? (
-                    <img src={preview.dataUrl} alt="Vista previa" style={{ maxHeight: 200, maxWidth: "100%", borderRadius: 8, border: "1px solid #E4E4E7" }} />
+                  <input ref={fileRef} type="file" accept="image/*,.pdf" hidden onChange={handleFileChange} />
+                  {preview ? (
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+                      {preview.mime.startsWith("image/") ? (
+                        <img src={preview.dataUrl} alt="Vista previa" style={{ maxHeight: 190, maxWidth: "100%", borderRadius: 8, border: "1px solid #E4E4E7" }} />
+                      ) : (
+                        <div style={{ padding: "9px 14px", borderRadius: 8, background: "#09090B", color: "#FFFFFF", fontSize: 12.5, fontWeight: 700 }}>
+                          PDF listo para enviar
+                        </div>
+                      )}
+                      <span style={{ fontSize: 12, color: "#52525B", fontWeight: 600 }}>Toca aquí para cambiar el archivo</span>
+                    </div>
                   ) : (
-                    <div style={{ padding: "10px 14px", borderRadius: 8, background: "#111111", color: "#FFFFFF", fontSize: 12.5, fontWeight: 700 }}>
-                      PDF: {preview.name}
+                    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, color: "#52525B" }}>
+                      <Ico k="upload" size={22} />
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#09090B" }}>Seleccionar foto o PDF del comprobante</div>
+                      <div style={{ fontSize: 11.5 }}>JPG, PNG o PDF</div>
                     </div>
                   )}
-                  <span style={{ fontSize: 12, color: "#52525B" }}>Clic aquí para cambiar el archivo ({preview.name})</span>
                 </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, color: "#52525B" }}>
-                  <Ico k="upload" size={24} />
-                  <div style={{ fontSize: 13.5, fontWeight: 700, color: "#111111" }}>Toca aquí para seleccionar foto o PDF</div>
-                  <div style={{ fontSize: 11.5 }}>JPG, PNG o PDF del comprobante bancario</div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: "#52525B", marginBottom: 4 }}>N° Comprobante / Referencia</div>
+                    <input
+                      value={referencia}
+                      onChange={e => setReferencia(e.target.value)}
+                      placeholder="Ej. 4829103"
+                      style={{ width: "100%", padding: "9px 11px", borderRadius: 8, border: "1px solid #D4D4D8", fontSize: 13.5, boxSizing: "border-box" }}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: "#52525B", marginBottom: 4 }}>Nota opcional</div>
+                    <input
+                      value={nota}
+                      onChange={e => setNota(e.target.value)}
+                      placeholder="Ej. Transferencia Banco Pichincha"
+                      style={{ width: "100%", padding: "9px 11px", borderRadius: 8, border: "1px solid #D4D4D8", fontSize: 13.5, boxSizing: "border-box" }}
+                    />
+                  </div>
                 </div>
-              )}
-            </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#52525B", marginBottom: 4 }}>N° Comprobante / Referencia</div>
-                <input
-                  value={referencia}
-                  onChange={e => setReferencia(e.target.value)}
-                  placeholder="Ej. 4829103"
-                  style={{ width: "100%", padding: "9px 11px", borderRadius: 8, border: "1px solid #D4D4D8", fontSize: 13.5, boxSizing: "border-box" }}
-                />
+                <button
+                  type="button"
+                  onClick={enviarComprobante}
+                  disabled={submitting || !preview}
+                  style={{
+                    width: "100%",
+                    height: 44,
+                    borderRadius: 11,
+                    border: "none",
+                    background: (!preview || submitting) ? "#A1A1AA" : "#09090B",
+                    color: "#FFFFFF",
+                    fontSize: 14,
+                    fontWeight: 700,
+                    cursor: (!preview || submitting) ? "not-allowed" : "pointer",
+                    fontFamily: "inherit"
+                  }}
+                >
+                  {submitting ? "Enviando comprobante..." : "Enviar Comprobante de Pago"}
+                </button>
               </div>
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: "#52525B", marginBottom: 4 }}>Nota opcional</div>
-                <input
-                  value={nota}
-                  onChange={e => setNota(e.target.value)}
-                  placeholder="Ej. Transferencia desde Produbanco"
-                  style={{ width: "100%", padding: "9px 11px", borderRadius: 8, border: "1px solid #D4D4D8", fontSize: 13.5, boxSizing: "border-box" }}
-                />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={enviarComprobante}
-              disabled={submitting || !preview}
-              style={{
-                padding: "12px 18px", borderRadius: 10, border: "none",
-                background: (!preview || submitting) ? "#A1A1AA" : "#111111",
-                color: "#FFFFFF", fontSize: 14, fontWeight: 700, cursor: (!preview || submitting) ? "not-allowed" : "pointer",
-                fontFamily: "inherit"
-              }}
-            >
-              {submitting ? "Enviando comprobante..." : "Enviar Comprobante de Pago"}
-            </button>
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </div>
 
       {/* LIGHTBOX ZOOM */}
