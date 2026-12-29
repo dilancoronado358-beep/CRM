@@ -41,6 +41,8 @@ import { MiDia } from "./features/MiDia";
 import { AgendaCitas } from "./features/AgendaCitas";
 import { PortalClientes } from "./features/PortalClientes";
 import { EncuestasNPS } from "./features/EncuestasNPS";
+import { ProyectosEntrega } from "./features/ProyectosEntrega";
+import { WidgetWeb } from "./features/WidgetWeb";
 import { NotificationCenter } from "./features/NotificationCenter";
 import { DataHygiene } from "./features/DataHygiene";
 import { Login } from "./features/Login";
@@ -54,6 +56,8 @@ import { PropuestaPublica } from "./features/PropuestaPublica";
 import { AgendaPublica } from "./features/AgendaPublica";
 import { PortalPublico } from "./features/PortalPublico";
 import { EncuestaPublica } from "./features/EncuestaPublica";
+import { CobroPublico } from "./features/CobroPublico";
+import { WidgetPublico } from "./features/WidgetPublico";
 
 // Chatbots y Chat Interno
 import { ChatWhatsApp } from "./features/ChatWhatsApp";
@@ -129,6 +133,8 @@ const DICT = {
   "Agenda de Citas": { en: "Appointment Booking", ru: "Онлайн-запись", fr: "Prise de RDV" },
   "Portal & Cobros": { en: "Client Portal & Billing", ru: "Портал и подписки", fr: "Portail & Abonnements" },
   "Encuestas & Reseñas": { en: "Surveys & Reviews", ru: "Опросы и отзывы", fr: "Avis & Sondages" },
+  "Proyectos & Entregas": { en: "Delivery Projects", ru: "Проекты и задачи", fr: "Projets & Livraisons" },
+  "Widget Web": { en: "Web Widget", ru: "Веб-виджет", fr: "Widget Web" },
   "Limpieza de Datos": { en: "Data Hygiene", ru: "Очистка данных", fr: "Nettoyage des Données" },
   "Configuración": { en: "Settings", ru: "Настройки", fr: "Paramètres" },
   "Form Builder": { en: "Form Builder", ru: "Формы", fr: "Formulaires" },
@@ -929,6 +935,14 @@ export default function App() {
     const encToken = hashURL.replace("#/encuesta/", "").split("?")[0];
     return <EncuestaPublica token={encToken} />;
   }
+  if (hashURL.startsWith("#/cobro/")) {
+    const cobToken = hashURL.replace("#/cobro/", "").split("?")[0];
+    return <CobroPublico token={cobToken} />;
+  }
+  if (hashURL.startsWith("#/widget/")) {
+    const wdgToken = hashURL.replace("#/widget/", "").split("?")[0];
+    return <WidgetPublico token={wdgToken} />;
+  }
 
   // Prevención de Crash por Anclas en Landing Pages
   if (hashURL === "#form-section" || hashURL === "#features-section") {
@@ -1010,6 +1024,7 @@ export default function App() {
     { id: "asistente", label: t("Asistente Ensing"), role: t("Ventas"), comp: QualifiBot, reqQualifi: true },
     { id: "pipeline", label: t("Pipeline (Kanban)"), role: t("Ventas"), comp: Pipeline },
     { id: "deals", label: t("Deals / Oportunidades"), role: t("Ventas"), comp: Deals },
+    { id: "proyectos", label: t("Proyectos & Entregas"), role: t("Ventas"), comp: ProyectosEntrega },
     { id: "contactos", label: t("Directorio Contactos"), role: t("Agenda"), comp: Contactos },
     { id: "empresas", label: t("Empresas"), role: t("Agenda"), comp: Empresas },
     { id: "actividades", label: t("Registro Actividades"), role: t("Agenda"), comp: Actividades },
@@ -1040,6 +1055,7 @@ export default function App() {
     { id: "hygiene", label: t("Limpieza de Datos"), role: t("Herramientas"), comp: DataHygiene },
     { id: "config", label: t("Configuración"), role: t("Sistema"), comp: Configuracion },
     { id: "formularios", label: t("Form Builder"), role: t("Captación Leads"), comp: Formularios },
+    { id: "widget_web", label: t("Widget Web"), role: t("Captación Leads"), comp: WidgetWeb },
     { id: "websites", label: t("Landing Pages"), role: t("Captación Leads"), comp: Websites },
     { id: "soporte", label: t("Soporte ENSING"), role: t("Sistema"), comp: Soporte },
   ].filter(m => {
@@ -1151,7 +1167,7 @@ export default function App() {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return !isNaN(target.getTime()) && Math.round((target.getTime() - today.getTime()) / 86400000) <= 7;
-  }).length;
+  }).length + (db.enlaces_cobro || []).filter(p => p && p.estado === "comprobante_subido").length;
   void teamUnreadTick;
 
   return (
@@ -1216,11 +1232,11 @@ export default function App() {
                   const act = modulo === m.id;
                   const showLabel = isMobile || menuAbierto;
                   const icons = { 
-                    dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", contactos: "users", empresas: "building", 
+                    dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", proyectos: "layers", contactos: "users", empresas: "building", 
                     actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", portal_clientes: "link", chat_equipo: "message", email: "mail", whatsapp: "phone", 
                     telegram: "paper-plane", instagram: "camera", facebook: "users", programados: "clock", plantillas: "template", 
                     calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", encuestas: "star", 
-                    config: "cog", formularios: "template", websites: "link", playbook: "book", email_sequences: "mail",
+                    config: "cog", formularios: "template", widget_web: "chat", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
                     tienda: "grid", facturacion: "note", soporte: "mail"
                   };

@@ -1169,6 +1169,9 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       ? (db.client_portals || []).find(p => p && (p.contacto_id === contact.id || String(p.cliente_nombre || "").toLowerCase() === String(contact.nombre || "").toLowerCase()))
       : (db.client_portals || [])[0];
     const lastSurvey = (db.encuestas_nps || []).find(s => s && !s.respondida);
+    const pendingPayLink = contact
+      ? (db.enlaces_cobro || []).find(p => p && p.estado !== "aprobado" && (p.contacto_id === contact.id || String(p.cliente_nombre || "").toLowerCase() === String(contact.nombre || "").toLowerCase()))
+      : (db.enlaces_cobro || []).find(p => p && p.estado !== "aprobado");
 
     const dyn = [];
     if (activeBk) {
@@ -1187,6 +1190,15 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         atajo: "/propuesta",
         categoria: "Accesos CRM",
         mensaje: `Hola {nombre}, aquí tienes el enlace de tu propuesta *${lastQuote.numero}* para revisarla y firmarla en 1 clic:\n${baseUrl}#/propuesta/${lastQuote.token || lastQuote.id}`
+      });
+    }
+    if (pendingPayLink) {
+      dyn.push({
+        id: "__dyn_cobro",
+        titulo: `Enlace de Cobro (${pendingPayLink.concepto})`,
+        atajo: "/cobro",
+        categoria: "Accesos CRM",
+        mensaje: `Hola {nombre}, aquí tienes tu enlace de pago por *${pendingPayLink.concepto}* ($${pendingPayLink.monto}). Dentro encuentras los datos bancarios y el botón para subir tu comprobante:\n${baseUrl}#/cobro/${pendingPayLink.token || pendingPayLink.id}`
       });
     }
     if (clientPortal) {
@@ -1413,12 +1425,12 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                       />
                     </div>
                     {/* FILTRO RÁPIDO POR ETIQUETAS DE COLORES */}
-                    <div className="crm-no-scrollbar" style={{ display: "flex", gap: 5, overflowX: "auto", marginTop: 8, paddingBottom: 2 }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 8 }}>
                       <button
                         type="button"
                         onClick={() => setTagFilter("")}
                         style={{
-                          padding: "3px 8px", borderRadius: 99, fontSize: 10.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit",
+                          padding: "2.5px 8px", borderRadius: 99, fontSize: 10, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit",
                           background: !tagFilter ? T.teal : T.bg1, color: !tagFilter ? T.btnText : T.whiteDim, border: `1px solid ${!tagFilter ? T.teal : T.border}`
                         }}
                       >
@@ -1432,7 +1444,7 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                             type="button"
                             onClick={() => setTagFilter(act ? "" : tg.id)}
                             style={{
-                              padding: "3px 8px", borderRadius: 99, fontSize: 10.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", flexShrink: 0, fontFamily: "inherit",
+                              padding: "2.5px 8px", borderRadius: 99, fontSize: 10, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap", fontFamily: "inherit",
                               background: act ? tg.color : tg.bg,
                               color: act ? "#FFFFFF" : tg.color,
                               border: `1px solid ${tg.color}55`
@@ -1451,10 +1463,13 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                         if (tagFilter && !getTagsForChat(c.id?._serialized).includes(tagFilter)) return false;
                         if (!searchQuery.trim()) return true;
                         const q = searchQuery.toLowerCase();
-                        return String(c.name || '').toLowerCase().includes(q) || String(c.id?.user || '').includes(q) || String(c.lastMessage?.body || '').toLowerCase().includes(q);
+                        const rec = !String(c.id?._serialized || '').includes('g.us') ? findContactoByChat(c.id?._serialized) : null;
+                        return String(rec?.nombre || '').toLowerCase().includes(q) || String(c.name || '').toLowerCase().includes(q) || String(c.id?.user || '').includes(q) || String(c.lastMessage?.body || '').toLowerCase().includes(q);
                       })
                       .map(c => {
                         const isAct = activeChatId === c.id._serialized;
+                        const rec = !String(c.id?._serialized || '').includes('g.us') ? findContactoByChat(c.id?._serialized) : null;
+                        const chatDisplayName = rec?.nombre ? String(rec.nombre) : String(c.name || c.id?.user || String(c.id?._serialized || '').split('@')[0]);
                         return (
                           <div key={c.id._serialized} onClick={() => selectChat(c.id._serialized)}
                             style={{ padding: "10px 14px", borderBottom: `1px solid ${T.border}`, cursor: "pointer", background: isAct ? T.bg1 : "transparent", borderLeft: isAct ? `2.5px solid ${T.teal}` : "2.5px solid transparent", transition: "background .12s", display: "flex", gap: 10, alignItems: "center" }}
@@ -1465,23 +1480,14 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                               <img src={avatars[c.id._serialized]} alt="avatar" style={{ width: 36, height: 36, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.border}` }} />
                             ) : (
                               <div style={{ width: 36, height: 36, borderRadius: "50%", background: isAct ? T.teal : T.bg2, color: isAct ? T.btnText : T.whiteOff, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 600, fontSize: 13, flexShrink: 0, border: `1px solid ${T.border}` }}>
-                                {(() => {
-                                  const p = String(c.id?._serialized || '').split('@')[0];
-                                  const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
-                                  const nom = rec?.nombre ? String(rec.nombre) : c.name;
-                                  return nom ? String(nom).charAt(0).toUpperCase() : <Ico k="users" size={15} />;
-                                })()}
+                                {chatDisplayName ? chatDisplayName.charAt(0).toUpperCase() : <Ico k="users" size={15} />}
                               </div>
                             )}
 
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 2, gap: 6 }}>
-                                <div style={{ fontWeight: 600, color: T.white, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                  {(() => {
-                                    const p = String(c.id?._serialized || '').split('@')[0];
-                                    const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
-                                    return rec?.nombre ? String(rec.nombre) : String(c.name || c.id?.user || p);
-                                  })()}
+                                <div style={{ fontWeight: 600, color: T.white, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={chatDisplayName}>
+                                  {chatDisplayName}
                                 </div>
                                 <div style={{ fontSize: 10.5, color: T.whiteDim, flexShrink: 0, fontVariantNumeric: "tabular-nums", display: "flex", alignItems: "center", gap: 4 }}>
                                   {c.pinned && <span title="Chat fijado" style={{ fontSize: 9.5, fontWeight: 700, padding: "1px 5px", borderRadius: 4, background: T.bg2, border: `1px solid ${T.border}`, color: T.white }}>Fijado</span>}
@@ -1562,86 +1568,107 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                 <div style={{ flex: 1, background: T.bg1, display: isMobile && !activeChatId ? "none" : "flex", flexDirection: "column", overflow: "hidden", position: "relative", minWidth: 0 }}>
                   {activeChatId ? (
                     <>
-                      <div style={{ height: 54, padding: isMobile ? "0 10px" : "0 20px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", gap: isMobile ? 8 : 12, flexShrink: 0 }}>
-                        {isMobile && (
-                          <button
-                            type="button"
-                            onClick={() => setActiveChatId(null)}
-                            aria-label="Volver a conversaciones"
-                            style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
-                          >
-                            <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} />
-                          </button>
-                        )}
-                        {avatars[activeChatId] ? (
-                          <img src={avatars[activeChatId]} alt="avatar" style={{ width: 32, height: 32, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.border}` }} />
-                        ) : (
-                          <div style={{ width: 32, height: 32, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 600, flexShrink: 0 }}>
-                            <Ico k="user" size={14} />
-                          </div>
-                        )}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 600, color: T.white, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {(() => {
-                              const p = String(activeChatId || '').split('@')[0];
-                              const rec = db.contactos?.find(cnt => String(cnt.telefono) === p);
-                              return rec?.nombre ? String(rec.nombre) : String(chats?.find(c => c.id?._serialized === activeChatId)?.name || p);
-                            })()}
-                          </div>
-                          <div style={{ fontSize: 11, color: T.whiteDim }}>{activeChatId.includes('g.us') ? 'Grupo' : 'Contacto directo'}</div>
-                        </div>
-
-                        {!activeChatId.includes('g.us') && (
-                          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, flexShrink: 0, position: "relative" }}>
-                            {/* SELECTOR RÁPIDO DE ETIQUETAS DE COLOR */}
-                            <Btn variant="secundario" size="sm" onClick={() => setShowTagMenu(v => !v)} title="Etiquetar conversación" style={{ padding: isMobile ? "5px 7px" : undefined }}>
-                              <Ico k="star" size={12} />{!isMobile && (getTagsForChat(activeChatId).length > 0 ? `Etiquetas (${getTagsForChat(activeChatId).length})` : "Etiquetar")}
-                            </Btn>
-                            {showTagMenu && (
-                              <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, width: 205, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 9, boxShadow: "0 12px 28px rgba(0,0,0,0.22)", padding: 8, zIndex: 60, display: "flex", flexDirection: "column", gap: 4 }}>
-                                <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", padding: "2px 6px" }}>Etiquetas de chat</div>
-                                {WA_CHAT_TAGS.map(tg => {
-                                  const active = getTagsForChat(activeChatId).includes(tg.id);
-                                  return (
-                                    <button
-                                      key={tg.id}
-                                      type="button"
-                                      onClick={() => toggleChatTag(activeChatId, tg.id)}
-                                      style={{
-                                        display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 8px", borderRadius: 6, border: "none", cursor: "pointer", fontFamily: "inherit",
-                                        background: active ? tg.bg : "transparent", color: active ? tg.color : T.white, fontSize: 12, fontWeight: active ? 700 : 500
-                                      }}
-                                    >
-                                      <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
-                                        <span style={{ width: 8, height: 8, borderRadius: "50%", background: tg.color }} />
-                                        {tg.label}
-                                      </span>
-                                      {active && <span>✓</span>}
-                                    </button>
-                                  );
-                                })}
+                      {(() => {
+                        const isGroup = activeChatId.includes('g.us');
+                        const cExistente = !isGroup ? findContactoByChat(activeChatId) : null;
+                        const activeChatObj = chats?.find(c => c.id?._serialized === activeChatId);
+                        const phoneStr = !isGroup ? getChatPhone(activeChatId) : "";
+                        const fallbackId = String(activeChatId || '').split('@')[0];
+                        const headerName = cExistente?.nombre
+                          ? String(cExistente.nombre)
+                          : String(activeChatObj?.name || phoneStr || fallbackId);
+                        const subPhone = cExistente?.telefono || phoneStr;
+                        return (
+                          <div style={{ minHeight: 56, padding: isMobile ? "6px 10px" : "6px 18px", borderBottom: `1px solid ${T.border}`, background: T.bg1, display: "flex", alignItems: "center", gap: isMobile ? 8 : 12, flexShrink: 0 }}>
+                            {isMobile && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveChatId(null)}
+                                aria-label="Volver a conversaciones"
+                                style={{ width: 32, height: 32, borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg0, color: T.white, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}
+                              >
+                                <Ico k="arrow" size={14} style={{ transform: "rotate(180deg)" }} />
+                              </button>
+                            )}
+                            {avatars[activeChatId] ? (
+                              <img src={avatars[activeChatId]} alt="avatar" style={{ width: 34, height: 34, borderRadius: "50%", objectFit: "cover", flexShrink: 0, border: `1px solid ${T.border}` }} />
+                            ) : (
+                              <div style={{ width: 34, height: 34, borderRadius: "50%", background: T.teal, color: T.btnText, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 13, flexShrink: 0 }}>
+                                {headerName ? headerName.charAt(0).toUpperCase() : <Ico k="user" size={14} />}
                               </div>
                             )}
-                            {(() => {
-                              const cExistente = findContactoByChat(activeChatId);
-                              if (cExistente) {
-                                return (
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div title={headerName} style={{ fontWeight: 600, color: T.white, fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.25 }}>
+                                {headerName}
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: T.whiteDim, marginTop: 2, overflow: "hidden", whiteSpace: "nowrap" }}>
+                                {isGroup ? (
+                                  <span>Grupo</span>
+                                ) : cExistente ? (
                                   <>
-                                    {!isMobile && <Chip label={`Lead: ${cExistente.nombre}`} color={T.teal} bg={T.tealSoft} />}
-                                    <Btn variant="secundario" size="sm" onClick={openVincularModal} style={{ padding: isMobile ? "5px 8px" : undefined }}>
-                                      <Ico k="plus" size={12} /> {isMobile ? "Lead" : "A Pipeline"}
-                                    </Btn>
+                                    <span style={{ fontSize: 9.5, fontWeight: 700, padding: "1px 6px", borderRadius: 4, background: T.tealSoft, color: T.teal, border: `1px solid ${T.border}`, flexShrink: 0 }}>
+                                      Lead
+                                    </span>
+                                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                      {[subPhone, cExistente.empresa].filter(Boolean).join(" · ") || "Cliente registrado"}
+                                    </span>
                                   </>
-                                );
-                              }
-                              return <Btn variant="secundario" size="sm" onClick={openVincularModal} style={{ padding: isMobile ? "5px 8px" : undefined }}><Ico k="user" size={13} /> {isMobile ? "Lead" : "Vincular a Lead"}</Btn>;
-                            })()}
+                                ) : (
+                                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {phoneStr && phoneStr !== headerName ? `Contacto directo · ${phoneStr}` : "Contacto directo"}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {!isGroup && (
+                              <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, flexShrink: 0, position: "relative" }}>
+                                {/* SELECTOR RÁPIDO DE ETIQUETAS DE COLOR */}
+                                <Btn variant="secundario" size="sm" onClick={() => setShowTagMenu(v => !v)} title="Etiquetar conversación" style={{ padding: isMobile ? "5px 7px" : undefined }}>
+                                  <Ico k="star" size={12} />{!isMobile && (getTagsForChat(activeChatId).length > 0 ? `Etiquetas (${getTagsForChat(activeChatId).length})` : "Etiquetar")}
+                                </Btn>
+                                {showTagMenu && (
+                                  <div style={{ position: "absolute", top: "calc(100% + 6px)", right: 0, width: 205, background: T.bg1, border: `1px solid ${T.borderHi}`, borderRadius: 9, boxShadow: "0 12px 28px rgba(0,0,0,0.22)", padding: 8, zIndex: 60, display: "flex", flexDirection: "column", gap: 4 }}>
+                                    <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", padding: "2px 6px" }}>Etiquetas de chat</div>
+                                    {WA_CHAT_TAGS.map(tg => {
+                                      const active = getTagsForChat(activeChatId).includes(tg.id);
+                                      return (
+                                        <button
+                                          key={tg.id}
+                                          type="button"
+                                          onClick={() => toggleChatTag(activeChatId, tg.id)}
+                                          style={{
+                                            display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 8px", borderRadius: 6, border: "none", cursor: "pointer", fontFamily: "inherit",
+                                            background: active ? tg.bg : "transparent", color: active ? tg.color : T.white, fontSize: 12, fontWeight: active ? 700 : 500
+                                          }}
+                                        >
+                                          <span style={{ display: "inline-flex", alignItems: "center", gap: 7 }}>
+                                            <span style={{ width: 8, height: 8, borderRadius: "50%", background: tg.color }} />
+                                            {tg.label}
+                                          </span>
+                                          {active && <span>✓</span>}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {cExistente ? (
+                                  <Btn variant="secundario" size="sm" onClick={openVincularModal} style={{ padding: isMobile ? "5px 8px" : undefined }}>
+                                    <Ico k="plus" size={12} /> {isMobile ? "Lead" : "A Pipeline"}
+                                  </Btn>
+                                ) : (
+                                  <Btn variant="secundario" size="sm" onClick={openVincularModal} style={{ padding: isMobile ? "5px 8px" : undefined }}>
+                                    <Ico k="user" size={13} /> {isMobile ? "Lead" : "Vincular a Lead"}
+                                  </Btn>
+                                )}
+                              </div>
+                            )}
+                            <Btn variant="secundario" size="sm" onClick={forceSyncRecent} title="Actualizar mensajes" style={{ padding: isMobile ? "5px 7px" : undefined, flexShrink: 0 }}>
+                              <Ico k="refresh" size={13} />{!isMobile && " Actualizar"}
+                            </Btn>
                           </div>
-                        )}
-                        <Btn variant="secundario" size="sm" onClick={forceSyncRecent} style={{ padding: isMobile ? "5px 7px" : undefined }}>
-                          <Ico k="refresh" size={13} />{!isMobile && " Actualizar"}
-                        </Btn>
-                      </div>
+                        );
+                      })()}
 
                       <div style={{ flex: 1, overflowY: "auto", padding: isMobile ? "12px 10px" : "18px 22px", display: "flex", flexDirection: "column", gap: 10, background: T.bg0 }}>
                         {(() => {

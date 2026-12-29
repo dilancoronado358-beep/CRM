@@ -725,6 +725,17 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   const [fEmpresa, setFEmpresa] = useState("todas");
   const [showFiltros, setShowFiltros] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [lossModal, setLossModal] = useState(null); // { deal, targetEtapaId, targetEtNombre, motivo, nota }
+  const [wonPromptDeal, setWonPromptDeal] = useState(null);
+
+  const LOSS_REASONS = [
+    "Precio / Presupuesto",
+    "Eligió a la competencia",
+    "Sin respuesta (Ghosting)",
+    "Proyecto postergado",
+    "No cumple requisitos",
+    "Otro"
+  ];
 
   // MOVE OUTSIDE LATER
 
@@ -896,14 +907,38 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     sileo.success(`"${moved.nombre}" movida a posición ${targetIdx + 1}`);
   };
 
-  const moverDealEtapa = async (deal, targetEtapaId) => {
+  const moverDealEtapa = async (deal, targetEtapaId, opts = {}) => {
     if (!deal || !targetEtapaId || deal.etapa_id === targetEtapaId) return;
     const prevEtapaId = deal.etapa_id;
     const plTarget = (db.pipelines || []).find(p => p.id === deal.pipeline_id) || pipeline;
     const targetEt = plTarget?.etapas?.find(et => et.id === targetEtapaId);
+
+    // Pedir motivo de pérdida cuando pasa a una etapa perdida
+    if (targetEt?.es_perdido && !opts.skipLossModal) {
+      setLossModal({
+        deal,
+        targetEtapaId,
+        targetEtNombre: targetEt.nombre || "Perdido",
+        motivo: deal.custom_fields?.motivo_perdida || LOSS_REASONS[0],
+        nota: deal.custom_fields?.nota_perdida || ""
+      });
+      return;
+    }
+
+    const hoy = new Date().toISOString().slice(0, 10);
+    const nextCf = { ...(deal.custom_fields || {}) };
+    if (targetEt?.es_perdido) {
+      nextCf.motivo_perdida = opts.motivo_perdida || "Sin especificar";
+      nextCf.nota_perdida = opts.nota_perdida || "";
+      nextCf.fecha_perdido = hoy;
+    } else if (targetEt?.es_ganado) {
+      nextCf.fecha_ganado = hoy;
+    }
+
     const updated = {
       ...deal,
       etapa_id: targetEtapaId,
+      custom_fields: nextCf,
       ...(targetEt?.probabilidad !== undefined ? { prob: targetEt.probabilidad } : {})
     };
     setDb(d => ({ ...d, deals: (d.deals || []).map(dl => dl.id === deal.id ? updated : dl) }));
@@ -913,8 +948,75 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
     if (targetEt?.es_ganado) {
       setShowConfetti(true);
       setTimeout(() => setShowConfetti(false), 4000);
+      setWonPromptDeal(updated);
     }
     sileo.success(`Movido a "${targetEt?.nombre || "nueva etapa"}"`);
+  };
+
+  const crearProyectoDesdeDealGanado = async (deal) => {
+    if (!deal) return;
+    const ct = (db.contactos || []).find(c => c.id === deal.contacto_id);
+    const orgAct = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0];
+    const orgName = orgAct?.nombre || db.empresaConfigs?.nombre || "Ensing";
+    const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+    const tpls = Array.isArray(orgAct?.config?.project_templates) && orgAct.config.project_templates.length > 0
+      ? orgAct.config.project_templates
+      : null;
+    const firstTplTasks = tpls?.[0]?.tareas || [
+      { titulo: "Recepción de requerimientos y accesos del cliente", dias: 2, visible_cliente: true },
+      { titulo: "Desarrollo / Implementación inicial", dias: 7, visible_cliente: true },
+      { titulo: "Revisión con cliente y ajustes finales", dias: 11, visible_cliente: true },
+      { titulo: "Entrega final y capacitación", dias: 14, visible_cliente: true }
+    ];
+    const proj = {
+      id: "prj" + uid(),
+      deal_id: deal.id,
+      contacto_id: ct?.id || null,
+      cliente_nombre: ct?.nombre || deal.titulo,
+      cliente_telefono: ct?.telefono || "",
+      cliente_email: ct?.email || "",
+      titulo: deal.titulo,
+      responsable: deal.responsable || db.usuario?.name || "",
+      fecha_entrega: addDays(15),
+      estado: "en_curso",
+      notas: deal.notas || "",
+      tareas: firstTplTasks.map((t, i) => ({
+        id: "ptk" + uid() + i,
+        titulo: t.titulo,
+        completada: false,
+        visible_cliente: t.visible_cliente !== false,
+        fecha_limite: addDays(t.dias || (i + 1) * 3),
+        responsable: deal.responsable || db.usuario?.name || ""
+      })),
+      creado: new Date().toISOString()
+    };
+    await guardarEnSupa("proyectos_entrega", proj);
+    // Crear Portal si no existe
+    const yaPortal = (db.client_portals || []).some(p => p.deal_id === deal.id);
+    if (!yaPortal) {
+      await guardarEnSupa("client_portals", {
+        id: "pt" + uid(),
+        token: "cli" + uid(),
+        deal_id: deal.id,
+        contacto_id: ct?.id || null,
+        cliente_nombre: ct?.nombre || deal.titulo,
+        cliente_email: ct?.email || "",
+        cliente_telefono: ct?.telefono || "",
+        proyecto_titulo: deal.titulo,
+        empresa_emisora: orgName,
+        asesor_nombre: deal.responsable || db.usuario?.name || "Ejecutivo",
+        asesor_telefono: db.usuario?.telefono || "",
+        mensaje_bienvenida: "Aquí puedes seguir paso a paso el avance de tu proyecto y tus documentos en tiempo real.",
+        mostrar_etapas: true,
+        mostrar_cotizaciones: true,
+        mostrar_facturas: true,
+        activo: true,
+        creado: new Date().toISOString()
+      });
+    }
+    setWonPromptDeal(null);
+    sileo.success("Proyecto de entrega y Portal del Cliente creados");
+    if (setModulo) setModulo("proyectos");
   };
 
   const confirmarEliminarPipeline = async (plTarget) => {
@@ -2735,6 +2837,80 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
       />
 
       <BulkImport open={showImport} onClose={() => setShowImport(false)} onImport={handleBulkImport} type="deals" />
+
+      {/* MODAL MOTIVO DE PÉRDIDA */}
+      <Modal open={!!lossModal} onClose={() => setLossModal(null)} title={`Motivo de Pérdida · ${lossModal?.deal?.titulo || ""}`} width={480}>
+        {lossModal && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ fontSize: 12.5, color: T.whiteDim }}>
+              Registra por qué se perdió esta oportunidad para medirlo en tus <strong>Reportes Analíticos</strong>.
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+              {LOSS_REASONS.map(r => {
+                const act = lossModal.motivo === r;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setLossModal(p => ({ ...p, motivo: r }))}
+                    style={{
+                      padding: "7px 12px", borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+                      background: act ? T.red : T.bg0,
+                      color: act ? "#FFFFFF" : T.whiteOff,
+                      border: `1px solid ${act ? T.red : T.border}`
+                    }}
+                  >
+                    {r}
+                  </button>
+                );
+              })}
+            </div>
+            <Campo label="Detalle adicional (opcional)">
+              <Inp
+                rows={2}
+                value={lossModal.nota}
+                onChange={e => setLossModal(p => ({ ...p, nota: e.target.value }))}
+                placeholder="Ej. Comentó que retomará el próximo trimestre..."
+              />
+            </Campo>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+              <Btn variant="secundario" size="sm" onClick={() => setLossModal(null)}>Cancelar</Btn>
+              <Btn
+                variant="peligro"
+                size="sm"
+                onClick={async () => {
+                  const lm = lossModal;
+                  setLossModal(null);
+                  await moverDealEtapa(lm.deal, lm.targetEtapaId, {
+                    skipLossModal: true,
+                    motivo_perdida: lm.motivo,
+                    nota_perdida: lm.nota
+                  });
+                }}
+              >
+                Confirmar como Perdido
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* MODAL CREAR PROYECTO POST-VENTA AL GANAR UN DEAL */}
+      <Modal open={!!wonPromptDeal} onClose={() => setWonPromptDeal(null)} title="¡Venta Ganada! ¿Iniciar Entrega?" width={450}>
+        {wonPromptDeal && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ fontSize: 13, color: T.whiteOff, lineHeight: 1.5 }}>
+              Felicidades por cerrar <strong>{wonPromptDeal.titulo}</strong> ({money(wonPromptDeal.valor || 0)}). ¿Quieres crear ahora su <strong>Proyecto de Entrega con checklist y Portal del Cliente</strong>?
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+              <Btn variant="secundario" size="sm" onClick={() => setWonPromptDeal(null)}>Ahora no</Btn>
+              <Btn size="sm" onClick={() => crearProyectoDesdeDealGanado(wonPromptDeal)}>
+                <Ico k="check" size={13} /> Crear Proyecto + Portal
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmModal
         open={!!plAEliminar}

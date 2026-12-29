@@ -5,6 +5,7 @@ import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico, Vacio } f
 import { sileo } from "../utils/sileo";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
+import { DEFAULT_BANK_DETAILS, buildCobroLink } from "./CobroPublico";
 
 export const buildPortalLink = (token) => {
   if (typeof window === "undefined") return `#/portal/${token}`;
@@ -31,16 +32,47 @@ const daysUntil = (ymd) => {
 };
 
 export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
-  const [tab, setTab] = useState("portales"); // "portales" | "cobros"
+  const [tab, setTab] = useState("portales"); // "portales" | "cobros" | "enlaces"
   const [showPortalModal, setShowPortalModal] = useState(false);
   const [editPortalId, setEditPortalId] = useState(null);
   const [showCobroModal, setShowCobroModal] = useState(false);
   const [editCobroId, setEditCobroId] = useState(null);
+  const [showPayLinkModal, setShowPayLinkModal] = useState(false);
+  const [showBankModal, setShowBankModal] = useState(false);
+  const [viewReceiptLink, setViewReceiptLink] = useState(null);
+  const [rejectReason, setRejectReason] = useState("");
   const [waModal, setWaModal] = useState(null);
   const [sendingWa, setSendingWa] = useState(false);
 
-  const orgActual = (db.organizacion || []).find(o => o.id === db.usuario?.org_id);
+  const orgActual = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0];
   const orgName = orgActual?.nombre || db.empresaConfigs?.nombre || "Ensing CRM";
+
+  const bankDetails = useMemo(
+    () => ({ ...DEFAULT_BANK_DETAILS, ...(orgActual?.config?.datos_bancarios || {}) }),
+    [orgActual]
+  );
+  const [bankForm, setBankForm] = useState(DEFAULT_BANK_DETAILS);
+
+  const payLinks = useMemo(
+    () => (db.enlaces_cobro || []).slice().sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0)),
+    [db.enlaces_cobro]
+  );
+  const pendingReceiptsCount = useMemo(
+    () => payLinks.filter(p => p.estado === "comprobante_subido").length,
+    [payLinks]
+  );
+
+  const [plForm, setPlForm] = useState({
+    contacto_id: "",
+    deal_id: "",
+    cobro_recurrente_id: "",
+    cliente_nombre: "",
+    cliente_telefono: "",
+    cliente_email: "",
+    concepto: "",
+    monto: 0,
+    fecha_vencimiento: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)
+  });
 
   const waAccs = useMemo(
     () => getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario),
@@ -262,6 +294,144 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     }
   };
 
+  // --- ENLACES DE COBRO + DATOS BANCARIOS + APROBACIÓN COMPROBANTES ---
+  const abrirConfigBanco = () => {
+    setBankForm({ ...DEFAULT_BANK_DETAILS, ...(orgActual?.config?.datos_bancarios || {}) });
+    setShowBankModal(true);
+  };
+
+  const guardarDatosBancarios = async () => {
+    if (!bankForm.banco.trim() || !bankForm.numero_cuenta.trim()) {
+      return sileo.error("Indica el banco y el número de cuenta.");
+    }
+    if (orgActual) {
+      await guardarEnSupa("organizacion", {
+        ...orgActual,
+        config: { ...(orgActual.config || {}), datos_bancarios: { ...bankForm } }
+      });
+      sileo.success("Datos bancarios guardados");
+    }
+    setShowBankModal(false);
+  };
+
+  const abrirCrearPayLink = (prefill = {}) => {
+    setPlForm({
+      contacto_id: prefill.contacto_id || "",
+      deal_id: prefill.deal_id || "",
+      cobro_recurrente_id: prefill.cobro_recurrente_id || "",
+      cliente_nombre: prefill.cliente_nombre || "",
+      cliente_telefono: prefill.cliente_telefono || "",
+      cliente_email: prefill.cliente_email || "",
+      concepto: prefill.concepto || "",
+      monto: Number(prefill.monto) || 0,
+      fecha_vencimiento: prefill.fecha_vencimiento || new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)
+    });
+    setShowPayLinkModal(true);
+  };
+
+  const crearEnlaceCobro = async () => {
+    if (!plForm.cliente_nombre.trim()) return sileo.error("Indica el cliente.");
+    if (!plForm.concepto.trim()) return sileo.error("Indica el concepto del pago.");
+    if (!(Number(plForm.monto) > 0)) return sileo.error("Ingresa un monto mayor a 0.");
+    const token = "pay" + uid();
+    const rec = {
+      id: "plk" + uid(),
+      token,
+      contacto_id: plForm.contacto_id || null,
+      deal_id: plForm.deal_id || null,
+      cobro_recurrente_id: plForm.cobro_recurrente_id || null,
+      cliente_nombre: plForm.cliente_nombre.trim(),
+      cliente_telefono: plForm.cliente_telefono.trim(),
+      cliente_email: plForm.cliente_email.trim(),
+      concepto: plForm.concepto.trim(),
+      monto: Number(plForm.monto) || 0,
+      fecha_vencimiento: plForm.fecha_vencimiento,
+      empresa_emisora: orgName,
+      datos_bancarios: { ...bankDetails },
+      estado: "pendiente",
+      creado: new Date().toISOString()
+    };
+    const { error } = await guardarEnSupa("enlaces_cobro", rec);
+    if (!error) {
+      sileo.success("Enlace de cobro generado");
+      setShowPayLinkModal(false);
+      setTab("enlaces");
+    }
+  };
+
+  const abrirWaPayLink = (pl) => {
+    const url = buildCobroLink(pl.token || pl.id);
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    setWaModal({
+      title: `Enviar enlace de cobro · ${pl.cliente_nombre}`,
+      phone: pl.cliente_telefono || "",
+      accountId: activeWa?.id || "",
+      dealId: pl.deal_id || null,
+      texto: `Hola ${pl.cliente_nombre}, aquí tienes tu enlace de pago por *${pl.concepto}* (${money(pl.monto)}).\n\nDentro encontrarás nuestros datos de *${bankDetails.banco}* y podrás subir la foto de tu comprobante en 1 clic para recibir tu recibo oficial:\n${url}`
+    });
+  };
+
+  const aprobarComprobante = async (pl) => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const updated = {
+      ...pl,
+      estado: "aprobado",
+      fecha_aprobacion: hoy,
+      aprobado_por: db.usuario?.name || "Administrador",
+      motivo_rechazo: ""
+    };
+    const { error } = await guardarEnSupa("enlaces_cobro", updated);
+    if (error) return;
+
+    // Si estaba vinculado a un cobro recurrente, avanzar automáticamente la próxima fecha
+    if (pl.cobro_recurrente_id) {
+      const cb = cobros.find(x => x.id === pl.cobro_recurrente_id);
+      if (cb) {
+        const nextDate = addMonthsToYmd(cb.proximo_cobro, FREQ_MONTHS[cb.frecuencia] || 1);
+        await guardarEnSupa("cobros_recurrentes", {
+          ...cb,
+          ultimo_pago: hoy,
+          proximo_cobro: nextDate,
+          historial_pagos: [
+            { fecha: hoy, monto: Number(pl.monto) || Number(cb.monto) || 0, registrado_por: db.usuario?.name || "Aprobado online", referencia: pl.comprobante_referencia || "" },
+            ...(cb.historial_pagos || [])
+          ]
+        });
+      }
+    }
+
+    downloadPaymentReceiptPdf({
+      empresa: pl.empresa_emisora || orgName,
+      numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
+      fecha: hoy,
+      clienteNombre: pl.cliente_nombre,
+      clienteEmail: pl.cliente_email,
+      clienteTelefono: pl.cliente_telefono,
+      concepto: pl.concepto,
+      monto: Number(pl.monto) || 0,
+      metodoPago: `Transferencia / Depósito (${pl.datos_bancarios?.banco || bankDetails.banco})`,
+      notas: pl.comprobante_referencia ? `Ref bancaria: ${pl.comprobante_referencia}` : "Pago verificado y aprobado.",
+      recibidoPor: db.usuario?.name || bankDetails.titular
+    });
+
+    setViewReceiptLink(null);
+    sileo.success("Pago aprobado y Recibo PDF generado");
+  };
+
+  const rechazarComprobante = async (pl) => {
+    const updated = {
+      ...pl,
+      estado: "rechazado",
+      motivo_rechazo: rejectReason.trim() || "No se pudo verificar el depósito. Sube una imagen más legible o confirma la referencia."
+    };
+    const { error } = await guardarEnSupa("enlaces_cobro", updated);
+    if (!error) {
+      setRejectReason("");
+      setViewReceiptLink(null);
+      sileo.info("Comprobante observado. El cliente puede volver a subirlo desde el mismo enlace.");
+    }
+  };
+
   // --- ENVIAR POR WHATSAPP (CON CONFIRMACIÓN) ---
   const abrirWaPortal = (pt) => {
     const url = buildPortalLink(pt.token || pt.id);
@@ -335,11 +505,18 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         title="Portal del Cliente y Cobros Recurrentes"
         sub="Comparte avances y documentos con tus clientes y controla renovaciones y mensualidades"
         actions={
-          tab === "portales" ? (
-            <Btn onClick={abrirCrearPortal}><Ico k="plus" size={14} /> Nuevo Portal Cliente</Btn>
-          ) : (
-            <Btn onClick={abrirCrearCobro}><Ico k="plus" size={14} /> Nuevo Cobro Recurrente</Btn>
-          )
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <Btn variant="secundario" size="sm" onClick={abrirConfigBanco}>
+              <Ico k="credit-card" size={13} /> Datos Bancarios
+            </Btn>
+            {tab === "portales" ? (
+              <Btn size="sm" onClick={abrirCrearPortal}><Ico k="plus" size={14} /> Nuevo Portal Cliente</Btn>
+            ) : tab === "cobros" ? (
+              <Btn size="sm" onClick={abrirCrearCobro}><Ico k="plus" size={14} /> Nuevo Cobro Recurrente</Btn>
+            ) : (
+              <Btn size="sm" onClick={() => abrirCrearPayLink()}><Ico k="plus" size={14} /> Nuevo Enlace de Cobro</Btn>
+            )}
+          </div>
         }
       />
 
@@ -347,7 +524,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {[
           { id: "portales", label: `Portales de Clientes (${portals.length})`, icon: "link" },
-          { id: "cobros", label: `Cobros Recurrentes (${cobros.filter(c => c.estado === "activo").length})`, icon: "credit-card" }
+          { id: "cobros", label: `Cobros Recurrentes (${cobros.filter(c => c.estado === "activo").length})`, icon: "calendar" },
+          { id: "enlaces", label: `Enlaces de Cobro (${payLinks.length})`, icon: "credit-card", badge: pendingReceiptsCount }
         ].map(t => (
           <button
             key={t.id}
@@ -362,6 +540,11 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             }}
           >
             <Ico k={t.icon} size={13} /> {t.label}
+            {t.badge > 0 && (
+              <span style={{ padding: "1px 6px", borderRadius: 99, background: "#DC2626", color: "#FFFFFF", fontSize: 10, fontWeight: 800 }}>
+                {t.badge} por aprobar
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -527,6 +710,24 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                       <Btn size="sm" onClick={() => abrirWaCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>
                         <Ico k="phone" size={12} /> Recordar por WhatsApp
                       </Btn>
+                      <Btn
+                        size="sm"
+                        variant="secundario"
+                        onClick={() => abrirCrearPayLink({
+                          contacto_id: cb.contacto_id,
+                          deal_id: cb.deal_id,
+                          cobro_recurrente_id: cb.id,
+                          cliente_nombre: cb.cliente_nombre,
+                          cliente_telefono: cb.cliente_telefono,
+                          cliente_email: cb.cliente_email,
+                          concepto: cb.concepto,
+                          monto: cb.monto,
+                          fecha_vencimiento: cb.proximo_cobro
+                        })}
+                        style={{ height: 29, fontSize: 11.5 }}
+                      >
+                        <Ico k="link" size={12} /> Generar Link de Cobro
+                      </Btn>
                       <Btn size="sm" variant="secundario" onClick={() => abrirEditarCobro(cb)} style={{ height: 29, fontSize: 11.5 }}>
                         <Ico k="edit" size={12} /> Editar
                       </Btn>
@@ -546,6 +747,261 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
           )}
         </div>
       )}
+
+      {/* TAB 3: ENLACES DE COBRO + COMPROBANTES */}
+      {tab === "enlaces" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {/* RESUMEN CUENTA BANCARIA CONFIGURADA */}
+          <Tarjeta style={{ padding: "14px 16px", background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Cuenta Bancaria Activa para Cobros</div>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, marginTop: 2 }}>
+                {bankDetails.banco} · {bankDetails.tipo_cuenta} · N° {bankDetails.numero_cuenta}
+              </div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim }}>
+                Titular: <strong>{bankDetails.titular}</strong> · Cédula/RUC: <strong>{bankDetails.cedula}</strong>
+              </div>
+            </div>
+            <Btn variant="secundario" size="sm" onClick={abrirConfigBanco}>
+              <Ico k="edit" size={12} /> Editar Cuenta
+            </Btn>
+          </Tarjeta>
+
+          {payLinks.length === 0 ? (
+            <Tarjeta style={{ padding: 36, textAlign: "center" }}>
+              <Vacio text="Aún no has generado enlaces de cobro. Crea uno para que tu cliente copie tus datos de Banco Pichincha y suba su comprobante en 1 clic." />
+              <div style={{ marginTop: 14 }}>
+                <Btn onClick={() => abrirCrearPayLink()}><Ico k="plus" size={14} /> Generar primer Enlace de Cobro</Btn>
+              </div>
+            </Tarjeta>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {payLinks.map(pl => {
+                const stMap = {
+                  pendiente: { label: "Pendiente", bg: T.bg2, color: T.whiteDim, border: T.border },
+                  comprobante_subido: { label: "Comprobante por Aprobar", bg: T.amberS, color: T.amber, border: T.amber },
+                  aprobado: { label: "Aprobado ✓", bg: T.greenS, color: T.green, border: T.green },
+                  rechazado: { label: "Rechazado", bg: T.redS, color: T.red, border: T.red }
+                };
+                const st = stMap[pl.estado || "pendiente"] || stMap.pendiente;
+                return (
+                  <Tarjeta key={pl.id} style={{ padding: 15, background: T.bg1, display: "flex", flexDirection: "column", gap: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 14.5, fontWeight: 700, color: T.white }}>{pl.cliente_nombre}</span>
+                          <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>
+                            {st.label}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12.5, color: T.whiteOff, marginTop: 3 }}>{pl.concepto}</div>
+                        <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>
+                          {pl.fecha_vencimiento ? `Vence: ${fdate(pl.fecha_vencimiento)}` : ""}
+                          {pl.comprobante_referencia ? ` · Ref bancaria: ${pl.comprobante_referencia}` : ""}
+                          {pl.fecha_aprobacion ? ` · Aprobado: ${fdate(pl.fecha_aprobacion)}` : ""}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 19, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(pl.monto)}</div>
+                    </div>
+
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      {pl.estado === "comprobante_subido" && (
+                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(pl); }} style={{ height: 29, fontSize: 11.5 }}>
+                          <Ico k="eye" size={12} /> Revisar y Aprobar Comprobante
+                        </Btn>
+                      )}
+                      {pl.estado === "aprobado" && (
+                        <Btn
+                          size="sm"
+                          variant="secundario"
+                          onClick={() => {
+                            downloadPaymentReceiptPdf({
+                              empresa: pl.empresa_emisora || orgName,
+                              numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
+                              fecha: pl.fecha_aprobacion || new Date().toISOString().slice(0, 10),
+                              clienteNombre: pl.cliente_nombre,
+                              clienteEmail: pl.cliente_email,
+                              clienteTelefono: pl.cliente_telefono,
+                              concepto: pl.concepto,
+                              monto: Number(pl.monto) || 0,
+                              metodoPago: `Transferencia (${pl.datos_bancarios?.banco || bankDetails.banco})`,
+                              notas: pl.comprobante_referencia ? `Ref: ${pl.comprobante_referencia}` : "",
+                              recibidoPor: pl.aprobado_por || db.usuario?.name || ""
+                            });
+                            sileo.success("Recibo PDF descargado");
+                          }}
+                          style={{ height: 29, fontSize: 11.5 }}
+                        >
+                          <Ico k="download" size={12} /> Recibo PDF
+                        </Btn>
+                      )}
+                      {pl.comprobante_data && pl.estado !== "comprobante_subido" && (
+                        <Btn size="sm" variant="secundario" onClick={() => setViewReceiptLink(pl)} style={{ height: 29, fontSize: 11.5 }}>
+                          <Ico k="image" size={12} /> Ver Comprobante
+                        </Btn>
+                      )}
+                      <Btn size="sm" onClick={() => abrirWaPayLink(pl)} style={{ height: 29, fontSize: 11.5 }}>
+                        <Ico k="phone" size={12} /> Enviar por WhatsApp
+                      </Btn>
+                      <Btn
+                        size="sm"
+                        variant="secundario"
+                        onClick={async () => {
+                          const u = buildCobroLink(pl.token || pl.id);
+                          try { await navigator.clipboard.writeText(u); sileo.success("Link de cobro copiado"); } catch (_) { window.prompt("Copia el link:", u); }
+                        }}
+                        style={{ height: 29, fontSize: 11.5 }}
+                      >
+                        <Ico k="copy" size={12} /> Copiar Link
+                      </Btn>
+                      <Btn size="sm" variant="secundario" onClick={() => window.open(buildCobroLink(pl.token || pl.id), "_blank")} style={{ height: 29, fontSize: 11.5 }}>
+                        <Ico k="eye" size={12} /> Abrir
+                      </Btn>
+                      {eliminarDeSupa && (
+                        <Btn size="sm" variant="fantasma" onClick={() => { if (confirm(`¿Eliminar enlace de cobro de ${pl.cliente_nombre}?`)) eliminarDeSupa("enlaces_cobro", pl.id); }} style={{ height: 29, color: T.red, marginLeft: "auto" }}>
+                          <Ico k="trash" size={12} />
+                        </Btn>
+                      )}
+                    </div>
+                  </Tarjeta>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAL DATOS BANCARIOS */}
+      <Modal open={showBankModal} onClose={() => setShowBankModal(false)} title="Configurar Datos Bancarios de Cobro" width={540}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Banco *">
+              <Inp value={bankForm.banco} onChange={e => setBankForm(p => ({ ...p, banco: e.target.value }))} placeholder="BANCO PICHINCHA" />
+            </Campo>
+            <Campo label="Tipo de cuenta *">
+              <Inp value={bankForm.tipo_cuenta} onChange={e => setBankForm(p => ({ ...p, tipo_cuenta: e.target.value }))} placeholder="CUENTA AHORROS" />
+            </Campo>
+          </div>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Número de cuenta *">
+              <Inp value={bankForm.numero_cuenta} onChange={e => setBankForm(p => ({ ...p, numero_cuenta: e.target.value }))} placeholder="2204508310" />
+            </Campo>
+            <Campo label="Cédula / RUC *">
+              <Inp value={bankForm.cedula} onChange={e => setBankForm(p => ({ ...p, cedula: e.target.value }))} placeholder="1005058241" />
+            </Campo>
+          </div>
+          <Campo label="Titular de la cuenta *">
+            <Inp value={bankForm.titular} onChange={e => setBankForm(p => ({ ...p, titular: e.target.value }))} placeholder="DILAN CORONADO" />
+          </Campo>
+          <Campo label="Link de pago con tarjeta / PayPhone / PayPal (opcional)">
+            <Inp value={bankForm.link_pago_extra || ""} onChange={e => setBankForm(p => ({ ...p, link_pago_extra: e.target.value }))} placeholder="https://payp.page.link/..." />
+          </Campo>
+          <Campo label="Instrucciones para el cliente">
+            <Inp rows={2} value={bankForm.instrucciones || ""} onChange={e => setBankForm(p => ({ ...p, instrucciones: e.target.value }))} />
+          </Campo>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowBankModal(false)}>Cancelar</Btn>
+            <Btn onClick={guardarDatosBancarios}>Guardar Datos Bancarios</Btn>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL NUEVO ENLACE DE COBRO */}
+      <Modal open={showPayLinkModal} onClose={() => setShowPayLinkModal(false)} title="Generar Enlace de Cobro" width={520}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {(db.contactos || []).length > 0 && (
+            <Campo label="Seleccionar cliente (opcional)">
+              <Sel value={plForm.contacto_id} onChange={e => {
+                const ct = (db.contactos || []).find(x => x.id === e.target.value);
+                setPlForm(p => ({
+                  ...p,
+                  contacto_id: e.target.value,
+                  cliente_nombre: ct?.nombre || p.cliente_nombre,
+                  cliente_telefono: ct?.telefono || p.cliente_telefono,
+                  cliente_email: ct?.email || p.cliente_email
+                }));
+              }}>
+                <option value="">— Elegir contacto —</option>
+                {(db.contactos || []).map(c => <option key={c.id} value={c.id}>{c.nombre} {c.telefono ? `(${c.telefono})` : ""}</option>)}
+              </Sel>
+            </Campo>
+          )}
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Nombre del cliente *">
+              <Inp value={plForm.cliente_nombre} onChange={e => setPlForm(p => ({ ...p, cliente_nombre: e.target.value }))} placeholder="Nombre completo" />
+            </Campo>
+            <Campo label="WhatsApp del cliente">
+              <Inp value={plForm.cliente_telefono} onChange={e => setPlForm(p => ({ ...p, cliente_telefono: e.target.value }))} placeholder="+593 99..." />
+            </Campo>
+          </div>
+          <Campo label="Concepto del pago *">
+            <Inp value={plForm.concepto} onChange={e => setPlForm(p => ({ ...p, concepto: e.target.value }))} placeholder="Ej. Anticipo 50% Página Web" />
+          </Campo>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Monto ($) *">
+              <Inp type="number" min="1" value={plForm.monto} onChange={e => setPlForm(p => ({ ...p, monto: +e.target.value }))} />
+            </Campo>
+            <Campo label="Fecha límite de pago">
+              <Inp type="date" value={plForm.fecha_vencimiento} onChange={e => setPlForm(p => ({ ...p, fecha_vencimiento: e.target.value }))} />
+            </Campo>
+          </div>
+          <div style={{ padding: "9px 12px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, fontSize: 11.5, color: T.whiteDim }}>
+            Se incluirán automáticamente los datos de <strong>{bankDetails.banco}</strong> ({bankDetails.numero_cuenta} · {bankDetails.titular}).
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowPayLinkModal(false)}>Cancelar</Btn>
+            <Btn onClick={crearEnlaceCobro}>Crear Enlace de Cobro</Btn>
+          </div>
+        </div>
+      </Modal>
+
+      {/* MODAL REVISAR Y APROBAR COMPROBANTE */}
+      <Modal open={!!viewReceiptLink} onClose={() => setViewReceiptLink(null)} title={`Comprobante · ${viewReceiptLink?.cliente_nombre || ""}`} width={580}>
+        {viewReceiptLink && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 12px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}` }}>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white }}>{viewReceiptLink.concepto}</div>
+                <div style={{ fontSize: 11.5, color: T.whiteDim }}>
+                  {viewReceiptLink.comprobante_referencia ? `Ref: ${viewReceiptLink.comprobante_referencia}` : "Sin número de referencia"}
+                  {viewReceiptLink.comprobante_nota ? ` · Nota: ${viewReceiptLink.comprobante_nota}` : ""}
+                </div>
+              </div>
+              <div style={{ fontSize: 18, fontWeight: 800, color: T.white }}>{money(viewReceiptLink.monto)}</div>
+            </div>
+
+            {viewReceiptLink.comprobante_data ? (
+              String(viewReceiptLink.comprobante_mime || "").startsWith("image/") ? (
+                <div style={{ textAlign: "center", background: T.bg0, borderRadius: 10, padding: 10, border: `1px solid ${T.border}` }}>
+                  <img src={viewReceiptLink.comprobante_data} alt="Comprobante de pago" style={{ maxWidth: "100%", maxHeight: 360, objectFit: "contain", borderRadius: 6 }} />
+                </div>
+              ) : (
+                <a href={viewReceiptLink.comprobante_data} download={viewReceiptLink.comprobante_nombre || "comprobante.pdf"} style={{ padding: "12px 14px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, color: T.white, fontWeight: 700, textDecoration: "none", display: "flex", alignItems: "center", gap: 8 }}>
+                  <Ico k="download" size={14} /> Descargar PDF: {viewReceiptLink.comprobante_nombre || "comprobante.pdf"}
+                </a>
+              )
+            ) : (
+              <div style={{ padding: 20, textAlign: "center", color: T.whiteDim, fontSize: 13 }}>Sin archivo adjunto.</div>
+            )}
+
+            {viewReceiptLink.estado !== "aprobado" && (
+              <>
+                <Campo label="Motivo en caso de rechazar (opcional)">
+                  <Inp value={rejectReason} onChange={e => setRejectReason(e.target.value)} placeholder="Ej. Comprobante borroso o monto incompleto" />
+                </Campo>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}`, flexWrap: "wrap" }}>
+                  <Btn variant="peligro" size="sm" onClick={() => rechazarComprobante(viewReceiptLink)}>
+                    Rechazar Comprobante
+                  </Btn>
+                  <Btn variant="exito" size="sm" onClick={() => aprobarComprobante(viewReceiptLink)}>
+                    <Ico k="check" size={13} /> Aprobar Pago + Emitir Recibo PDF
+                  </Btn>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </Modal>
 
       {/* MODAL PORTAL */}
       <Modal open={showPortalModal} onClose={() => setShowPortalModal(false)} title={editPortalId ? "Editar Portal del Cliente" : "Crear Portal del Cliente"} width={560}>

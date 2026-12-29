@@ -3236,6 +3236,220 @@ async function syncCalendar(accountId) {
   }
 }
 
+// ═══ WIDGET WEB FLOTANTE EMBEBIBLE (0 IA) ═══
+app.get('/api/widget.js', async (req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-cache, max-age=0');
+
+  const token = String(req.query.token || '').trim();
+  if (!token) return res.send('/* Ensing CRM Widget: token requerido */');
+
+  try {
+    const { data } = await supabase
+      .from('landing_pages')
+      .select('*')
+      .eq('slug', `widget-${token}`)
+      .limit(1);
+    const row = data && data[0];
+    if (!row || row.activa === false || (row.config && row.config.activo === false)) {
+      return res.send('/* Ensing CRM Widget inactivo */');
+    }
+    const cfg = row.config || {};
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+    const host = req.headers['x-forwarded-host'] || req.get('host');
+    const apiBase = `${proto}://${host}`;
+
+    const safeCfg = JSON.stringify({
+      token,
+      marca: String(cfg.marca || row.nombre || 'Ensing'),
+      titulo: String(cfg.titulo || '¿En qué podemos ayudarte?'),
+      subtitulo: String(cfg.subtitulo || 'Déjanos tus datos y te responderemos en minutos.'),
+      texto_boton: String(cfg.texto_boton || 'Enviar consulta'),
+      color: String(cfg.color || '#111111'),
+      posicion: cfg.posicion === 'left' ? 'left' : 'right',
+      temas: Array.isArray(cfg.temas) ? cfg.temas.slice(0, 6) : [],
+      whatsapp_destino: String(cfg.whatsapp_destino || '').replace(/\D/g, ''),
+      apiBase
+    });
+
+    const js = `(function(){
+  if (window.__ensingWidgetLoaded_${token.replace(/[^a-zA-Z0-9]/g, '')}) return;
+  window.__ensingWidgetLoaded_${token.replace(/[^a-zA-Z0-9]/g, '')} = true;
+  var C = ${safeCfg};
+  var side = C.posicion === 'left' ? 'left' : 'right';
+  var host = document.createElement('div');
+  host.style.cssText = 'position:fixed;bottom:20px;' + side + ':20px;z-index:2147483000;font-family:Inter,system-ui,-apple-system,sans-serif;';
+  var open = false;
+  var selTema = '';
+
+  var btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = C.marca;
+  btn.style.cssText = 'height:48px;padding:0 18px;border-radius:999px;border:none;background:' + C.color + ';color:#fff;font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,0.28);display:flex;align-items:center;gap:8px;';
+
+  var box = document.createElement('div');
+  box.style.cssText = 'display:none;position:fixed;bottom:80px;' + side + ':20px;width:340px;max-width:calc(100vw - 32px);background:#fff;border-radius:16px;box-shadow:0 20px 50px rgba(0,0,0,0.25);border:1px solid #e4e4e7;overflow:hidden;color:#111;z-index:2147483001;';
+
+  var esc = function(s){ return String(s||'').replace(/[&<>"']/g, function(m){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[m]; }); };
+  var temasHtml = C.temas.length ? '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">' + C.temas.map(function(t){ return '<button type="button" data-tema="' + esc(t) + '" style="padding:4px 9px;border-radius:99px;font-size:11px;font-weight:700;border:1px solid #e4e4e7;background:#f4f4f5;color:#18181b;cursor:pointer;">' + esc(t) + '</button>'; }).join('') + '</div>' : '';
+
+  box.innerHTML = '<div style="background:' + C.color + ';color:#fff;padding:15px 16px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">'
+    + '<div><div style="font-size:10px;font-weight:700;text-transform:uppercase;opacity:.75;">' + esc(C.marca) + '</div>'
+    + '<div style="font-size:15px;font-weight:800;margin-top:2px;">' + esc(C.titulo) + '</div>'
+    + (C.subtitulo ? '<div style="font-size:11.5px;opacity:.85;margin-top:2px;">' + esc(C.subtitulo) + '</div>' : '')
+    + '</div><button type="button" id="ew-close" style="background:none;border:none;color:#fff;font-size:20px;line-height:1;cursor:pointer;">×</button></div>'
+    + '<div id="ew-body" style="padding:14px;">'
+    + temasHtml
+    + '<form id="ew-form" style="display:flex;flex-direction:column;gap:8px;">'
+    + '<input name="nombre" required placeholder="Tu nombre *" style="padding:9px 11px;border-radius:8px;border:1px solid #d4d4d8;font-size:13px;outline:none;">'
+    + '<input name="telefono" required placeholder="Tu WhatsApp (+593...) *" style="padding:9px 11px;border-radius:8px;border:1px solid #d4d4d8;font-size:13px;outline:none;">'
+    + '<input name="email" type="email" placeholder="Correo (opcional)" style="padding:9px 11px;border-radius:8px;border:1px solid #d4d4d8;font-size:13px;outline:none;">'
+    + '<textarea name="mensaje" rows="2" placeholder="¿Qué necesitas?" style="padding:9px 11px;border-radius:8px;border:1px solid #d4d4d8;font-size:13px;font-family:inherit;resize:vertical;outline:none;"></textarea>'
+    + '<button type="submit" style="padding:10px 14px;border-radius:9px;border:none;background:' + C.color + ';color:#fff;font-weight:700;font-size:13px;cursor:pointer;">' + esc(C.texto_boton) + '</button>'
+    + '</form></div>';
+
+  btn.onclick = function(){ open = !open; box.style.display = open ? 'block' : 'none'; };
+  box.querySelector('#ew-close').onclick = function(){ open = false; box.style.display = 'none'; };
+  box.querySelectorAll('[data-tema]').forEach(function(tb){
+    tb.onclick = function(){
+      selTema = selTema === tb.getAttribute('data-tema') ? '' : tb.getAttribute('data-tema');
+      box.querySelectorAll('[data-tema]').forEach(function(b){
+        var act = b.getAttribute('data-tema') === selTema;
+        b.style.background = act ? C.color : '#f4f4f5';
+        b.style.color = act ? '#fff' : '#18181b';
+      });
+    };
+  });
+
+  box.querySelector('#ew-form').onsubmit = function(ev){
+    ev.preventDefault();
+    var fd = new FormData(ev.target);
+    var sbBtn = ev.target.querySelector('button[type="submit"]');
+    sbBtn.disabled = true; sbBtn.textContent = 'Enviando...';
+    var payload = {
+      token: C.token,
+      nombre: fd.get('nombre'),
+      telefono: fd.get('telefono'),
+      email: fd.get('email'),
+      mensaje: fd.get('mensaje'),
+      tema: selTema,
+      source_url: window.location.href
+    };
+    fetch(C.apiBase + '/api/widget/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function(r){ return r.json(); }).then(function(){
+      var waHtml = C.whatsapp_destino ? '<a href="https://wa.me/' + C.whatsapp_destino + '?text=' + encodeURIComponent('Hola ' + C.marca + ', soy ' + payload.nombre + '. ' + (selTema ? 'Me interesa: ' + selTema + '. ' : '') + (payload.mensaje || '')) + '" target="_blank" rel="noopener" style="display:block;margin-top:10px;padding:10px 14px;border-radius:9px;background:#16A34A;color:#fff;font-weight:700;font-size:13px;text-decoration:none;">Continuar por WhatsApp</a>' : '';
+      box.querySelector('#ew-body').innerHTML = '<div style="text-align:center;padding:16px 6px;"><div style="font-size:16px;font-weight:800;color:#16A34A;margin-bottom:6px;">¡Solicitud enviada!</div><div style="font-size:13px;color:#52525b;">Gracias ' + esc(payload.nombre) + ', un asesor te contactará enseguida.</div>' + waHtml + '</div>';
+    }).catch(function(){
+      sbBtn.disabled = false; sbBtn.textContent = C.texto_boton;
+      alert('No se pudo enviar. Intenta nuevamente.');
+    });
+  };
+
+  host.appendChild(btn);
+  document.body.appendChild(host);
+  document.body.appendChild(box);
+})();`;
+
+    return res.send(js);
+  } catch (e) {
+    return res.send(`/* Widget error: ${e.message} */`);
+  }
+});
+
+app.post('/api/widget/lead', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const { token, nombre, telefono, email = '', mensaje = '', tema = '', source_url = '' } = req.body || {};
+  if (!token || !nombre || !telefono) {
+    return res.status(400).json({ ok: false, error: 'Faltan datos requeridos' });
+  }
+  try {
+    const { data } = await supabase
+      .from('landing_pages')
+      .select('*')
+      .eq('slug', `widget-${String(token).trim()}`)
+      .limit(1);
+    const row = data && data[0];
+    if (!row) return res.status(404).json({ ok: false, error: 'Widget no encontrado' });
+
+    const cfg = row.config || {};
+    const orgId = row.org_id || cfg.org_id || cfg.__org_id;
+    const hoy = new Date().toISOString().slice(0, 10);
+    const rand = require('crypto').randomBytes(5).toString('hex');
+    const cid = 'c' + rand;
+    const did = 'd' + rand;
+    const nombreClean = String(nombre).trim();
+    const telClean = String(telefono).trim();
+    const notaFinal = [tema ? `Tema: ${tema}` : '', String(mensaje || '').trim(), source_url ? `Web: ${source_url}` : ''].filter(Boolean).join('\n');
+    const iniciales = nombreClean.split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase() || 'WB';
+
+    const newContact = {
+      id: cid,
+      org_id: orgId,
+      nombre: nombreClean,
+      telefono: telClean,
+      email: String(email || '').trim(),
+      estado: 'lead',
+      fuente: 'Widget Web',
+      valor: 0,
+      score: 70,
+      etiquetas: ['widget-web', ...(tema ? [String(tema).toLowerCase()] : [])],
+      notas: notaFinal || 'Captado desde Widget Web',
+      avatar: iniciales,
+      color: cfg.color || '#111111',
+      creado: hoy,
+      ultimo_contacto: hoy,
+      custom_fields: { __org_id: orgId, widget_id: row.id }
+    };
+    await supabase.from('contactos').insert(newContact);
+
+    if (cfg.pipeline_id) {
+      await supabase.from('deals').insert({
+        id: did,
+        org_id: orgId,
+        titulo: tema ? `${tema} — ${nombreClean}` : `${nombreClean} (Web)`,
+        contacto_id: cid,
+        pipeline_id: cfg.pipeline_id,
+        etapa_id: cfg.etapa_id || null,
+        valor: 0,
+        prob: 25,
+        etiquetas: ['widget-web'],
+        notas: notaFinal,
+        creado: hoy,
+        custom_fields: { __org_id: orgId, fuente: 'Widget Web' }
+      });
+    }
+
+    if (orgId) {
+      await supabase.from('notificaciones').insert({
+        id: 'not_' + rand,
+        org_id: orgId,
+        titulo: `Nuevo lead Web: ${nombreClean}`,
+        mensaje: `${nombreClean} (${telClean})${tema ? ` · Interés: ${tema}` : ''}`,
+        tipo: 'success',
+        url: 'pipeline',
+        leida: false,
+        creado: new Date().toISOString()
+      }).then(() => {}).catch(() => {});
+      io.to(`org_${orgId}`).emit('nueva_notificacion', { titulo: `Nuevo lead Web: ${nombreClean}` });
+    }
+
+    const nextCapturas = (Number(cfg.capturas) || 0) + 1;
+    await supabase.from('landing_pages').update({
+      contenido: { capturas: nextCapturas },
+      config: { ...cfg, capturas: nextCapturas }
+    }).eq('id', row.id).then(() => {}).catch(() => {});
+
+    return res.json({ ok: true, contactId: cid, dealId: did });
+  } catch (e) {
+    logFile(`❌ [Widget Lead Error]: ${e.message}`);
+    return res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // Endpoint para crear reunión real automática (Microsoft Teams vía Graph / Google Meet vía Calendar / Zoom S2S)
 app.post('/api/meetings/create', async (req, res) => {
   const {

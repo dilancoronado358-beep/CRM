@@ -3,12 +3,13 @@ import { money, fdate } from "../utils";
 import { Ico } from "../components/ui";
 import { sb } from "../hooks/useSupaState";
 import { downloadProposalPdf } from "../utils/proposalPdf";
+import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
 import { Toaster } from "sileo";
 
 /**
  * Vista Pública del Portal del Cliente (#/portal/{token})
- * Muestra en tiempo real: barra de avance de etapas, propuestas con descarga PDF/firma,
- * facturas emitidas, próximos cobros recurrentes y botón de contacto directo con su asesor.
+ * Muestra en tiempo real: barra de avance de etapas, entregables del proyecto post-venta,
+ * enlaces de cobro/comprobantes, propuestas con descarga PDF/firma, facturas y asesor.
  */
 export function PortalPublico({ token }) {
   const [portal, setPortal] = useState(null);
@@ -17,6 +18,8 @@ export function PortalPublico({ token }) {
   const [quotes, setQuotes] = useState([]);
   const [facturas, setFacturas] = useState([]);
   const [cobros, setCobros] = useState([]);
+  const [proyectos, setProyectos] = useState([]);
+  const [paymentLinks, setPaymentLinks] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -80,6 +83,27 @@ export function PortalPublico({ token }) {
                   (clientLower && String(cb.cliente_nombre || "").trim().toLowerCase() === clientLower)
                 );
               setCobros(matchedCobros);
+
+              const matchedProyectos = all
+                .filter(r => r.config?.__type === "delivery_project" && r.config?.estado !== "cancelado")
+                .map(r => ({ ...r.config, id: r.id, tareas: Array.isArray(r.config?.tareas) ? r.config.tareas : [] }))
+                .filter(pr =>
+                  (cfg.deal_id && pr.deal_id === cfg.deal_id) ||
+                  (cfg.contacto_id && pr.contacto_id === cfg.contacto_id) ||
+                  (clientLower && String(pr.cliente_nombre || "").trim().toLowerCase() === clientLower)
+                );
+              setProyectos(matchedProyectos);
+
+              const matchedPayLinks = all
+                .filter(r => r.config?.__type === "payment_link" && r.config?.estado !== "cancelado")
+                .map(r => ({ ...r.config, id: r.id }))
+                .filter(pl =>
+                  (cfg.contacto_id && pl.contacto_id === cfg.contacto_id) ||
+                  (cfg.deal_id && pl.deal_id === cfg.deal_id) ||
+                  (clientLower && String(pl.cliente_nombre || "").trim().toLowerCase() === clientLower)
+                )
+                .sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0));
+              setPaymentLinks(matchedPayLinks);
             }).catch(() => {})
           );
 
@@ -217,6 +241,100 @@ export function PortalPublico({ token }) {
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {/* ENTREGABLES DEL PROYECTO POST-VENTA EN VIVO */}
+        {proyectos.length > 0 && proyectos.map(pr => {
+          const visTasks = (pr.tareas || []).filter(t => t.visible_cliente !== false);
+          const doneCnt = visTasks.filter(t => t.completada).length;
+          const pct = visTasks.length > 0 ? Math.round((doneCnt / visTasks.length) * 100) : (pr.estado === "entregado" ? 100 : 0);
+          return (
+            <div key={pr.id} style={{ background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", padding: "20px 22px", display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "#71717A", textTransform: "uppercase", letterSpacing: ".06em" }}>Avance de Entregables</div>
+                  <div style={{ fontSize: 16.5, fontWeight: 800, marginTop: 2 }}>{pr.titulo}</div>
+                </div>
+                <span style={{ padding: "5px 12px", borderRadius: 99, background: pct === 100 ? "#16A34A" : "#111111", color: "#FFFFFF", fontSize: 12, fontWeight: 800 }}>
+                  {pct}% ({doneCnt}/{visTasks.length})
+                </span>
+              </div>
+              <div style={{ height: 7, borderRadius: 99, background: "#F4F4F5", overflow: "hidden" }}>
+                <div style={{ height: "100%", width: `${Math.max(4, pct)}%`, background: pct === 100 ? "#16A34A" : "#111111", borderRadius: 99, transition: "width .4s ease" }} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {visTasks.map(tk => (
+                  <div key={tk.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 9, background: tk.completada ? "#F0FDF4" : "#FAFAFA", border: `1px solid ${tk.completada ? "#BBF7D0" : "#E4E4E7"}` }}>
+                    <span style={{ width: 20, height: 20, borderRadius: "50%", background: tk.completada ? "#16A34A" : "#E4E4E7", color: tk.completada ? "#FFFFFF" : "#71717A", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 800, flexShrink: 0 }}>
+                      {tk.completada ? "✓" : "•"}
+                    </span>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: tk.completada ? "#166534" : "#18181B" }}>{tk.titulo}</div>
+                      {tk.fecha_limite && !tk.completada && (
+                        <div style={{ fontSize: 11, color: "#71717A" }}>Fecha estimada: {fdate(tk.fecha_limite)}</div>
+                      )}
+                    </div>
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: tk.completada ? "#166534" : "#71717A" }}>
+                      {tk.completada ? "Completado" : "En proceso"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+
+        {/* ENLACES DE COBRO / SUBIDA DE COMPROBANTES */}
+        {paymentLinks.length > 0 && (
+          <div style={{ background: "#FFFFFF", borderRadius: 14, border: "1px solid #E4E4E7", padding: "18px 22px", display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ fontSize: 14, fontWeight: 800 }}>Pagos y Comprobantes ({paymentLinks.length})</div>
+            {paymentLinks.map(pl => {
+              const ok = pl.estado === "aprobado";
+              const rev = pl.estado === "comprobante_subido";
+              return (
+                <div key={pl.id} style={{ padding: "13px 14px", borderRadius: 10, background: "#FAFAFA", border: "1px solid #E4E4E7", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <span style={{ fontSize: 13.5, fontWeight: 700 }}>{pl.concepto}</span>
+                      <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: ok ? "#DCFCE7" : rev ? "#FEF3C7" : "#F4F4F5", color: ok ? "#166534" : rev ? "#92400E" : "#3F3F46" }}>
+                        {ok ? "✓ Pagado" : rev ? "En revisión" : "Pendiente"}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "#71717A", marginTop: 2 }}>
+                      Monto: <strong>{money(pl.monto)}</strong>{pl.fecha_vencimiento ? ` · Vence: ${fdate(pl.fecha_vencimiento)}` : ""}
+                    </div>
+                  </div>
+                  {ok ? (
+                    <button
+                      type="button"
+                      onClick={() => downloadPaymentReceiptPdf({
+                        empresa: portal.empresa_emisora || "Ensing",
+                        numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
+                        fecha: pl.fecha_aprobacion || new Date().toISOString().slice(0, 10),
+                        clienteNombre: pl.cliente_nombre,
+                        clienteEmail: pl.cliente_email,
+                        clienteTelefono: pl.cliente_telefono,
+                        concepto: pl.concepto,
+                        monto: Number(pl.monto) || 0,
+                        metodoPago: `Transferencia (${pl.datos_bancarios?.banco || "Banco"})`,
+                        notas: pl.comprobante_referencia ? `Ref: ${pl.comprobante_referencia}` : ""
+                      })}
+                      style={{ padding: "8px 14px", borderRadius: 8, border: "1px solid #D4D4D8", background: "#FFFFFF", color: "#111111", fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}
+                    >
+                      Descargar Recibo PDF
+                    </button>
+                  ) : (
+                    <a
+                      href={`${window.location.origin}${window.location.pathname}#/cobro/${pl.token || pl.id}`}
+                      style={{ padding: "8px 14px", borderRadius: 8, background: "#111111", color: "#FFFFFF", fontSize: 12, fontWeight: 700, textDecoration: "none" }}
+                    >
+                      {rev ? "Ver Comprobante" : "Pagar / Subir Comprobante →"}
+                    </a>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 

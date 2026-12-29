@@ -3,6 +3,7 @@ import { T } from "../theme";
 import { uid, money, fdate, ESTADO_CFG } from "../utils";
 import { Av, Chip, Btn, Inp, Sel, Campo, Modal, Tarjeta, CabeceraTabla, FilaTabla, Celda, Barra, AnilloScore, BuscadorBar, Vacio, EncabezadoSeccion, ControlSegmentado, Ico, MenuDatos } from "../components/ui";
 import { BulkImport } from "../components/BulkImport";
+import { detectDuplicateGroups } from "./DataHygiene";
 import { sileo } from "../utils/sileo";
 import { exportToExcel } from "../utils/export";
 import { checkPlanLimit, getPlanLimitError } from "../utils/planes";
@@ -134,7 +135,7 @@ const FormContacto = ({ init = {}, empresas = [], onCrearEmpresa, onGuardar, onC
   );
 };
 
-export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusContactoId, setFocusContactoId }) => {
+export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusContactoId, setFocusContactoId, setModulo }) => {
   const [busqueda, setBusqueda] = useState("");
   const [estadoF, setEstadoF] = useState("todos");
   const [vista, setVista] = useState("tabla");
@@ -236,34 +237,55 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
     setSeleccionados(next);
   };
 
-  const handleBulkImport = async (data) => {
+  const handleBulkImport = async (data, meta = {}) => {
     const colores = [T.teal, T.green, T.amber, "#8B5CF6", "#EC4899", "#3B82F6"];
+    const hoy = new Date().toISOString().slice(0, 10);
     const nuevosContactos = data.map(item => {
-      const nombre = item.nombre || item.name || "Sin Nombre";
+      const nombre = String(item.nombre || item.name || "Sin Nombre").trim();
       return {
         id: "c" + uid(),
         nombre,
-        email: item.email || item.correo || "",
-        telefono: item.telefono || item.phone || "",
-        empresa: item.empresa || item.company || "",
-        cargo: item.cargo || item.role || "",
-        estado: item.estado || item.status || "lead",
-        fuente: item.fuente || item.source || "Importado",
+        email: String(item.email || item.correo || "").trim(),
+        telefono: String(item.telefono || item.phone || "").trim(),
+        empresa: String(item.empresa || item.company || "").trim(),
+        cargo: String(item.cargo || item.role || "").trim(),
+        estado: String(item.estado || item.status || "lead").toLowerCase(),
+        fuente: String(item.fuente || item.source || "Excel").trim(),
         valor: Number(item.valor || item.value || 0),
         score: Number(item.score || 50),
-        etiquetas: (item.etiquetas || item.tags || "").split(",").map(t => t.trim()).filter(Boolean),
-        notas: item.notas || item.notes || "",
-        creado: new Date().toISOString().slice(0, 10),
-        ultimo_contacto: new Date().toISOString().slice(0, 10),
+        etiquetas: String(item.etiquetas || item.tags || "").split(",").map(t => t.trim()).filter(Boolean),
+        notas: String(item.notas || item.notes || "").trim(),
+        creado: hoy,
+        ultimo_contacto: hoy,
         color: colores[Math.floor(Math.random() * colores.length)],
-        avatar: nombre.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase()
+        avatar: nombre.split(" ").filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "CT"
       };
     });
 
     setDb(d => ({ ...d, contactos: [...nuevosContactos, ...d.contactos] }));
-    // Insert array in Supabase
     await guardarEnSupa("contactos", nuevosContactos);
-    sileo.success(`${nuevosContactos.length} contactos importados correctamente`);
+
+    if (meta?.createDeals && meta?.pipeline_id) {
+      const nuevosDeals = nuevosContactos.map(c => ({
+        id: "d" + uid(),
+        titulo: c.empresa ? `${c.empresa} — ${c.nombre}` : c.nombre,
+        contacto_id: c.id,
+        pipeline_id: meta.pipeline_id,
+        etapa_id: meta.etapa_id || "",
+        valor: Number(c.valor) || 0,
+        prob: 20,
+        responsable: db.usuario?.name || "",
+        etiquetas: ["excel"],
+        notas: c.notas || "Importado desde Excel",
+        creado: hoy,
+        custom_fields: { fuente: c.fuente || "Excel" }
+      }));
+      setDb(d => ({ ...d, deals: [...nuevosDeals, ...(d.deals || [])] }));
+      await guardarEnSupa("deals", nuevosDeals);
+    }
+
+    const dupNote = meta?.skippedDuplicates > 0 ? ` (${meta.skippedDuplicates} duplicados omitidos)` : "";
+    sileo.success(`${nuevosContactos.length} contactos importados${meta?.createDeals ? " + creados en Pipeline" : ""}${dupNote}`);
   };
 
   const handleExport = () => {
@@ -487,6 +509,15 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
                 <Ico k="trash" size={14} /> Eliminar ({seleccionados.size})
               </Btn>
             )}
+            {(() => {
+              const dupCount = detectDuplicateGroups(db.contactos || []).length;
+              if (dupCount === 0 || !setModulo) return null;
+              return (
+                <Btn variant="secundario" size="sm" onClick={() => setModulo("hygiene")} style={{ color: T.amber, borderColor: T.amber }}>
+                  <Ico k="alert" size={13} /> Duplicados ({dupCount})
+                </Btn>
+              );
+            })()}
             <MenuDatos onImport={() => {
               if(!checkPlanLimit(db, "contactos")) return sileo.error(getPlanLimitError("contactos"));
               setShowImport(true);
@@ -582,7 +613,14 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
         </div>
       )}
 
-      <BulkImport open={showImport} onClose={() => setShowImport(false)} onImport={handleBulkImport} type="contactos" />
+      <BulkImport
+        open={showImport}
+        onClose={() => setShowImport(false)}
+        onImport={handleBulkImport}
+        type="contactos"
+        existingContacts={db.contactos || []}
+        pipelines={db.pipelines || []}
+      />
     </div>
   );
 };
