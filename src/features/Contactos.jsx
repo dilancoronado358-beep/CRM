@@ -568,6 +568,7 @@ export const Contactos = ({ db, setDb, guardarEnSupa, eliminarDeSupa, focusConta
                     <Celda><span style={{ fontSize: 12, color: T.whiteOff }}>{c.fuente}</span></Celda>
                     <Celda style={{ fontSize: 12, color: T.whiteDim }}>{fdate(c.ultimo_contacto)}</Celda>
                     <Celda><div style={{ display: "flex", gap: 6 }} onClick={e => e.stopPropagation()}>
+                      <Btn variant="secundario" size="sm" onClick={() => { if (setFocusContactoId) setFocusContactoId(c.id); if (setModulo) setModulo("cliente_360"); }} title="Abrir Expediente 360°">360°</Btn>
                       <Btn variant="secundario" size="sm" onClick={() => { setEditando(c); setShowForm(true); }}><Ico k="edit" size={14} /></Btn>
                       <Btn variant="fantasma" size="sm" onClick={() => eliminar(c.id)}><Ico k="trash" size={14} style={{ color: T.red }} /></Btn>
                     </div></Celda>

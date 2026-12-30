@@ -16,10 +16,6 @@ export default function FirmaPublica({ token }) {
   const canvasRef = useRef(null);
   const [hasStroke, setHasStroke] = useState(false);
 
-  useEffect(() => {
-    cargarDocumento();
-  }, [token]);
-
   const cargarDocumento = async () => {
     if (!token) return;
     setLoading(true);
@@ -36,6 +32,10 @@ export default function FirmaPublica({ token }) {
     }
   };
 
+  useEffect(() => {
+    cargarDocumento();
+  }, [token]);
+
   // Lógica de Canvas para Firma
   useEffect(() => {
     if (!canvasRef.current || signed) return;
@@ -50,8 +50,6 @@ export default function FirmaPublica({ token }) {
       return { x: clientX - rect.left, y: clientY - rect.top };
     };
 
-    const start = (e) => { drawing = true; draw(e); };
-    const stop = () => { drawing = false; ctx.beginPath(); };
     const draw = (e) => {
       if (!drawing) return;
       setHasStroke(true);
@@ -65,6 +63,8 @@ export default function FirmaPublica({ token }) {
       ctx.moveTo(x, y);
       e.preventDefault();
     };
+    const start = (e) => { drawing = true; draw(e); };
+    const stop = () => { drawing = false; ctx.beginPath(); };
 
     canvas.addEventListener('mousedown', start);
     canvas.addEventListener('mousemove', draw);

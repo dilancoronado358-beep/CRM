@@ -524,7 +524,7 @@ export const ControlSegmentado = ({ options, value, onChange }) => (
   </div>
 );
 
-export const IndSupa = ({ estado, pendingCount = 0, onSync, compact = false }) => {
+export const IndSupa = ({ estado, pendingCount = 0, onSync }) => {
   const effectiveState = estado === "sincronizando"
     ? "sincronizando"
     : estado === "offline"
@@ -532,46 +532,96 @@ export const IndSupa = ({ estado, pendingCount = 0, onSync, compact = false }) =
       : (pendingCount > 0 ? "pendiente" : estado);
 
   const cfg = {
-    conectando: { color: T.amber, texto: "Conectando..." },
-    conectado: { color: T.green, texto: "En línea" },
-    offline: { color: T.amber, texto: pendingCount > 0 ? `Sin internet · ${pendingCount}` : "Sin internet" },
-    sincronizando: { color: T.teal, texto: pendingCount > 0 ? `Subiendo (${pendingCount})...` : "Sincronizando..." },
-    pendiente: { color: T.amber, texto: `${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` },
-    error: { color: T.red, texto: "Sin conexión" },
-    local: { color: T.whiteDim, texto: "Modo local" },
+    conectando: { color: T.amber, bg: T.amberS, spin: true, tip: "Conectando..." },
+    conectado: { color: T.green, bg: T.greenS, spin: false, tip: "En línea" },
+    offline: {
+      color: T.amber,
+      bg: T.amberS,
+      spin: false,
+      tip: pendingCount > 0
+        ? `Sin conexión · ${pendingCount} ${pendingCount === 1 ? "cambio pendiente" : "cambios pendientes"} (se subirán al reconectar)`
+        : "Sin conexión · Los cambios se guardarán localmente"
+    },
+    sincronizando: {
+      color: T.green,
+      bg: T.greenS,
+      spin: true,
+      tip: pendingCount > 0
+        ? `Sincronizando ${pendingCount} ${pendingCount === 1 ? "cambio" : "cambios"}...`
+        : "Sincronizando..."
+    },
+    pendiente: {
+      color: T.amber,
+      bg: T.amberS,
+      spin: false,
+      tip: `${pendingCount} ${pendingCount === 1 ? "cambio pendiente" : "cambios pendientes"} · Clic para sincronizar ahora`
+    },
+    error: { color: T.red, bg: T.redS, spin: false, tip: "Sin conexión" },
+    local: { color: T.whiteDim, bg: T.bg2, spin: false, tip: "Modo local" },
   };
   const c = cfg[effectiveState] || cfg.local;
-  const clickable = Boolean(onSync && pendingCount > 0 && effectiveState !== "offline" && effectiveState !== "sincronizando");
+  const clickable = Boolean(onSync && effectiveState !== "offline" && effectiveState !== "sincronizando");
   return (
     <button
       type="button"
       onClick={clickable ? onSync : undefined}
-      title={clickable ? "Clic para sincronizar cambios pendientes ahora" : c.texto}
+      title={c.tip}
+      aria-label={c.tip}
       style={{
+        position: "relative",
+        width: 32,
+        height: 32,
         display: "inline-flex",
         alignItems: "center",
-        gap: 6,
-        background: T.bg0,
-        border: `1px solid ${c.color}`,
-        borderRadius: 5,
-        padding: compact ? "3px 7px" : "4px 10px",
-        fontSize: 11,
-        fontWeight: 700,
+        justifyContent: "center",
+        background: c.bg,
+        border: `1px solid ${T.border}`,
+        borderRadius: 6,
         color: c.color,
         cursor: clickable ? "pointer" : "default",
-        fontFamily: "inherit",
-        whiteSpace: "nowrap"
+        padding: 0,
+        flexShrink: 0,
+        transition: "all .15s ease"
       }}
     >
-      <div style={{
-        width: 6,
-        height: 6,
-        borderRadius: "50%",
-        background: c.color,
-        flexShrink: 0,
-        animation: (effectiveState === "conectando" || effectiveState === "sincronizando") ? "pulse 1s infinite" : undefined
-      }} />
-      <span>{compact && effectiveState === "offline" && pendingCount === 0 ? "Offline" : c.texto}</span>
+      <Ico
+        k="refresh"
+        size={14}
+        style={c.spin ? { animation: "spin 1s linear infinite" } : undefined}
+      />
+      {pendingCount > 0 ? (
+        <span style={{
+          position: "absolute",
+          top: -4,
+          right: -4,
+          minWidth: 15,
+          height: 15,
+          padding: "0 3px",
+          borderRadius: 99,
+          background: c.color,
+          color: "#FFFFFF",
+          fontSize: 9,
+          fontWeight: 800,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          border: `1.5px solid ${T.bg1}`,
+          fontVariantNumeric: "tabular-nums"
+        }}>
+          {pendingCount > 99 ? "99+" : pendingCount}
+        </span>
+      ) : effectiveState === "offline" ? (
+        <span style={{
+          position: "absolute",
+          top: -2,
+          right: -2,
+          width: 8,
+          height: 8,
+          borderRadius: "50%",
+          background: c.color,
+          border: `1.5px solid ${T.bg1}`
+        }} />
+      ) : null}
     </button>
   );
 };

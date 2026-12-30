@@ -206,6 +206,8 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
       }
     });
 
+    const cleanId = (id) => String(id || '').replace(/\D/g, '');
+
     socket.on('whatsapp_chats_list', ({ accountId, chats: list }) => {
       addLog('CHATS_LIST_REC', { accountId, receivedCount: list?.length, activeAcc: selectedAccountId });
       if (String(accountId) === String(selectedAccountId) && misCuentas.some(c => String(c.id) === String(accountId))) {
@@ -266,8 +268,6 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         setAvatars(prev => ({ ...prev, [id]: url }));
       }
     });
-
-    const cleanId = (id) => String(id || '').replace(/\D/g, '');
 
     const findMatchingChat = (rawChatId, contactNumber = "") => {
       const cid = cleanId(rawChatId);

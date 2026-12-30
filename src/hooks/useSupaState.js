@@ -14,6 +14,15 @@ import {
   applyPendingOpsToState,
   clearOfflineData
 } from "../utils/offlineStore";
+import {
+  isAuditableTable,
+  isRecoverableTable,
+  extractRecordSummary,
+  computeAuditDiff,
+  getDailyAuditBucketId,
+  buildUpdatedAuditBucket,
+  buildTrashRecord
+} from "../utils/auditHelper";
 
 const isOfflineNow = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
@@ -31,7 +40,8 @@ const LANDING_PACKED_TABLES = new Set([
   "booking_links", "client_portals", "cobros_recurrentes",
   "wa_bot_config", "wa_campanas", "encuestas_nps",
   "proyectos_entrega", "enlaces_cobro", "web_widgets",
-  "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes"
+  "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes",
+  "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "audit_logs", "papelera"
 ]);
 
 const STATE_PRESERVE_TABLES = new Set([
@@ -43,6 +53,19 @@ const resolveDeleteTargetTable = (tabla) => {
   if (tabla === "plantillasEmail") return "plantillasemail";
   if (LANDING_PACKED_TABLES.has(tabla)) return "landing_pages";
   return tabla;
+};
+
+// Helper para hidratar filas de organizacion (empaquetando plan/slug/suscripcion dentro de config JSONB)
+const hydrateOrg = (row) => {
+  if (!row || typeof row !== "object") return row;
+  const cfg = (row.config && typeof row.config === "object") ? row.config : {};
+  const fallbackSlug = String(row.nombre || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return {
+    ...row,
+    plan: row.plan || cfg.plan || "estandar",
+    slug: row.slug || cfg.slug || fallbackSlug || "org",
+    config: cfg
+  };
 };
 
 const prepareSupabaseWrite = (tabla, registro, activeOrgId) => {
@@ -309,6 +332,66 @@ const prepareSupabaseWrite = (tabla, registro, activeOrgId) => {
       config: { __type: "client_asset", __org_id: p.org_id || activeOrgId, ...p }
     });
     dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "ordenes_trabajo") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `ot-${p.codigo || p.id}`,
+      nombre: p.titulo || p.codigo || "Orden de Trabajo",
+      activa: p.estado !== "cancelada",
+      contenido: { codigo: p.codigo || "", estado: p.estado || "programada" },
+      config: { __type: "work_order", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "tarjetas_digitales") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `card-${p.slug || p.id}`,
+      nombre: p.nombre || "Tarjeta Digital",
+      activa: p.activa !== false,
+      contenido: { cargo: p.cargo || "", empresa: p.empresa || "" },
+      config: { __type: "digital_card", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "catalogos_publicos") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `cat-${p.slug || p.id}`,
+      nombre: p.titulo || "Catálogo Público",
+      activa: p.activo !== false,
+      contenido: { items_count: Array.isArray(p.items) ? p.items.length : 0 },
+      config: { __type: "public_catalog", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "audit_logs") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `audit-${p.id}`,
+      nombre: `Auditoría ${p.date || ""}`.trim(),
+      activa: true,
+      contenido: { date: p.date || "", count: Array.isArray(p.entries) ? p.entries.length : 0 },
+      config: { __type: "audit_bucket", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "papelera") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `trash-${p.id}`,
+      nombre: p.titulo || "Elemento en papelera",
+      activa: false,
+      contenido: { tabla: p.tabla || "", registro_id: p.registro_id || "" },
+      config: { __type: "trash_item", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
   } else if (tabla === "team_chat_rooms") {
     targetTable = "team_chat_rooms";
     const cleanRoom = (p) => ({
@@ -395,19 +478,6 @@ if (typeof window !== 'undefined' && window.__SUPABASE_CLIENT__) {
 
 export const sb = sbInstance;
 
-// Helper para hidratar filas de organizacion (empaquetando plan/slug/suscripcion dentro de config JSONB)
-const hydrateOrg = (row) => {
-  if (!row || typeof row !== "object") return row;
-  const cfg = (row.config && typeof row.config === "object") ? row.config : {};
-  const fallbackSlug = String(row.nombre || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return {
-    ...row,
-    plan: row.plan || cfg.plan || "estandar",
-    slug: row.slug || cfg.slug || fallbackSlug || "org",
-    config: cfg
-  };
-};
-
 // Tablas que se sincronizan con Supabase
 // Tablas críticas para el arranque inmediato
 const TABLAS_CRITICAS = [
@@ -433,6 +503,7 @@ const ALL_SYNC_TABLES = new Set([
   "wa_bot_config", "wa_campanas", "encuestas_nps",
   "proyectos_entrega", "enlaces_cobro", "web_widgets",
   "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes",
+  "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "audit_logs", "papelera",
   "team_chat_rooms", "team_chat_messages"
 ]);
 
@@ -647,6 +718,61 @@ const unpackLandingRow = (row) => {
       }
     };
   }
+  if (cfg.__type === "work_order") {
+    return {
+      table: "ordenes_trabajo",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        checklist: Array.isArray(cfg.checklist) ? cfg.checklist : [],
+        equipos: Array.isArray(cfg.equipos) ? cfg.equipos : [],
+        fotos: Array.isArray(cfg.fotos) ? cfg.fotos : []
+      }
+    };
+  }
+  if (cfg.__type === "digital_card") {
+    return {
+      table: "tarjetas_digitales",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id
+      }
+    };
+  }
+  if (cfg.__type === "public_catalog") {
+    return {
+      table: "catalogos_publicos",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        items: Array.isArray(cfg.items) ? cfg.items : []
+      }
+    };
+  }
+  if (cfg.__type === "audit_bucket") {
+    return {
+      table: "audit_logs",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id,
+        entries: Array.isArray(cfg.entries) ? cfg.entries : []
+      }
+    };
+  }
+  if (cfg.__type === "trash_item") {
+    return {
+      table: "papelera",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id
+      }
+    };
+  }
   if (cfg.__type === "team_room") {
     return {
       table: "team_chat_rooms",
@@ -812,7 +938,7 @@ const LIMITS = {
   whatsapp_messages: 1000,
   notificaciones: 50,
   emails: 100,
-  team_chat_messages: 2000
+  team_chat_messages: 500
 };
 
 /* ═══════════════════════════════════════════
@@ -864,6 +990,7 @@ export function useSupaState() {
   const clientSessionIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`);
   const silentSyncInFlightRef = useRef(false);
   const syncFlushInFlightRef = useRef(false);
+  const flushOfflineQueueRef = useRef(null);
   const lastSilentSyncRef = useRef(0);
   const lastOfflineToastRef = useRef(0);
   const snapshotSaveTimerRef = useRef(null);
@@ -1029,7 +1156,10 @@ export function useSupaState() {
     if (silent && silentSyncInFlightRef.current) return;
     if (silent) silentSyncInFlightRef.current = true;
     try {
-      if (!silent) setCargando(true);
+      if (!silent) {
+        setCargando(true);
+        setCargandoFondo(true);
+      }
       const orgIdDefecto = "00000000-0000-0000-0000-000000000001";
       const esUUID = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
@@ -1121,7 +1251,8 @@ export function useSupaState() {
         if (!params) return { data: [], error: null };
 
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 8000);
+        const heavyTables = tabla === "team_chat_messages" || tabla === "landing_pages" || tabla === "whatsapp_messages" || tabla === "emails";
+        const timer = setTimeout(() => ctrl.abort(), heavyTables ? 20000 : 10000);
         try {
           const runReq = (p, tk) => fetch(`${SUPA_URL}/rest/v1/${realTable}?${p.toString()}`, {
             headers: {
@@ -1249,10 +1380,16 @@ export function useSupaState() {
         });
         // Desempaquetar entidades polimórficas almacenadas en landing_pages
         if (Array.isArray(estadoFondo.landing_pages)) {
+          const hasDedicatedForms = Array.isArray(estadoFondo.formularios_publicos);
+          const hasDedicatedAutos = Array.isArray(estadoFondo.automatizaciones);
+          const hasDedicatedGastos = Array.isArray(estadoFondo.finanzas_gastos);
+          const hasDedicatedTeamRooms = Array.isArray(estadoFondo.team_chat_rooms);
+          const hasDedicatedTeamMsgs = Array.isArray(estadoFondo.team_chat_messages);
+
           const lps = [];
-          const fms = Array.isArray(estadoFondo.formularios_publicos) ? [...estadoFondo.formularios_publicos] : [];
-          const auts = Array.isArray(estadoFondo.automatizaciones) ? [...estadoFondo.automatizaciones] : [];
-          const gsts = Array.isArray(estadoFondo.finanzas_gastos) ? [...estadoFondo.finanzas_gastos] : [];
+          const fms = hasDedicatedForms ? [...estadoFondo.formularios_publicos] : [];
+          const auts = hasDedicatedAutos ? [...estadoFondo.automatizaciones] : [];
+          const gsts = hasDedicatedGastos ? [...estadoFondo.finanzas_gastos] : [];
           const watpls = [];
           const cots = [];
           const schedMsgs = [];
@@ -1269,8 +1406,13 @@ export function useSupaState() {
           const supportTickets = [];
           const legalContracts = [];
           const clientAssets = [];
-          const tRooms = Array.isArray(estadoFondo.team_chat_rooms) ? [...estadoFondo.team_chat_rooms] : [];
-          const tMsgs = Array.isArray(estadoFondo.team_chat_messages) ? [...estadoFondo.team_chat_messages] : [];
+          const workOrders = [];
+          const digitalCards = [];
+          const publicCatalogs = [];
+          const auditBuckets = [];
+          const trashItems = [];
+          const tRooms = hasDedicatedTeamRooms ? [...estadoFondo.team_chat_rooms] : [];
+          const tMsgs = hasDedicatedTeamMsgs ? [...estadoFondo.team_chat_messages] : [];
           estadoFondo.landing_pages.forEach(row => {
             const { table: targetT, record: unpacked } = unpackLandingRow(row);
             if (targetT === "formularios_publicos") {
@@ -1311,6 +1453,16 @@ export function useSupaState() {
               if (!legalContracts.find(ct => ct.id === unpacked.id)) legalContracts.push(unpacked);
             } else if (targetT === "activos_clientes") {
               if (!clientAssets.find(as => as.id === unpacked.id)) clientAssets.push(unpacked);
+            } else if (targetT === "ordenes_trabajo") {
+              if (!workOrders.find(wo => wo.id === unpacked.id)) workOrders.push(unpacked);
+            } else if (targetT === "tarjetas_digitales") {
+              if (!digitalCards.find(dc => dc.id === unpacked.id)) digitalCards.push(unpacked);
+            } else if (targetT === "catalogos_publicos") {
+              if (!publicCatalogs.find(pc => pc.id === unpacked.id)) publicCatalogs.push(unpacked);
+            } else if (targetT === "audit_logs") {
+              if (!auditBuckets.find(ab => ab.id === unpacked.id)) auditBuckets.push(unpacked);
+            } else if (targetT === "papelera") {
+              if (!trashItems.find(tr => tr.id === unpacked.id)) trashItems.push(unpacked);
             } else if (targetT === "team_chat_rooms") {
               if (!tRooms.find(r => r.id === unpacked.id)) tRooms.push(unpacked);
             } else if (targetT === "team_chat_messages") {
@@ -1320,9 +1472,10 @@ export function useSupaState() {
             }
           });
           estadoFondo.landing_pages = lps;
-          estadoFondo.formularios_publicos = fms;
-          estadoFondo.automatizaciones = auts;
-          estadoFondo.finanzas_gastos = gsts;
+          // CRÍTICO: Nunca sobreescribir con [] una tabla dedicada que falló/expiró por timeout durante el sync
+          if (hasDedicatedForms || fms.length > 0) estadoFondo.formularios_publicos = fms;
+          if (hasDedicatedAutos || auts.length > 0) estadoFondo.automatizaciones = auts;
+          if (hasDedicatedGastos || gsts.length > 0) estadoFondo.finanzas_gastos = gsts;
           estadoFondo.whatsapp_plantillas = watpls;
           estadoFondo.cotizaciones = cots;
           estadoFondo.scheduled_messages = schedMsgs;
@@ -1339,8 +1492,13 @@ export function useSupaState() {
           estadoFondo.tickets_soporte = supportTickets;
           estadoFondo.contratos_legales = legalContracts;
           estadoFondo.activos_clientes = clientAssets;
-          estadoFondo.team_chat_rooms = tRooms;
-          estadoFondo.team_chat_messages = tMsgs;
+          estadoFondo.ordenes_trabajo = workOrders;
+          estadoFondo.tarjetas_digitales = digitalCards;
+          estadoFondo.catalogos_publicos = publicCatalogs;
+          estadoFondo.audit_logs = auditBuckets;
+          estadoFondo.papelera = trashItems;
+          if (hasDedicatedTeamRooms || tRooms.length > 0) estadoFondo.team_chat_rooms = tRooms;
+          if (hasDedicatedTeamMsgs || tMsgs.length > 0) estadoFondo.team_chat_messages = tMsgs;
         }
         const pendingBg = await getOfflineQueue(oi);
         setPendingSyncCount(pendingBg.length);
@@ -1348,7 +1506,39 @@ export function useSupaState() {
         setDb(d => {
           let changed = false;
           const nextSlice = {};
-          for (const [k, v] of Object.entries(estadoFondoFinal)) {
+          const nowMs = Date.now();
+          for (const [k, rawVal] of Object.entries(estadoFondoFinal)) {
+            let v = rawVal;
+            // Protección anti-parpadeo en Chat de Equipo:
+            // 1) Nunca borrar mensajes/salas existentes por un fallo transitorio que devuelva []
+            // 2) Preservar mensajes/salas creados o recibidos por tiempo real en los últimos 30s mientras un sync estaba en vuelo
+            if (k === "team_chat_messages" && Array.isArray(v) && Array.isArray(d.team_chat_messages)) {
+              if (silent && v.length === 0 && d.team_chat_messages.length > 1) {
+                continue;
+              }
+              const incomingIds = new Set(v.map(m => m?.id));
+              const recentLocal = d.team_chat_messages.filter(m => {
+                if (!m || !m.id || incomingIds.has(m.id)) return false;
+                const ts = new Date(m.creado || 0).getTime();
+                return !isNaN(ts) && (nowMs - ts) < 30000;
+              });
+              if (recentLocal.length > 0) {
+                v = [...recentLocal, ...v];
+              }
+            } else if (k === "team_chat_rooms" && Array.isArray(v) && Array.isArray(d.team_chat_rooms)) {
+              if (silent && v.length === 0 && d.team_chat_rooms.length > 1) {
+                continue;
+              }
+              const incomingIds = new Set(v.map(r => r?.id));
+              const recentLocal = d.team_chat_rooms.filter(r => {
+                if (!r || !r.id || incomingIds.has(r.id)) return false;
+                const ts = new Date(r.ultima_actividad || r.creado || 0).getTime();
+                return !isNaN(ts) && (nowMs - ts) < 30000;
+              });
+              if (recentLocal.length > 0) {
+                v = [...recentLocal, ...v];
+              }
+            }
             if (!silent || JSON.stringify(d[k]) !== JSON.stringify(v)) {
               nextSlice[k] = v;
               changed = true;
@@ -1361,7 +1551,7 @@ export function useSupaState() {
             const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
             cacheData._org_id = oi;
             cacheData._user_id = userId || nuevoEstado.usuario?.id || null;
-            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
+            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "audit_logs", "papelera", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
           } catch (e) { }
           scheduleSnapshotSave(oi, userId || nuevoEstado.usuario?.id, nuevoEstado);
@@ -1383,6 +1573,7 @@ export function useSupaState() {
       if (!silent) {
         console.error("Error en cargarDeSupa:", e.message);
         setEstadoSupa(isNetworkFailure(e) ? "offline" : "error");
+        setCargandoFondo(false);
       }
       if (silent) silentSyncInFlightRef.current = false;
     } finally {
@@ -1422,6 +1613,7 @@ export function useSupaState() {
         if (montado) {
           console.warn("⚠️ Tiempo de carga excedido (10s). Forzando isAppReady a true.");
           setCargando(false);
+          setCargandoFondo(false);
           setIsAppReady(true);
         }
       }, 10000);
@@ -1816,7 +2008,7 @@ export function useSupaState() {
 
         if (eventType === 'DELETE' && old?.id) {
           if (table === "landing_pages") {
-            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
+            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "audit_logs", "papelera", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
               applyRemoteDbChange({ action: "delete", table: vt, id: old.id });
             });
             return;
@@ -2137,7 +2329,6 @@ export function useSupaState() {
   }, []);
 
   // ── MOTOR DE SINCRONIZACIÓN AUTOMÁTICA DE COLA OFFLINE ───────────────────
-  const flushOfflineQueueRef = useRef(null);
   const flushOfflineQueue = useCallback(async ({ silent = false } = {}) => {
     const uOrg = dbRef.current?.usuario?.org_id;
     const activeOrgId = isUUID(uOrg) ? uOrg : OWNER_ORG_ID;
@@ -2232,9 +2423,15 @@ export function useSupaState() {
         setIsOnline(true);
         setEstadoSupa("conectado");
         if (syncedCount > 0 && !silent) {
-          toast.success(`Conexión restablecida: ${syncedCount} cambio${syncedCount === 1 ? "" : "s"} sincronizado${syncedCount === 1 ? "" : "s"} en la nube`);
+          toast.success({
+            title: "Cambios sincronizados",
+            description: `${syncedCount} ${syncedCount === 1 ? "cambio subido" : "cambios subidos"} a la nube.`
+          });
         } else if (syncedCount > 0) {
-          toast.success(`${syncedCount} cambio${syncedCount === 1 ? "" : "s"} offline subido${syncedCount === 1 ? "" : "s"} automáticamente`);
+          toast.success({
+            title: "Sincronización completada",
+            description: `${syncedCount} ${syncedCount === 1 ? "cambio pendiente subido" : "cambios pendientes subidos"}.`
+          });
         }
         // Refrescar cambios remotos del equipo después de vaciar la cola local
         cargarDeSupa(activeOrgId, activeUserId, { silent: true });
@@ -2338,26 +2535,109 @@ export function useSupaState() {
     });
   }, [setDb, scheduleSnapshotSave]);
 
-  const notifyOfflineSaved = useCallback((msg) => {
+  const notifyOfflineSaved = useCallback((title, description) => {
     const now = Date.now();
     if (now - lastOfflineToastRef.current > 5000) {
       lastOfflineToastRef.current = now;
-      toast.info(msg);
+      toast.info({ title, description });
     }
   }, []);
 
+  // ── Persistencia silenciosa de Auditoría y Papelera (nunca bloquea ni falla la acción principal) ─
+  const persistMetaSilently = (metaTabla, metaRec, activeOrgId, activeUserId) => {
+    try {
+      commitLocalUpsert(metaTabla, metaRec, activeOrgId);
+      if (isOfflineNow()) {
+        enqueueOfflineOp({
+          org_id: activeOrgId,
+          user_id: activeUserId,
+          action: "upsert",
+          tabla: metaTabla,
+          recordId: metaRec?.id || null,
+          record: metaRec
+        }).then(q => setPendingSyncCount(q.length)).catch(() => {});
+        return;
+      }
+      executeRestUpsert(metaTabla, metaRec, activeOrgId).then(r => {
+        if (r?.ok) {
+          broadcastDbChange({
+            action: "upsert",
+            table: metaTabla,
+            org_id: activeOrgId,
+            user_id: activeUserId,
+            records: [metaRec]
+          });
+        } else if (r?.networkError) {
+          enqueueOfflineOp({
+            org_id: activeOrgId,
+            user_id: activeUserId,
+            action: "upsert",
+            tabla: metaTabla,
+            recordId: metaRec?.id || null,
+            record: metaRec
+          }).then(q => setPendingSyncCount(q.length)).catch(() => {});
+        }
+      }).catch(() => {});
+    } catch (_) {}
+  };
+
+  const recordAuditSilently = ({ tabla, accion, record, detalles = [], activeOrgId, usuario }) => {
+    try {
+      if (!usuario?.id || !isAuditableTable(tabla)) return;
+      const { titulo, subtitulo } = extractRecordSummary(tabla, record);
+      const nowIso = new Date().toISOString();
+      const bucketId = getDailyAuditBucketId(activeOrgId, usuario.id, new Date());
+      const existingBucket = (dbRef.current?.audit_logs || []).find(b => b && b.id === bucketId) || null;
+      const entry = {
+        id: `ae_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        accion,
+        tabla,
+        registro_id: String(record?.id || ""),
+        titulo,
+        subtitulo,
+        detalles,
+        usuario_id: String(usuario.id),
+        usuario_nombre: usuario.name || usuario.email || "Usuario",
+        usuario_rol: usuario.role || "ventas",
+        creado: nowIso
+      };
+      const updatedBucket = buildUpdatedAuditBucket({ existingBucket, orgId: activeOrgId, usuario, entry });
+      persistMetaSilently("audit_logs", updatedBucket, activeOrgId, usuario.id);
+    } catch (_) {}
+  };
+
   // ── CRUD helper: guardar en Supabase (con respaldo 100% offline + auto-sync) ─
-  const guardarEnSupa = async (tabla, registro) => {
+  const guardarEnSupa = async (tabla, registro, opts = {}) => {
     const uOrg = dbRef.current?.usuario?.org_id;
     const activeOrgId = isUUID(uOrg) ? uOrg : OWNER_ORG_ID;
-    const activeUserId = dbRef.current?.usuario?.id || null;
+    const activeUser = dbRef.current?.usuario || null;
+    const activeUserId = activeUser?.id || null;
     const prep = prepareSupabaseWrite(tabla, registro, activeOrgId);
     const offlineStateRec = prep.isBatch
       ? prep.stateRecord
       : (tabla === "organizacion" ? hydrateOrg(prep.stateRecord) : prep.stateRecord);
 
+    // Capturar versión previa para auditoría automática antes de mutar estado local
+    const prevRecForAudit = (!opts?.skipAudit && !prep.isBatch && isAuditableTable(tabla) && registro?.id)
+      ? (Array.isArray(dbRef.current?.[tabla]) ? dbRef.current[tabla].find(x => x && String(x.id) === String(registro.id)) || null : null)
+      : null;
+
+    const triggerPostSaveAudit = (savedRec) => {
+      if (opts?.skipAudit || prep.isBatch || !isAuditableTable(tabla) || !savedRec) return;
+      try {
+        if (opts?.auditAction) {
+          recordAuditSilently({ tabla, accion: opts.auditAction, record: savedRec, detalles: [], activeOrgId, usuario: activeUser });
+          return;
+        }
+        const { accion, detalles } = computeAuditDiff(tabla, prevRecForAudit, savedRec, dbRef.current);
+        if (prevRecForAudit && detalles.length === 0 && accion === "editar") return;
+        recordAuditSilently({ tabla, accion, record: savedRec, detalles, activeOrgId, usuario: activeUser });
+      } catch (_) {}
+    };
+
     const queueOfflineUpsert = async () => {
       commitLocalUpsert(tabla, offlineStateRec, activeOrgId);
+      triggerPostSaveAudit(offlineStateRec);
       const q = await enqueueOfflineOp({
         org_id: activeOrgId,
         user_id: activeUserId,
@@ -2369,7 +2649,7 @@ export function useSupaState() {
       setPendingSyncCount(q.length);
       setIsOnline(false);
       setEstadoSupa("offline");
-      notifyOfflineSaved("Sin internet: cambio guardado en tu dispositivo. Se subirá automáticamente al reconectar.");
+      notifyOfflineSaved("Guardado sin conexión", "Se subirá automáticamente al volver el internet.");
       return { data: offlineStateRec, error: null, offline: true };
     };
 
@@ -2415,6 +2695,7 @@ export function useSupaState() {
         user_id: activeUserId,
         records: Array.isArray(res.registroParaEstado) ? res.registroParaEstado : [res.registroParaEstado]
       });
+      triggerPostSaveAudit(res.registroParaEstado);
       return { data: res.confirmado, error: null };
     } catch (e) {
       if (isNetworkFailure(e)) {
@@ -2426,14 +2707,40 @@ export function useSupaState() {
     }
   };
 
-  // ── CRUD helper: eliminar en Supabase (con respaldo 100% offline + auto-sync) ─
-  const eliminarDeSupa = async (tabla, id) => {
+  // ── CRUD helper: eliminar en Supabase (con respaldo 100% offline + auto-sync + papelera) ─
+  const eliminarDeSupa = async (tabla, id, opts = {}) => {
     const uOrg = dbRef.current?.usuario?.org_id;
     const activeOrgId = isUUID(uOrg) ? uOrg : OWNER_ORG_ID;
-    const activeUserId = dbRef.current?.usuario?.id || null;
+    const activeUser = dbRef.current?.usuario || null;
+    const activeUserId = activeUser?.id || null;
+
+    const existingBeforeDelete = Array.isArray(dbRef.current?.[tabla])
+      ? dbRef.current[tabla].find(x => x && String(x.id) === String(id)) || null
+      : null;
+
+    const archiveDeletedSilently = () => {
+      try {
+        if (!existingBeforeDelete) return;
+        if (!opts?.permanent && isRecoverableTable(tabla)) {
+          const trashRec = buildTrashRecord({ tabla, existingRec: existingBeforeDelete, orgId: activeOrgId, usuario: activeUser });
+          persistMetaSilently("papelera", trashRec, activeOrgId, activeUserId);
+        }
+        if (!opts?.skipAudit && isAuditableTable(tabla)) {
+          recordAuditSilently({
+            tabla,
+            accion: "eliminar",
+            record: existingBeforeDelete,
+            detalles: [],
+            activeOrgId,
+            usuario: activeUser
+          });
+        }
+      } catch (_) {}
+    };
 
     const queueOfflineDelete = async () => {
       commitLocalDelete(tabla, id, activeOrgId);
+      archiveDeletedSilently();
       const q = await enqueueOfflineOp({
         org_id: activeOrgId,
         user_id: activeUserId,
@@ -2444,7 +2751,7 @@ export function useSupaState() {
       setPendingSyncCount(q.length);
       setIsOnline(false);
       setEstadoSupa("offline");
-      notifyOfflineSaved("Sin internet: eliminación guardada localmente. Se aplicará al reconectar.");
+      notifyOfflineSaved("Eliminación guardada", "Se aplicará automáticamente al volver el internet.");
       return { error: null, offline: true };
     };
 
@@ -2472,6 +2779,7 @@ export function useSupaState() {
         user_id: activeUserId,
         id
       });
+      archiveDeletedSilently();
       return { error: null };
     } catch (e) {
       if (isNetworkFailure(e)) {

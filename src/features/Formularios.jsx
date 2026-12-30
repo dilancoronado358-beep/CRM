@@ -18,6 +18,22 @@ const FIELD_TYPES = [
   { value: "section", label: "Sección", icon: "board" },
 ];
 
+const lblStyle = { fontSize: 11.5, fontWeight: 600, color: T.whiteDim, marginBottom: 4 };
+const addBtnStyle = { padding: "7px 10px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, color: T.white, fontSize: 11.5, fontWeight: 500, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5 };
+
+const getPreviewInputStyle = (A) => ({
+  width: "100%",
+  padding: "8px 10px",
+  background: A.theme === "dark" ? "#18181B" : "#FAFAFA",
+  border: A.theme === "dark" ? "1px solid #27272A" : "1px solid #D4D4D8",
+  borderRadius: Math.min(A.borderRadius ?? 8, 6),
+  fontSize: 13,
+  fontFamily: "inherit",
+  color: "inherit",
+  outline: "none",
+  boxSizing: "border-box"
+});
+
 const DEFAULT_FORM = () => ({
   id: uuid(),
   nombre: "Formulario de Contacto",
@@ -552,19 +568,3 @@ const Section = ({ title, children }) => (
     {children}
   </div>
 );
-
-const lblStyle = { fontSize: 11.5, fontWeight: 600, color: T.whiteDim, marginBottom: 4 };
-const addBtnStyle = { padding: "7px 10px", background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 6, color: T.white, fontSize: 11.5, fontWeight: 500, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 5 };
-
-const getPreviewInputStyle = (A) => ({
-  width: "100%",
-  padding: "8px 10px",
-  background: A.theme === "dark" ? "#18181B" : "#FAFAFA",
-  border: A.theme === "dark" ? "1px solid #27272A" : "1px solid #D4D4D8",
-  borderRadius: Math.min(A.borderRadius ?? 8, 6),
-  fontSize: 13,
-  fontFamily: "inherit",
-  color: "inherit",
-  outline: "none",
-  boxSizing: "border-box"
-});

@@ -2833,65 +2833,81 @@ async function handleChatbotRules(accountId, orgId, msg) {
    ═══════════════════════════════════════════ */
 
 // Función para refrescar tokens de Google/Microsoft
+const lastRefreshErrorByAccount = {};
+
 async function refreshAccessToken(accountId) {
   try {
     const { data: acc, error } = await supabase.from('email_accounts').select('*').eq('id', accountId).single();
-    if (error || !acc || !acc.refresh_token) return null;
+    if (error || !acc || !acc.refresh_token) {
+      lastRefreshErrorByAccount[accountId] = "No existe refresh_token guardado para esta cuenta. Reconecta tu correo.";
+      return null;
+    }
 
     console.log(`🔄 Refrescando token para ${acc.email} (${acc.provider})...`);
     let url = "";
-    let body = {};
+    let attempts = [];
 
     if (acc.provider === 'google') {
       url = "https://oauth2.googleapis.com/token";
-      body = {
+      attempts = [{
         client_id: process.env.GOOGLE_CLIENT_ID,
         client_secret: process.env.GOOGLE_CLIENT_SECRET,
         refresh_token: acc.refresh_token,
         grant_type: 'refresh_token'
-      };
+      }];
     } else if (acc.provider === 'azure') {
       url = `https://login.microsoftonline.com/common/oauth2/v2.0/token`;
-      body = {
+      const base = {
         client_id: process.env.AZURE_CLIENT_ID,
         client_secret: process.env.AZURE_CLIENT_SECRET,
         refresh_token: acc.refresh_token,
-        grant_type: 'refresh_token',
-        scope: 'offline_access Mail.Read Mail.Send Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read'
+        grant_type: 'refresh_token'
       };
+      // 1) Sin scope: Microsoft renueva exactamente los permisos ya consentidos (nunca falla por scopes nuevos)
+      // 2) Fallback con scopes completos / mínimos
+      attempts = [
+        { ...base },
+        { ...base, scope: 'offline_access Mail.Read Mail.Send Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read' },
+        { ...base, scope: 'offline_access Mail.Read Mail.Send User.Read' }
+      ];
     }
 
-    let res;
-    try {
-      res = await axios.post(url, new URLSearchParams(body));
-    } catch (firstErr) {
-      if (acc.provider === 'azure') {
-        body.scope = 'offline_access Mail.Read Mail.Send Calendars.Read User.Read';
+    let res = null;
+    let lastErr = null;
+    for (const body of attempts) {
+      try {
         res = await axios.post(url, new URLSearchParams(body));
-      } else {
-        throw firstErr;
+        if (res?.data?.access_token) break;
+      } catch (err) {
+        lastErr = err;
       }
     }
-    const { access_token, expires_in, refresh_token: newRefreshToken } = res.data;
+    if (!res?.data?.access_token) throw lastErr || new Error("No se recibió access_token");
 
-    if (!access_token) {
-      logFile(`❌ [Refresh] No se recibió access_token para ${accountId}`);
-      return null;
-    }
+    const { access_token, expires_in, refresh_token: newRefreshToken } = res.data;
 
     const updates = {
       access_token,
-      expires_at: new Date(Date.now() + (expires_in * 1000)).toISOString()
+      expires_at: new Date(Date.now() + ((Number(expires_in) || 3500) * 1000)).toISOString()
     };
     if (newRefreshToken) {
       updates.refresh_token = newRefreshToken;
     }
     await supabase.from('email_accounts').update(updates).eq('id', accountId);
+    delete lastRefreshErrorByAccount[accountId];
     logFile(`✅ [Refresh] Token renovado con éxito para ${accountId}`);
     return access_token;
   } catch (e) {
-    const errorMsg = e.response?.data ? JSON.stringify(e.response.data) : e.message;
-    logFile(`❌ Error refrescando token para ${accountId}: ${errorMsg}`);
+    const raw = e.response?.data ? JSON.stringify(e.response.data) : e.message;
+    const desc = e.response?.data?.error_description || e.response?.data?.error || e.message || "";
+    if (/AADSTS7000215|invalid_client/i.test(raw)) {
+      lastRefreshErrorByAccount[accountId] = "Secreto de cliente de Microsoft Azure inválido o vencido en el servidor (AZURE_CLIENT_SECRET).";
+    } else if (/invalid_grant|AADSTS70008|AADSTS50173|AADSTS65001|expired|revoked/i.test(raw)) {
+      lastRefreshErrorByAccount[accountId] = "La sesión de Outlook venció o cambió de permisos. Haz clic en Reconectar cuenta.";
+    } else {
+      lastRefreshErrorByAccount[accountId] = desc ? String(desc).slice(0, 180) : "Authentication failed (expired token)";
+    }
+    logFile(`❌ Error refrescando token para ${accountId}: ${raw}`);
     return null;
   }
 }
@@ -2899,19 +2915,47 @@ async function refreshAccessToken(accountId) {
 async function syncAzureEmails(accountId, acc, log) {
   try {
     let token = acc.access_token;
-    if (acc.expires_at && new Date(acc.expires_at) <= new Date()) {
+    if (!token || (acc.expires_at && new Date(acc.expires_at) <= new Date(Date.now() + 60000))) {
       log(`🔄 [Graph API] Token expirado para ${accountId}. Refrescando...`);
       token = await refreshAccessToken(accountId);
-      if (!token) return { error: "Authentication failed (expired token)" };
+      if (!token) {
+        return {
+          error: lastRefreshErrorByAccount[accountId] || "La sesión de Outlook venció. Haz clic en Reconectar cuenta.",
+          needsReconnect: true,
+          provider: "azure"
+        };
+      }
     }
 
     log(`📂 [Graph API] Obteniendo últimos 50 correos...`);
-    const { data: messagesData } = await axios.get('https://graph.microsoft.com/v1.0/me/messages?$top=50&$orderby=receivedDateTime desc&$select=id,conversationId,subject,bodyPreview,body,from,toRecipients,receivedDateTime,isRead,hasAttachments', {
+    const fetchGraphMsgs = (tk) => axios.get('https://graph.microsoft.com/v1.0/me/messages?$top=50&$orderby=receivedDateTime desc&$select=id,conversationId,subject,bodyPreview,body,from,toRecipients,receivedDateTime,isRead,hasAttachments', {
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${tk}`,
         Prefer: 'outlook.body-content-type="html"'
       }
     });
+
+    let messagesData;
+    try {
+      const resp = await fetchGraphMsgs(token);
+      messagesData = resp.data;
+    } catch (graphErr) {
+      if (graphErr.response?.status === 401) {
+        log(`🔄 [Graph API] HTTP 401 para ${accountId}. Reintentando tras refrescar token...`);
+        const freshToken = await refreshAccessToken(accountId);
+        if (!freshToken) {
+          return {
+            error: lastRefreshErrorByAccount[accountId] || "La sesión de Outlook venció. Haz clic en Reconectar cuenta.",
+            needsReconnect: true,
+            provider: "azure"
+          };
+        }
+        const retryResp = await fetchGraphMsgs(freshToken);
+        messagesData = retryResp.data;
+      } else {
+        throw graphErr;
+      }
+    }
 
     const messages = messagesData.value || [];
     log(`📥 [Graph API] Procesando ${messages.length} correos.`);
@@ -3913,7 +3957,7 @@ app.get('/api/auth/google', (req, res) => {
 });
 
 app.get('/api/auth/azure', (req, res) => {
-  const { userId, orgId } = req.query;
+  const { userId, orgId, reconnect } = req.query;
   if (!userId) return res.status(400).send("Falta userId");
 
   const redirect_uri = `${getOAuthBaseUrl(req)}/api/auth/azure/callback`;
@@ -3925,7 +3969,7 @@ app.get('/api/auth/azure', (req, res) => {
     response_type: 'code',
     redirect_uri,
     response_mode: 'query',
-    prompt: 'select_account',
+    prompt: reconnect ? 'consent' : 'select_account',
     scope: 'offline_access Mail.Read Mail.Send Calendars.ReadWrite OnlineMeetings.ReadWrite User.Read',
     state: JSON.stringify({ userId, orgId })
   };

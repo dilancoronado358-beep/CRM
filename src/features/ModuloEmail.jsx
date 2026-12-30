@@ -116,6 +116,8 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
   const [adjuntosLocal, setAdjuntosLocal] = useState([]);
   const [selectedAccountId, setSelectedAccountId] = useState(db.email_accounts?.[0]?.id || null);
   const [selectedIds, setSelectedIds] = useState([]);
+  const [reconnectNeeded, setReconnectNeeded] = useState(null); // { provider, email, reason }
+  const [syncing, setSyncing] = useState(false);
   const [showConv, setShowConv] = useState(false);
   const [showPreviewCompose, setShowPreviewCompose] = useState(false);
   const [cf, setCf] = useState({ titulo: "", pipeline_id: "", etapa_id: "" });
@@ -259,7 +261,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     setDb(d => ({ ...d, emails: d.emails.filter(e => !ids.includes(e.id)) }));
     try {
       for (const id of ids) {
-        await eliminarDeSupa("emails", { id });
+        await eliminarDeSupa("emails", id);
       }
       toast.success(`${ids.length} correos eliminados.`);
     } catch (e) {
@@ -328,12 +330,44 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
     setShowConv(false);
   };
 
+  useEffect(() => {
+    const onOAuthMsg = async (ev) => {
+      if (ev.data === "oauth_success") {
+        setReconnectNeeded(null);
+        toast.success("Cuenta reconectada correctamente. Sincronizando bandeja...");
+        if (recargar) await recargar();
+      }
+    };
+    window.addEventListener("message", onOAuthMsg);
+    return () => window.removeEventListener("message", onOAuthMsg);
+  }, [recargar]);
+
+  const handleReconnectOAuth = (providerOverride = null) => {
+    const acc = db.email_accounts?.find(a => a.id === selectedAccountId) || db.email_accounts?.[0];
+    const provider = providerOverride || acc?.provider || "azure";
+    if (!["azure", "google"].includes(provider)) {
+      toast.info("Actualiza las credenciales SMTP/IMAP en Configuración.");
+      return;
+    }
+    const API_URL = getApiUrl(db);
+    const userId = db.usuario?.id;
+    const orgId = db.usuario?.org_id || "";
+    if (!userId) return toast.error("No se detectó sesión de usuario.");
+    const url = `${API_URL}/api/auth/${provider}?userId=${encodeURIComponent(userId)}&orgId=${encodeURIComponent(orgId)}&reconnect=1`;
+    const win = window.open(url, "Reconectar Correo", "width=600,height=700");
+    if (!win) {
+      toast.error("Permite las ventanas emergentes (pop-ups) en tu navegador para reconectar tu correo.");
+    }
+  };
+
   const handleSync = async () => {
     const acc = db.email_accounts?.find(a => a.id === selectedAccountId) || db.email_accounts?.[0];
     if (!acc) {
       toast.info("Conecta primero una cuenta de correo en Configuración.");
       return;
     }
+    if (syncing) return;
+    setSyncing(true);
     toast.info(`Sincronizando ${acc.email}...`);
     try {
       const API_URL = getApiUrl(db);
@@ -343,11 +377,21 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
         body: JSON.stringify({ accountId: acc.id })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok || data.error) {
+        const errMsg = data.error || `HTTP ${res.status}`;
+        const isAuthErr = Boolean(data.needsReconnect) || /expired token|authentication failed|invalid_grant|sesi[oó]n.*venci|401|revoked/i.test(errMsg);
+        if (isAuthErr && (acc.provider === "azure" || acc.provider === "google")) {
+          setReconnectNeeded({ provider: acc.provider, email: acc.email, reason: errMsg });
+        }
+        throw new Error(errMsg);
+      }
+      setReconnectNeeded(null);
       if (recargar) await recargar();
       toast.success("Bandeja sincronizada correctamente.");
     } catch (e) {
       toast.error("Error al sincronizar: " + e.message);
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -537,14 +581,40 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
 
       {/* 2. LISTA DE MENSAJES */}
       <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", background: T.bg1 }}>
-        <div style={{ height: 48, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 18px" }}>
+        <div style={{ height: 48, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 18px", gap: 8 }}>
           <div style={{ fontSize: 14, fontWeight: 600, color: T.white, letterSpacing: "-0.01em" }}>
             {carpeta === "entrada" ? "Bandeja de Entrada" : carpeta === "enviados" ? "Enviados" : "Borradores"}
           </div>
-          <button onClick={handleSync} style={{ background: "transparent", border: `1px solid ${T.border}`, borderRadius: 6, padding: "5px 9px", color: T.whiteOff, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 500 }}>
-            <Ico k="refresh" size={13} /> Sincronizar
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {reconnectNeeded && (
+              <button
+                type="button"
+                onClick={() => handleReconnectOAuth(reconnectNeeded.provider)}
+                style={{ background: T.teal, border: "none", borderRadius: 6, padding: "5px 11px", color: T.btnText, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700 }}
+              >
+                <Ico k="key" size={13} /> Reconectar {reconnectNeeded.provider === "azure" ? "Outlook" : "Gmail"}
+              </button>
+            )}
+            <button type="button" onClick={handleSync} disabled={syncing} style={{ background: "transparent", border: `1px solid ${T.border}`, borderRadius: 6, padding: "5px 9px", color: T.whiteOff, cursor: syncing ? "wait" : "pointer", display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 500, opacity: syncing ? 0.65 : 1 }}>
+              <Ico k="refresh" size={13} /> {syncing ? "Sincronizando..." : "Sincronizar"}
+            </button>
+          </div>
         </div>
+
+        {reconnectNeeded && (
+          <div style={{ padding: "10px 18px", background: "rgba(217,119,6,0.10)", borderBottom: `1px solid rgba(217,119,6,0.28)`, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 12, color: T.whiteOff }}>
+              <strong>Token expirado en {reconnectNeeded.email}:</strong> la autorización de {reconnectNeeded.provider === "azure" ? "Microsoft 365 / Outlook" : "Google"} caducó o requiere renovar permisos.
+            </div>
+            <button
+              type="button"
+              onClick={() => handleReconnectOAuth(reconnectNeeded.provider)}
+              style={{ background: "#0F172A", color: "#FFFFFF", border: "none", borderRadius: 6, padding: "6px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+            >
+              Reconectar ahora
+            </button>
+          </div>
+        )}
 
         {/* 2.1 TOOLBAR DE ACCIONES MASIVAS */}
         <div style={{ height: 38, borderBottom: `1px solid ${T.border}`, display: "flex", alignItems: "center", padding: "0 18px", background: selectedIds.length > 0 ? T.bg2 : T.bg0, transition: "background 0.15s" }}>
@@ -760,7 +830,7 @@ export const ModuloEmail = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, carga
               </button>
               <input type="file" id="compose-attach" multiple style={{ display: "none" }} onChange={handleFileChange} />
             </div>
-            <button onClick={redactarIA} style={{ background: `linear-gradient(135deg, ${T.purple}, ${T.teal})`, border: "none", borderRadius: 8, padding: "6px 14px", color: "#fff", fontSize: 11, fontWeight: 800, cursor: "pointer", boxShadow: `0 4px 12px ${T.purple}40`, transition: "all 0.2s" }} onMouseEnter={e => e.currentTarget.style.transform = "scale(1.05)"} onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}>
+            <button onClick={redactarIA} style={{ background: `linear-gradient(135deg, #7C3AED, ${T.teal})`, border: "none", borderRadius: 8, padding: "6px 14px", color: "#fff", fontSize: 11, fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 12px rgba(124,58,237,0.25)", transition: "all 0.2s" }} onMouseEnter={e => e.currentTarget.style.transform = "scale(1.05)"} onMouseLeave={e => e.currentTarget.style.transform = "scale(1)"}>
               ✨ Redactar con IA
             </button>
             {f.cuerpo.trim() && (

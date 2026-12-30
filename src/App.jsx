@@ -46,6 +46,12 @@ import { WidgetWeb } from "./features/WidgetWeb";
 import { TicketsSoporte } from "./features/TicketsSoporte";
 import { ContratosLegales } from "./features/ContratosLegales";
 import { ActivosClientes } from "./features/ActivosClientes";
+import { OrdenesTrabajo } from "./features/OrdenesTrabajo";
+import { AuditoriaRespaldos } from "./features/AuditoriaRespaldos";
+import { Cliente360 } from "./features/Cliente360";
+import { TarjetasDigitales } from "./features/TarjetasDigitales";
+import { CatalogoPublicoAdmin } from "./features/CatalogoPublicoAdmin";
+import { BandejaOmnicanal } from "./features/BandejaOmnicanal";
 import { NotificationCenter } from "./features/NotificationCenter";
 import { DataHygiene } from "./features/DataHygiene";
 import { Login } from "./features/Login";
@@ -62,6 +68,8 @@ import { EncuestaPublica } from "./features/EncuestaPublica";
 import { CobroPublico } from "./features/CobroPublico";
 import { WidgetPublico } from "./features/WidgetPublico";
 import { ContratoPublico } from "./features/ContratoPublico";
+import { TarjetaPublica } from "./features/TarjetaPublica";
+import { CatalogoPublicoVista } from "./features/CatalogoPublicoVista";
 
 // Chatbots y Chat Interno
 import { ChatWhatsApp } from "./features/ChatWhatsApp";
@@ -80,7 +88,10 @@ import { canConfigureLeadSettings } from "./utils/customFields";
 import {
   getAccessibleTeamRooms,
   getRoomDisplayInfo,
-  countTotalUnreadTeamMessages
+  countTotalUnreadTeamMessages,
+  loadReadMap,
+  loadNotifiedTeamMsgIds,
+  markTeamMsgsNotified
 } from "./utils/teamChat";
 import {
   initAudioUnlock,
@@ -608,17 +619,42 @@ export default function App() {
   // Escuchar nuevas notificaciones del CRM en tiempo real (asignaciones, automatizaciones) y avisar con sonido + navegador
   useEffect(() => {
     if (!db.usuario?.id || !Array.isArray(db.notificaciones)) return;
-    const mine = db.notificaciones.filter(n => n && (!n.usuario_id || n.usuario_id === db.usuario.id));
+    if (cargando || cargandoFondo) return;
 
+    const myId = String(db.usuario.id);
+    const mine = db.notificaciones.filter(n => n && (!n.usuario_id || String(n.usuario_id) === myId));
+
+    // Primera pasada tras completar la hidratación inicial: registrar historial sin emitir alertas falsas
     if (seenNotifIdsRef.current === null) {
-      seenNotifIdsRef.current = new Set(mine.map(n => n.id));
+      seenNotifIdsRef.current = new Set(mine.map(n => String(n.id)));
       return;
     }
 
-    const brandNew = mine.filter(n => !n.leida && !seenNotifIdsRef.current.has(n.id));
-    mine.forEach(n => seenNotifIdsRef.current.add(n.id));
+    const nowMs = Date.now();
+    const LIVE_NOTIF_MAX_AGE_MS = 5 * 60 * 1000;
+    let notifiedSet = new Set();
+    const notifStorageKey = `crm_notified_crm_notifs_${myId}`;
+    try {
+      const saved = JSON.parse(localStorage.getItem(notifStorageKey) || "[]");
+      if (Array.isArray(saved)) notifiedSet = new Set(saved.map(String));
+    } catch (_) {}
+
+    const brandNew = [];
+    for (const n of mine) {
+      const nid = String(n.id);
+      if (seenNotifIdsRef.current.has(nid)) continue;
+      seenNotifIdsRef.current.add(nid);
+      if (n.leida || notifiedSet.has(nid)) continue;
+      const ts = new Date(n.creado || 0).getTime();
+      if (!Number.isNaN(ts) && (nowMs - ts) > LIVE_NOTIF_MAX_AGE_MS) continue;
+      brandNew.push(n);
+    }
 
     if (brandNew.length > 0) {
+      try {
+        const merged = Array.from(new Set([...notifiedSet, ...brandNew.map(n => String(n.id))])).slice(-200);
+        localStorage.setItem(notifStorageKey, JSON.stringify(merged));
+      } catch (_) {}
       const prefs = reminderPrefsRef.current || getReminderPrefs(db.usuario);
       if (prefs.alertaNuevasNotif !== false) {
         const latest = brandNew[0];
@@ -632,27 +668,65 @@ export default function App() {
         });
       }
     }
-  }, [db.notificaciones, db.usuario?.id]);
+  }, [db.notificaciones, db.usuario?.id, cargando, cargandoFondo]);
 
   // Escuchar mensajes nuevos del Chat de Equipo (1 a 1 o grupos) y notificar con sonido + navegador
   useEffect(() => {
     if (!db.usuario?.id || !Array.isArray(db.team_chat_messages)) return;
+    // Esperar a que termine la carga inicial (crítica y de fondo) para evitar alertas falsas con mensajes históricos
+    if (cargando || cargandoFondo) return;
+
     const rooms = getAccessibleTeamRooms(db.team_chat_rooms, db.usuario);
     const roomById = new Map(rooms.map(r => [r.id, r]));
     const myId = String(db.usuario.id);
     const accessibleMsgs = db.team_chat_messages.filter(m => m && !m.eliminado && roomById.has(m.room_id));
 
+    // Primera pasada tras hidratar datos: registrar todos los mensajes ya existentes sin disparar toast ni sonido
     if (seenTeamMsgIdsRef.current === null) {
-      seenTeamMsgIdsRef.current = new Set(accessibleMsgs.map(m => m.id));
+      seenTeamMsgIdsRef.current = new Set(accessibleMsgs.map(m => String(m.id)));
       return;
     }
 
-    const incoming = accessibleMsgs.filter(m =>
-      !seenTeamMsgIdsRef.current.has(m.id) && String(m.sender_id || "") !== myId
-    );
-    accessibleMsgs.forEach(m => seenTeamMsgIdsRef.current.add(m.id));
+    const nowMs = Date.now();
+    const LIVE_MSG_MAX_AGE_MS = 5 * 60 * 1000; // Solo alertar en vivo mensajes realmente recientes (<= 5 min)
+    const readMap = loadReadMap(myId);
+    const notifiedIds = loadNotifiedTeamMsgIds(myId);
+
+    let sawNew = false;
+    const incoming = [];
+    for (const m of accessibleMsgs) {
+      const mid = String(m.id);
+      if (seenTeamMsgIdsRef.current.has(mid)) continue;
+      seenTeamMsgIdsRef.current.add(mid);
+      sawNew = true;
+
+      // Ignorar mensajes propios
+      if (String(m.sender_id || "") === myId) continue;
+      // No repetir alertas para mensajes ya notificados antes (incluso tras recargar el navegador)
+      if (notifiedIds.has(mid)) continue;
+
+      const msgTs = new Date(m.creado || 0).getTime();
+      if (Number.isNaN(msgTs)) continue;
+
+      // No notificar si el usuario ya leyó esta sala hasta o después de este mensaje (local o en otro dispositivo)
+      const room = roomById.get(m.room_id);
+      const localReadTs = Number(readMap[m.room_id] || 0);
+      const remoteReadTs = Number(room?.peer_meta?.__read_by?.[myId]?.ts || 0);
+      if (msgTs <= Math.max(localReadTs, remoteReadTs)) continue;
+
+      // No notificar historial antiguo que llega tras una reconexión o carga diferida
+      if ((nowMs - msgTs) > LIVE_MSG_MAX_AGE_MS) continue;
+
+      incoming.push(m);
+    }
+
+    if (sawNew) {
+      setTeamUnreadTick(v => v + 1);
+    }
 
     if (incoming.length > 0) {
+      incoming.sort((a, b) => new Date(a.creado || 0).getTime() - new Date(b.creado || 0).getTime());
+      markTeamMsgsNotified(myId, incoming.map(m => m.id));
       const latest = incoming[incoming.length - 1];
       const viewingSameRoom = modulo === "chat_equipo" && window.__CRM_ACTIVE_TEAM_ROOM__ === latest.room_id && !document.hidden;
       const mentions = Array.isArray(latest.reacciones?.__mentions) ? latest.reacciones.__mentions.map(String) : [];
@@ -663,7 +737,7 @@ export default function App() {
         const roomInfo = getRoomDisplayInfo(room, db.usuario, db.usuariosApp);
         const roomLabel = room?.es_general ? "#General" : roomInfo.title;
         const title = isMentioned
-          ? `📣 ${latest.sender_name || "Compañero"} te mencionó en ${room?.tipo === "group" ? roomLabel : "el chat"}`
+          ? `${latest.sender_name || "Compañero"} te mencionó en ${room?.tipo === "group" ? roomLabel : "el chat"}`
           : room?.tipo === "group"
             ? `${latest.sender_name || "Compañero"} en ${roomLabel}`
             : `Mensaje de ${latest.sender_name || roomInfo.title}`;
@@ -673,7 +747,7 @@ export default function App() {
             ? `Compartió el lead "${latest.deal_ref.titulo}"`
             : latest.adjunto
               ? (latest.adjunto.tipo === "audio"
-                ? `🎙 Envió una nota de voz (${latest.adjunto.duracion || "audio"})`
+                ? `Envió una nota de voz (${latest.adjunto.duracion || "audio"})`
                 : `Envió ${latest.adjunto.tipo === "img" ? "una imagen" : latest.adjunto.nombre}`)
               : "Nuevo mensaje";
 
@@ -700,9 +774,8 @@ export default function App() {
           playNotificationChime(prefs.soundTone || "cristal", vol);
         }
       }
-      setTeamUnreadTick(v => v + 1);
     }
-  }, [db.team_chat_messages, db.team_chat_rooms, db.usuario?.id, modulo]);
+  }, [db.team_chat_messages, db.team_chat_rooms, db.usuario?.id, modulo, cargando, cargandoFondo]);
 
   // Motor de envío automático de Mensajes Programados (WhatsApp y Correo) cada 20 segundos
   useEffect(() => {
@@ -734,6 +807,28 @@ export default function App() {
       for (const item of due) {
         schedInFlightRef.current.add(item.id);
         try {
+          // Cancelación inteligente: si el recordatorio de cobranza corresponde a una cuota/enlace ya pagado o con comprobante subido, omitir
+          if (item.cancel_on_payment && (item.payment_link_id || (item.plan_pago_id && item.cuota_id))) {
+            const linkedPay = item.payment_link_id
+              ? (latestDb.enlaces_cobro || []).find(l => l && l.id === item.payment_link_id)
+              : null;
+            const linkedPlan = item.plan_pago_id
+              ? (latestDb.planes_pago || []).find(p => p && p.id === item.plan_pago_id)
+              : null;
+            const linkedCuota = (linkedPlan?.cuotas || []).find(c => c && c.id === item.cuota_id);
+            const alreadyPaidOrReview =
+              (linkedPay && (linkedPay.estado === "aprobado" || linkedPay.estado === "comprobante_subido")) ||
+              (linkedCuota && linkedCuota.estado === "pagada");
+            if (alreadyPaidOrReview) {
+              await guardarEnSupa("scheduled_messages", {
+                ...item,
+                estado: "cancelado",
+                error_msg: "Cancelado automáticamente porque el pago ya fue recibido o está en revisión"
+              }).catch(() => {});
+              continue;
+            }
+          }
+
           // Cancelación inteligente: si el seguimiento venía de automatización y el lead ya cambió de etapa o se cerró, omitir
           if (item.cancel_on_stage_change && item.deal_id) {
             const linkedDeal = (latestDb.deals || []).find(d => d && d.id === item.deal_id);
@@ -938,6 +1033,14 @@ export default function App() {
     const cTok = hashURL.replace("#/contrato/", "").split("?")[0];
     return <ContratoPublico token={cTok} />;
   }
+  if (hashURL.startsWith("#/card/")) {
+    const cardSlug = hashURL.replace("#/card/", "").split("?")[0];
+    return <TarjetaPublica slug={cardSlug} />;
+  }
+  if (hashURL.startsWith("#/catalogo/")) {
+    const catSlug = hashURL.replace("#/catalogo/", "").split("?")[0];
+    return <CatalogoPublicoVista slug={catSlug} />;
+  }
 
   // Prevención de Crash por Anclas en Landing Pages
   if (hashURL === "#form-section" || hashURL === "#features-section") {
@@ -1020,7 +1123,9 @@ export default function App() {
     { id: "pipeline", label: t("Pipeline (Kanban)"), role: t("Ventas"), comp: Pipeline },
     { id: "deals", label: t("Deals / Oportunidades"), role: t("Ventas"), comp: Deals },
     { id: "proyectos", label: t("Proyectos & Entregas"), role: t("Ventas"), comp: ProyectosEntrega },
+    { id: "ordenes_trabajo", label: t("Órdenes de Trabajo"), role: t("Ventas"), comp: OrdenesTrabajo },
     { id: "contactos", label: t("Directorio Contactos"), role: t("Agenda"), comp: Contactos },
+    { id: "cliente_360", label: t("Expediente 360°"), role: t("Agenda"), comp: Cliente360 },
     { id: "empresas", label: t("Empresas"), role: t("Agenda"), comp: Empresas },
     { id: "actividades", label: t("Registro Actividades"), role: t("Agenda"), comp: Actividades },
     { id: "tareas", label: t("Gestión de Tareas"), role: t("Agenda"), comp: Tareas },
@@ -1032,6 +1137,7 @@ export default function App() {
     { id: "tienda", label: t("Tienda"), role: t("Facturación"), comp: Tienda },
     { id: "facturacion", label: t("Facturación"), role: t("Facturación"), comp: Facturacion },
     { id: "finanzas", label: t("Finanzas & Comisiones"), role: t("Facturación"), comp: Finanzas, adminOnly: true },
+    { id: "inbox_unico", label: t("Bandeja Omnicanal"), role: t("Comunicación"), comp: BandejaOmnicanal },
     { id: "chat_equipo", label: t("Chat de Equipo"), role: t("Comunicación"), comp: ChatEquipo },
     { id: "email", label: t("Bandeja de Correo"), role: t("Comunicación"), comp: ModuloEmail },
     { id: "whatsapp", label: t("WhatsApp"), role: t("Comunicación"), comp: ChatWhatsApp, reqWhatsApp: true },
@@ -1051,8 +1157,11 @@ export default function App() {
     { id: "reportes", label: t("Reportes Analíticos"), role: t("Herramientas"), comp: Reportes },
     { id: "encuestas", label: t("Encuestas & Reseñas"), role: t("Herramientas"), comp: EncuestasNPS },
     { id: "hygiene", label: t("Limpieza de Datos"), role: t("Herramientas"), comp: DataHygiene },
+    { id: "auditoria", label: t("Auditoría & Respaldos"), role: t("Sistema"), comp: AuditoriaRespaldos, adminOnly: true },
     { id: "config", label: t("Configuración"), role: t("Sistema"), comp: Configuracion },
     { id: "formularios", label: t("Form Builder"), role: t("Captación Leads"), comp: Formularios },
+    { id: "tarjetas_digitales", label: t("Tarjetas Digitales QR"), role: t("Captación Leads"), comp: TarjetasDigitales },
+    { id: "catalogo_publico", label: t("Catálogo Público"), role: t("Captación Leads"), comp: CatalogoPublicoAdmin },
     { id: "widget_web", label: t("Widget Web"), role: t("Captación Leads"), comp: WidgetWeb },
     { id: "websites", label: t("Landing Pages"), role: t("Captación Leads"), comp: Websites },
     { id: "soporte", label: t("Soporte ENSING"), role: t("Sistema"), comp: Soporte },
@@ -1174,6 +1283,7 @@ export default function App() {
     }).length;
     return acc + overdue;
   }, 0);
+  const pendingWorkOrdersCount = (db.ordenes_trabajo || []).filter(o => o && (o.estado === "programada" || o.estado === "en_sitio" || o.estado === "pendiente_firma")).length;
   const openTicketsCount = (db.tickets_soporte || []).filter(tk => tk && (tk.estado === "abierto" || tk.estado === "en_progreso")).length;
   const expiringAssetsCount = (db.activos_clientes || []).filter(a => {
     if (!a || a.estado === "cancelado" || !a.fecha_vencimiento) return false;
@@ -1246,11 +1356,11 @@ export default function App() {
                   const act = modulo === m.id;
                   const showLabel = isMobile || menuAbierto;
                   const icons = { 
-                    dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", proyectos: "layers", contactos: "users", empresas: "building", 
-                    actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", contratos: "note", portal_clientes: "link", chat_equipo: "message", email: "mail", whatsapp: "phone", 
+                    dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", proyectos: "layers", ordenes_trabajo: "wrench", contactos: "users", cliente_360: "idcard", empresas: "building", 
+                    actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", contratos: "note", portal_clientes: "link", inbox_unico: "inbox", chat_equipo: "message", email: "mail", whatsapp: "phone", 
                     telegram: "paper-plane", instagram: "camera", facebook: "users", programados: "clock", plantillas: "template", 
                     calendario: "calendar", tickets: "inbox", activos: "lock", documentos: "note", workflows: "var", notas: "note", reportes: "chart", encuestas: "star", 
-                    config: "cog", formularios: "template", widget_web: "chat", websites: "link", playbook: "book", email_sequences: "mail",
+                    auditoria: "shield", config: "cog", formularios: "template", tarjetas_digitales: "qr", catalogo_publico: "store", widget_web: "chat", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
                     tienda: "grid", facturacion: "note", soporte: "mail"
                   };
@@ -1259,6 +1369,7 @@ export default function App() {
                   const showCobrosBadge = m.id === "portal_clientes" && urgentCobrosCount > 0;
                   const showTicketsBadge = m.id === "tickets" && openTicketsCount > 0;
                   const showActivosBadge = m.id === "activos" && expiringAssetsCount > 0;
+                  const showWorkOrdersBadge = m.id === "ordenes_trabajo" && pendingWorkOrdersCount > 0;
                   return (
                     <button key={m.id} onClick={() => { setModulo(m.id); if (isMobile) setMobileMenuOpen(false); }} title={!showLabel ? m.label : undefined}
                       style={{ 
@@ -1290,6 +1401,27 @@ export default function App() {
                       }}>
                       <Ico k={icons[m.id] || "grid"} size={isMobile ? 16 : 14} style={{ color: act ? T.white : T.whiteDim, flexShrink: 0 }} />
                       {showLabel && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left" }}>{m.label}</span>}
+                      {showWorkOrdersBadge && (
+                        <span style={{
+                          minWidth: 18,
+                          height: 18,
+                          padding: "0 5px",
+                          borderRadius: 99,
+                          background: T.teal,
+                          color: T.btnText,
+                          fontSize: 10,
+                          fontWeight: 800,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 3,
+                          right: showLabel ? undefined : 4
+                        }}>
+                          {pendingWorkOrdersCount > 99 ? "99+" : pendingWorkOrdersCount}
+                        </span>
+                      )}
                       {showTeamBadge && (
                         <span style={{
                           minWidth: 18,
@@ -1529,15 +1661,15 @@ export default function App() {
                 <kbd style={{ fontSize: 10, fontFamily: "inherit", fontWeight: 600, color: T.whiteDim, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 4, padding: "1px 5px" }}>Ctrl K</kbd>
               </button>
             )}
-            {(!isOnline || estadoSupa === "offline" || estadoSupa === "sincronizando" || pendingSyncCount > 0) && (
+            {(!isOnline || estadoSupa === "offline" || estadoSupa === "sincronizando" || pendingSyncCount > 0) ? (
               <IndSupa
                 estado={!isOnline ? "offline" : estadoSupa}
                 pendingCount={pendingSyncCount}
                 onSync={() => sincronizarPendientes && sincronizarPendientes({ silent: false })}
-                compact={isMobile}
               />
+            ) : (
+              <Btn variant="secundario" onClick={() => recargar && recargar()} style={{ padding: 6, borderRadius: 6 }} title="Actualizar datos"><Ico k="refresh" size={14} /></Btn>
             )}
-            <Btn variant="secundario" onClick={() => recargar && recargar()} style={{ padding: 6, borderRadius: 6 }} title={pendingSyncCount > 0 ? "Sincronizar pendientes y actualizar" : "Actualizar datos"}><Ico k="refresh" size={14} /></Btn>
             {/* PERFIL DE USUARIO Y DROPDOWN */}
             <div ref={userMenuRef} style={{ position: "relative" }}>
               <div 
@@ -1604,54 +1736,6 @@ export default function App() {
           </div>
         </div>
         </div>
-
-        {/* BANNER DE MODO SIN CONEXIÓN / SINCRONIZACIÓN AUTOMÁTICA */}
-        {(!isOnline || estadoSupa === "offline" || estadoSupa === "sincronizando" || pendingSyncCount > 0) && (
-          <div style={{
-            padding: isMobile ? "8px 12px" : "8px 20px",
-            background: (!isOnline || estadoSupa === "offline") ? "#0F172A" : T.bg1,
-            color: (!isOnline || estadoSupa === "offline") ? "#FFFFFF" : T.white,
-            borderBottom: `1px solid ${(!isOnline || estadoSupa === "offline") ? "#1E293B" : T.border}`,
-            borderLeft: `3px solid ${estadoSupa === "sincronizando" ? T.teal : T.amber}`,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            flexWrap: "wrap",
-            fontSize: 12,
-            flexShrink: 0
-          }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-              <span style={{
-                width: 8,
-                height: 8,
-                borderRadius: "50%",
-                background: estadoSupa === "sincronizando" ? "#10B981" : "#F59E0B",
-                flexShrink: 0,
-                animation: estadoSupa === "sincronizando" ? "pulse 1s infinite" : undefined
-              }} />
-              <span style={{ lineHeight: 1.4 }}>
-                {estadoSupa === "sincronizando" ? (
-                  <><strong>Sincronizando cambios...</strong> Subiendo {pendingSyncCount} cambio{pendingSyncCount === 1 ? "" : "s"} pendiente{pendingSyncCount === 1 ? "" : "s"} a la nube.</>
-                ) : (!isOnline || estadoSupa === "offline") ? (
-                  <>
-                    <strong>Modo sin conexión activo.</strong> Puedes consultar, crear y editar normalmente
-                    {pendingSyncCount > 0
-                      ? ` · ${pendingSyncCount} cambio${pendingSyncCount === 1 ? "" : "s"} guardado${pendingSyncCount === 1 ? "" : "s"} localmente (se subirán automáticamente al volver el internet).`
-                      : " · Tus cambios se guardarán y subirán automáticamente al reconectar."}
-                  </>
-                ) : (
-                  <><strong>{pendingSyncCount} cambio{pendingSyncCount === 1 ? "" : "s"} pendiente{pendingSyncCount === 1 ? "" : "s"}</strong> guardado{pendingSyncCount === 1 ? "" : "s"} sin conexión listo{pendingSyncCount === 1 ? "" : "s"} para subir.</>
-                )}
-              </span>
-            </div>
-            {isOnline && estadoSupa !== "offline" && estadoSupa !== "sincronizando" && pendingSyncCount > 0 && (
-              <Btn size="sm" onClick={() => sincronizarPendientes && sincronizarPendientes({ silent: false })} style={{ height: 26, fontSize: 11 }}>
-                <Ico k="refresh" size={11} /> Sincronizar ahora
-              </Btn>
-            )}
-          </div>
-        )}
 
         {/* BANNER DE PRUEBA / SUSCRIPCIÓN / RENOVACIÓN */}
         {orgActiva && orgAccess && (

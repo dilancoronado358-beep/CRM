@@ -33,7 +33,7 @@ const daysUntil = (ymd) => {
 };
 
 export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
-  const [tab, setTab] = useState("portales"); // "portales" | "cobros" | "enlaces" | "planes"
+  const [tab, setTab] = useState("portales"); // "portales" | "cobros" | "enlaces" | "planes" | "cobranza"
   const [showPortalModal, setShowPortalModal] = useState(false);
   const [editPortalId, setEditPortalId] = useState(null);
   const [showCobroModal, setShowCobroModal] = useState(false);
@@ -48,6 +48,12 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const [sendingWa, setSendingWa] = useState(false);
   const [savingAction, setSavingAction] = useState(false);
   const [cleaningDupPortals, setCleaningDupPortals] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [linkEstadoFilter, setLinkEstadoFilter] = useState("todos");
+  const [linkClienteFilter, setLinkClienteFilter] = useState("todos");
+  const [moraBucket, setMoraBucket] = useState("todos");
+  const [autoRemModal, setAutoRemModal] = useState(null);
+  const [schedulingRem, setSchedulingRem] = useState(false);
   const savingRef = useRef(false);
 
   const planes = useMemo(
@@ -118,10 +124,55 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   );
   const [bankForm, setBankForm] = useState(DEFAULT_BANK_DETAILS);
 
-  const payLinks = useMemo(
-    () => (db.enlaces_cobro || []).slice().sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0)),
-    [db.enlaces_cobro]
-  );
+  const payLinks = useMemo(() => {
+    const raw = (db.enlaces_cobro || []).slice();
+    const getCuotaOrder = (p) => {
+      const c = String(p?.concepto || "");
+      const mConcept = c.match(/cuota\s*#?\s*(\d+)/i);
+      if (mConcept) return parseInt(mConcept[1], 10);
+      const mId = String(p?.cuota_id || "").match(/^q(\d+)_/i);
+      if (mId) return parseInt(mId[1], 10);
+      if (/anticipo/i.test(c)) return 1;
+      if (/hito|avance/i.test(c)) return 2;
+      if (/saldo|liquidaci[oó]n|final/i.test(c)) return 99;
+      return 9999;
+    };
+    const getGroupKey = (p) => {
+      if (p?.plan_pago_id) return `plan:${p.plan_pago_id}`;
+      const c = String(p?.concepto || "");
+      if (c.includes("—") || /cuota\s*#?\s*\d+/i.test(c)) {
+        const base = c.split("—")[0].replace(/cuota\s*#?\s*\d+(\s*de\s*\d+)?/i, "").trim().toLowerCase();
+        return `grp:${String(p?.cliente_nombre || "").trim().toLowerCase()}|${base}`;
+      }
+      return `single:${p?.id || ""}`;
+    };
+
+    // Fecha más reciente de cada grupo/plan para mantener los planes nuevos arriba
+    const groupLatestTs = new Map();
+    raw.forEach(p => {
+      const gk = getGroupKey(p);
+      const ts = new Date(p?.creado || 0).getTime() || 0;
+      groupLatestTs.set(gk, Math.max(groupLatestTs.get(gk) || 0, ts));
+    });
+
+    return raw.sort((a, b) => {
+      const gkA = getGroupKey(a);
+      const gkB = getGroupKey(b);
+      if (gkA === gkB) {
+        // Dentro del mismo plan/cuotas: orden estricto Cuota 1 -> 2 -> 3 -> 4 y fecha vencimiento ascendente
+        const ordA = getCuotaOrder(a);
+        const ordB = getCuotaOrder(b);
+        if (ordA !== ordB) return ordA - ordB;
+        const dueA = a?.fecha_vencimiento ? new Date(String(a.fecha_vencimiento).slice(0, 10) + "T00:00:00").getTime() : Number.MAX_SAFE_INTEGER;
+        const dueB = b?.fecha_vencimiento ? new Date(String(b.fecha_vencimiento).slice(0, 10) + "T00:00:00").getTime() : Number.MAX_SAFE_INTEGER;
+        if (dueA !== dueB) return dueA - dueB;
+        return String(a?.concepto || "").localeCompare(String(b?.concepto || ""));
+      }
+      const tsDiff = (groupLatestTs.get(gkB) || 0) - (groupLatestTs.get(gkA) || 0);
+      if (tsDiff !== 0) return tsDiff;
+      return gkA.localeCompare(gkB);
+    });
+  }, [db.enlaces_cobro]);
   const pendingReceiptsCount = useMemo(
     () => payLinks.filter(p => p.estado === "comprobante_subido").length,
     [payLinks]
@@ -132,6 +183,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     deal_id: "",
     cobro_recurrente_id: "",
     cliente_nombre: "",
+    cliente_cedula: "",
     cliente_telefono: "",
     cliente_email: "",
     concepto: "",
@@ -153,6 +205,226 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     () => (db.cobros_recurrentes || []).slice().sort((a, b) => daysUntil(a.proximo_cobro) - daysUntil(b.proximo_cobro)),
     [db.cobros_recurrentes]
   );
+
+  // Helper: resolver cédula/RUC, teléfono, empresa y texto completo buscable desde el registro, Contacto o Deal vinculado
+  const getClientMeta = (rec) => {
+    if (!rec) return { cedula: "", haystack: "" };
+    const nameLow = String(rec.cliente_nombre || "").trim().toLowerCase();
+    const ct = (db.contactos || []).find(c =>
+      (rec.contacto_id && c.id === rec.contacto_id) ||
+      (nameLow && String(c.nombre || "").trim().toLowerCase() === nameLow)
+    ) || null;
+    const dl = (db.deals || []).find(d =>
+      (rec.deal_id && d.id === rec.deal_id) ||
+      (ct?.id && d.contacto_id === ct.id)
+    ) || null;
+
+    const findCedulaInObj = (obj) => {
+      if (!obj || typeof obj !== "object") return "";
+      for (const [k, v] of Object.entries(obj)) {
+        if (v && /ced|ruc|dni|ident|nit|doc/i.test(k)) return String(v).trim();
+      }
+      return "";
+    };
+
+    const cedula = String(
+      rec.cliente_cedula ||
+      ct?.cedula || ct?.ruc || ct?.ci || ct?.identificacion || ct?.nit ||
+      findCedulaInObj(ct?.custom_fields) ||
+      findCedulaInObj(dl?.custom_fields) ||
+      ""
+    ).trim();
+
+    const extraCustomVals = [
+      ...Object.values(ct?.custom_fields || {}),
+      ...Object.values(dl?.custom_fields || {})
+    ].filter(v => v != null && typeof v !== "object").map(String);
+
+    const haystack = [
+      rec.cliente_nombre,
+      cedula,
+      rec.cliente_telefono,
+      ct?.telefono,
+      rec.cliente_email,
+      ct?.email,
+      ct?.empresa,
+      rec.concepto,
+      rec.proyecto_titulo,
+      rec.comprobante_referencia,
+      rec.token,
+      rec.monto != null ? String(rec.monto) : "",
+      ...extraCustomVals
+    ].filter(Boolean).join(" ").toLowerCase();
+
+    return { cedula, haystack };
+  };
+
+  const uniquePayLinkClients = useMemo(() => {
+    const names = new Set();
+    payLinks.forEach(p => {
+      const n = String(p.cliente_nombre || "").trim();
+      if (n) names.add(n);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [payLinks]);
+
+  const payLinkCounts = useMemo(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const counts = { todos: payLinks.length, pendiente: 0, comprobante_subido: 0, aprobado: 0, rechazado: 0, vencido: 0 };
+    payLinks.forEach(p => {
+      const st = p.estado || "pendiente";
+      if (st in counts) counts[st]++;
+      if (st !== "aprobado" && p.fecha_vencimiento && String(p.fecha_vencimiento).slice(0, 10) < todayStr) {
+        counts.vencido++;
+      }
+    });
+    return counts;
+  }, [payLinks]);
+
+  const filteredPayLinks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const todayStr = new Date().toISOString().slice(0, 10);
+    return payLinks.filter(pl => {
+      const st = pl.estado || "pendiente";
+      if (linkClienteFilter !== "todos" && String(pl.cliente_nombre || "").trim() !== linkClienteFilter) return false;
+      if (linkEstadoFilter === "vencido") {
+        if (st === "aprobado" || !pl.fecha_vencimiento || String(pl.fecha_vencimiento).slice(0, 10) >= todayStr) return false;
+      } else if (linkEstadoFilter !== "todos" && st !== linkEstadoFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return getClientMeta(pl).haystack.includes(q);
+    });
+  }, [payLinks, searchQuery, linkEstadoFilter, linkClienteFilter, db.contactos, db.deals]);
+
+  const filteredPortals = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return portals;
+    return portals.filter(pt => getClientMeta(pt).haystack.includes(q));
+  }, [portals, searchQuery, db.contactos, db.deals]);
+
+  const filteredPlanes = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return planes;
+    return planes.filter(pl => getClientMeta(pl).haystack.includes(q));
+  }, [planes, searchQuery, db.contactos, db.deals]);
+
+  const filteredCobros = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return cobros;
+    return cobros.filter(cb => getClientMeta(cb).haystack.includes(q));
+  }, [cobros, searchQuery, db.contactos, db.deals]);
+
+  // Cartera consolidada por cobrar (Enlaces de cobro pendientes + cuotas sin enlace generado)
+  const pendingScheduledReminders = useMemo(
+    () => (db.scheduled_messages || []).filter(m => m && m.estado === "pendiente" && m.cancel_on_payment),
+    [db.scheduled_messages]
+  );
+
+  const carteraItems = useMemo(() => {
+    const items = [];
+    const coveredPlanCuotas = new Set();
+
+    const classifyBucket = (dias) => {
+      if (dias < -30) return "mora_30_plus";
+      if (dias < -15) return "mora_16_30";
+      if (dias < 0) return "mora_1_15";
+      if (dias <= 3) return "por_vencer";
+      return "al_dia";
+    };
+
+    payLinks.forEach(pl => {
+      if (!pl || pl.estado === "aprobado") return;
+      if (pl.plan_pago_id && pl.cuota_id) {
+        coveredPlanCuotas.add(`${pl.plan_pago_id}::${pl.cuota_id}`);
+      }
+      const dias = daysUntil(pl.fecha_vencimiento);
+      const schedCount = pendingScheduledReminders.filter(m =>
+        m.payment_link_id === pl.id || (pl.plan_pago_id && pl.cuota_id && m.plan_pago_id === pl.plan_pago_id && m.cuota_id === pl.cuota_id)
+      ).length;
+      const planRef = pl.plan_pago_id ? planes.find(x => x.id === pl.plan_pago_id) : null;
+      items.push({
+        key: `plk:${pl.id}`,
+        source: "enlace",
+        enlace: pl,
+        plan: planRef,
+        cuota: planRef?.cuotas?.find(c => c.id === pl.cuota_id) || null,
+        cliente_nombre: pl.cliente_nombre || "Cliente",
+        cliente_cedula: getClientMeta(pl).cedula,
+        cliente_telefono: pl.cliente_telefono || "",
+        cliente_email: pl.cliente_email || "",
+        concepto: pl.concepto || "Cobro pendiente",
+        monto: Number(pl.monto) || 0,
+        fecha_vencimiento: pl.fecha_vencimiento || "",
+        estado: pl.estado || "pendiente",
+        dias,
+        bucket: classifyBucket(dias),
+        schedCount,
+        haystack: getClientMeta(pl).haystack
+      });
+    });
+
+    planes.forEach(plan => {
+      (plan.cuotas || []).forEach(c => {
+        if (!c || c.estado === "pagada") return;
+        if (coveredPlanCuotas.has(`${plan.id}::${c.id}`)) return;
+        const dias = daysUntil(c.fecha_vencimiento);
+        const schedCount = pendingScheduledReminders.filter(m =>
+          m.plan_pago_id === plan.id && m.cuota_id === c.id
+        ).length;
+        const meta = getClientMeta({ ...plan, concepto: `${plan.concepto} — ${c.descripcion}`, monto: c.monto });
+        items.push({
+          key: `cuota:${plan.id}:${c.id}`,
+          source: "cuota",
+          enlace: null,
+          plan,
+          cuota: c,
+          cliente_nombre: plan.cliente_nombre || "Cliente",
+          cliente_cedula: meta.cedula,
+          cliente_telefono: plan.cliente_telefono || "",
+          cliente_email: plan.cliente_email || "",
+          concepto: `${plan.concepto} — ${c.descripcion}`,
+          monto: Number(c.monto) || 0,
+          fecha_vencimiento: c.fecha_vencimiento || "",
+          estado: "pendiente",
+          dias,
+          bucket: classifyBucket(dias),
+          schedCount,
+          haystack: meta.haystack
+        });
+      });
+    });
+
+    return items.sort((a, b) => a.dias - b.dias);
+  }, [payLinks, planes, pendingScheduledReminders, db.contactos, db.deals]);
+
+  const carteraStats = useMemo(() => {
+    const sum = (list) => list.reduce((s, x) => s + (Number(x.monto) || 0), 0);
+    const porVencer = carteraItems.filter(x => x.bucket === "por_vencer");
+    const mora1_15 = carteraItems.filter(x => x.bucket === "mora_1_15");
+    const mora16_30 = carteraItems.filter(x => x.bucket === "mora_16_30");
+    const mora30 = carteraItems.filter(x => x.bucket === "mora_30_plus");
+    const alDia = carteraItems.filter(x => x.bucket === "al_dia");
+    return {
+      totalCount: carteraItems.length,
+      totalMonto: sum(carteraItems),
+      overdueCount: mora1_15.length + mora16_30.length + mora30.length,
+      porVencer: { count: porVencer.length, monto: sum(porVencer) },
+      mora1_15: { count: mora1_15.length, monto: sum(mora1_15) },
+      mora16_30: { count: mora16_30.length, monto: sum(mora16_30) },
+      mora30: { count: mora30.length, monto: sum(mora30) },
+      alDia: { count: alDia.length, monto: sum(alDia) }
+    };
+  }, [carteraItems]);
+
+  const filteredCartera = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return carteraItems.filter(item => {
+      if (moraBucket !== "todos" && item.bucket !== moraBucket) return false;
+      if (q && !item.haystack.includes(q)) return false;
+      return true;
+    });
+  }, [carteraItems, moraBucket, searchQuery]);
 
   const defaultPortalForm = () => ({
     deal_id: "",
@@ -401,6 +673,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       deal_id: prefill.deal_id || "",
       cobro_recurrente_id: prefill.cobro_recurrente_id || "",
       cliente_nombre: prefill.cliente_nombre || "",
+      cliente_cedula: prefill.cliente_cedula || "",
       cliente_telefono: prefill.cliente_telefono || "",
       cliente_email: prefill.cliente_email || "",
       concepto: prefill.concepto || "",
@@ -426,6 +699,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         deal_id: plForm.deal_id || null,
         cobro_recurrente_id: plForm.cobro_recurrente_id || null,
         cliente_nombre: plForm.cliente_nombre.trim(),
+        cliente_cedula: (plForm.cliente_cedula || "").trim(),
         cliente_telefono: plForm.cliente_telefono.trim(),
         cliente_email: plForm.cliente_email.trim(),
         concepto: plForm.concepto.trim(),
@@ -743,6 +1017,173 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     });
   };
 
+  const abrirProgramarRecordatorios = ({ tipo = "plan", plan = null, item = null }) => {
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    const emailAccs = db.email_accounts || [];
+    const activeEmail = emailAccs.find(a => a.active) || emailAccs[0];
+    const cliente = tipo === "plan" ? plan?.cliente_nombre : item?.cliente_nombre;
+    const tel = tipo === "plan" ? plan?.cliente_telefono : item?.cliente_telefono;
+    const mail = tipo === "plan" ? plan?.cliente_email : item?.cliente_email;
+    setAutoRemModal({
+      tipo,
+      plan,
+      item,
+      cliente: cliente || "Cliente",
+      canal: tel ? "whatsapp" : "email",
+      accountId: tel ? (activeWa?.id || "") : (activeEmail?.id || ""),
+      destino: tel || mail || "",
+      hora: "09:00",
+      antes3: true,
+      mismoDia: true,
+      despues3: true
+    });
+  };
+
+  const confirmarProgramarRecordatorios = async () => {
+    if (!autoRemModal || schedulingRem) return;
+    const offsets = [];
+    if (autoRemModal.antes3) offsets.push({ days: -3, tag: "prev3", label: "3 días antes" });
+    if (autoRemModal.mismoDia) offsets.push({ days: 0, tag: "due0", label: "día de vencimiento" });
+    if (autoRemModal.despues3) offsets.push({ days: 3, tag: "post3", label: "3 días después" });
+    if (offsets.length === 0) return sileo.error("Selecciona al menos una regla de recordatorio.");
+    if (!String(autoRemModal.destino || "").trim()) {
+      return sileo.error(autoRemModal.canal === "whatsapp" ? "Indica el número de WhatsApp destino." : "Indica el correo electrónico destino.");
+    }
+
+    setSchedulingRem(true);
+    try {
+      // Construir lista de cuotas / cobros objetivo
+      const targets = [];
+      if (autoRemModal.tipo === "plan" && autoRemModal.plan) {
+        const pl = autoRemModal.plan;
+        for (const c of pl.cuotas || []) {
+          if (!c || c.estado === "pagada" || !c.fecha_vencimiento) continue;
+          const tok = await asegurarLinkParaCuota(pl, c);
+          const linkObj = (db.enlaces_cobro || []).find(l => l.token === tok || l.id === c.enlace_cobro_id);
+          targets.push({
+            payment_link_id: linkObj?.id || c.enlace_cobro_id || null,
+            plan_pago_id: pl.id,
+            cuota_id: c.id,
+            deal_id: pl.deal_id || null,
+            contacto_id: pl.contacto_id || null,
+            cliente_nombre: pl.cliente_nombre,
+            concepto: `${pl.concepto} — ${c.descripcion}`,
+            monto: Number(c.monto) || 0,
+            fecha_vencimiento: c.fecha_vencimiento,
+            url: buildCobroLink(tok)
+          });
+        }
+      } else if (autoRemModal.item) {
+        const it = autoRemModal.item;
+        let url = "";
+        let linkId = it.enlace?.id || null;
+        if (it.enlace) {
+          url = buildCobroLink(it.enlace.token || it.enlace.id);
+        } else if (it.plan && it.cuota) {
+          const tok = await asegurarLinkParaCuota(it.plan, it.cuota);
+          url = buildCobroLink(tok);
+          linkId = it.cuota.enlace_cobro_id || null;
+        }
+        if (it.fecha_vencimiento) {
+          targets.push({
+            payment_link_id: linkId,
+            plan_pago_id: it.plan?.id || null,
+            cuota_id: it.cuota?.id || null,
+            deal_id: it.enlace?.deal_id || it.plan?.deal_id || null,
+            contacto_id: it.enlace?.contacto_id || it.plan?.contacto_id || null,
+            cliente_nombre: it.cliente_nombre,
+            concepto: it.concepto,
+            monto: it.monto,
+            fecha_vencimiento: it.fecha_vencimiento,
+            url
+          });
+        }
+      }
+
+      if (targets.length === 0) {
+        sileo.info("No hay cuotas pendientes con fecha de vencimiento para programar.");
+        setAutoRemModal(null);
+        return;
+      }
+
+      const existingKeys = new Set(
+        (db.scheduled_messages || [])
+          .filter(m => m && m.estado === "pendiente" && m.cobranza_key)
+          .map(m => m.cobranza_key)
+      );
+
+      const [hh, mm] = String(autoRemModal.hora || "09:00").split(":").map(Number);
+      const nowMs = Date.now();
+      const batch = [];
+
+      for (const t of targets) {
+        const dueBase = new Date(String(t.fecha_vencimiento).slice(0, 10) + "T12:00:00");
+        if (Number.isNaN(dueBase.getTime())) continue;
+
+        for (const off of offsets) {
+          const targetDate = new Date(dueBase);
+          targetDate.setDate(targetDate.getDate() + off.days);
+          targetDate.setHours(Number.isFinite(hh) ? hh : 9, Number.isFinite(mm) ? mm : 0, 0, 0);
+
+          // Si ya pasó la fecha pero la cuota ya está vencida y es el aviso post-vencimiento, agendarlo para hoy + 10 min
+          if (targetDate.getTime() < nowMs - 60000) {
+            if (off.days > 0 && daysUntil(t.fecha_vencimiento) < 0) {
+              targetDate.setTime(nowMs + 10 * 60000);
+            } else {
+              continue;
+            }
+          }
+
+          const cobKey = `${t.payment_link_id || `${t.plan_pago_id}_${t.cuota_id}`}_${off.tag}`;
+          if (existingKeys.has(cobKey)) continue;
+          existingKeys.add(cobKey);
+
+          const texto = off.days < 0
+            ? `Estimado/a ${t.cliente_nombre}, le recordamos cordialmente que su pago por ${t.concepto} (${money(t.monto)}) vence el ${fdate(t.fecha_vencimiento)}.\n\nPuede consultar los datos bancarios y subir su comprobante aquí:\n${t.url}\n\nAtentamente, ${orgName}.`
+            : off.days === 0
+              ? `Estimado/a ${t.cliente_nombre}, hoy (${fdate(t.fecha_vencimiento)}) vence su cuota correspondiente a ${t.concepto} por ${money(t.monto)}.\n\nAdjunte su comprobante de transferencia en el siguiente enlace para recibir su recibo oficial:\n${t.url}\n\nAtentamente, ${orgName}.`
+              : `Estimado/a ${t.cliente_nombre}, registramos un saldo vencido correspondiente a ${t.concepto} por ${money(t.monto)} (vencimiento: ${fdate(t.fecha_vencimiento)}).\n\nLe agradecemos regularizar su pago y registrar su comprobante en el siguiente enlace:\n${t.url}\n\nAtentamente, ${orgName}.`;
+
+          batch.push({
+            id: "sch_" + uid() + "_" + batch.length,
+            canal: autoRemModal.canal,
+            account_id: autoRemModal.accountId || null,
+            destino: String(autoRemModal.destino).trim(),
+            contacto_id: t.contacto_id,
+            contacto_nombre: t.cliente_nombre,
+            deal_id: t.deal_id,
+            asunto: `Recordatorio de pago: ${t.concepto}`,
+            mensaje: texto,
+            programado_para: targetDate.toISOString(),
+            estado: "pendiente",
+            cancel_on_payment: true,
+            payment_link_id: t.payment_link_id,
+            plan_pago_id: t.plan_pago_id,
+            cuota_id: t.cuota_id,
+            cobranza_key: cobKey,
+            creado_por_id: db.usuario?.id || null,
+            creado_por_nombre: db.usuario?.name || "Sistema",
+            creado: new Date().toISOString()
+          });
+        }
+      }
+
+      if (batch.length === 0) {
+        sileo.info("Todos los recordatorios aplicables ya estaban programados o sus fechas ya pasaron.");
+        setAutoRemModal(null);
+        return;
+      }
+
+      const { error } = await guardarEnSupa("scheduled_messages", batch);
+      if (!error) {
+        sileo.success(`${batch.length} recordatorio(s) de cobro programados con cancelación automática al pagar`);
+        setAutoRemModal(null);
+      }
+    } finally {
+      setSchedulingRem(false);
+    }
+  };
+
   // --- ENVIAR POR WHATSAPP (CON CONFIRMACIÓN) ---
   const abrirWaPortal = (pt) => {
     const url = buildPortalLink(pt.token || pt.id);
@@ -838,8 +1279,9 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         {[
           { id: "portales", label: `Portales de Clientes (${portals.length})`, icon: "link" },
           { id: "planes", label: `Planes de Pago / Cuotas (${planes.length})`, icon: "layers" },
+          { id: "cobranza", label: `Cobranza & Morosidad (${carteraStats.totalCount})`, icon: "clock", badge: carteraStats.overdueCount, badgeText: "vencidas" },
           { id: "cobros", label: `Cobros Recurrentes (${cobros.filter(c => c.estado === "activo").length})`, icon: "calendar" },
-          { id: "enlaces", label: `Enlaces de Cobro (${payLinks.length})`, icon: "credit-card", badge: pendingReceiptsCount }
+          { id: "enlaces", label: `Enlaces de Cobro (${payLinks.length})`, icon: "credit-card", badge: pendingReceiptsCount, badgeText: "por aprobar" }
         ].map(t => (
           <button
             key={t.id}
@@ -856,7 +1298,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             <Ico k={t.icon} size={13} /> {t.label}
             {t.badge > 0 && (
               <span style={{ padding: "1px 6px", borderRadius: 99, background: "#DC2626", color: "#FFFFFF", fontSize: 10, fontWeight: 800 }}>
-                {t.badge} por aprobar
+                {t.badge} {t.badgeText || ""}
               </span>
             )}
           </button>
@@ -897,6 +1339,22 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
           </Tarjeta>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ flex: 1, minWidth: 220, position: "relative" }}>
+              <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
+              <Inp
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Buscar portal por cliente, cédula/RUC, proyecto o teléfono..."
+                style={{ paddingLeft: 32, paddingRight: searchQuery ? 30 : 11 }}
+              />
+              {searchQuery && (
+                <button type="button" onClick={() => setSearchQuery("")} style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 2 }}>
+                  <Ico k="x" size={13} />
+                </button>
+              )}
+            </div>
+          </div>
           {dupPortals.length > 0 && eliminarDeSupa && (
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "10px 14px", borderRadius: 6, background: "rgba(185,28,28,0.06)", border: "1px solid rgba(185,28,28,0.22)", flexWrap: "wrap" }}>
               <span style={{ fontSize: 12.5, color: T.whiteOff }}>Se detectaron <strong>{dupPortals.length}</strong> portales duplicados para el mismo cliente/proyecto.</span>
@@ -905,8 +1363,13 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               </Btn>
             </div>
           )}
+          {filteredPortals.length === 0 ? (
+            <Tarjeta style={{ padding: 28, textAlign: "center" }}>
+              <Vacio text={`No se encontraron portales para "${searchQuery}".`} />
+            </Tarjeta>
+          ) : (
           <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
-            {portals.map(pt => {
+            {filteredPortals.map(pt => {
               const dl = (db.deals || []).find(d => d.id === pt.deal_id);
               const pl = dl ? (db.pipelines || []).find(p => p.id === dl.pipeline_id) : null;
               const stage = pl?.etapas?.find(e => e.id === dl?.etapa_id);
@@ -956,6 +1419,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               );
             })}
           </div>
+          )}
           </div>
         );
       })()}
@@ -986,7 +1450,26 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             </Tarjeta>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {cobros.map(cb => {
+              <div style={{ position: "relative" }}>
+                <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
+                <Inp
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="Buscar cobro recurrente por cliente, cédula/RUC, concepto o teléfono..."
+                  style={{ paddingLeft: 32, paddingRight: searchQuery ? 30 : 11 }}
+                />
+                {searchQuery && (
+                  <button type="button" onClick={() => setSearchQuery("")} style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 2 }}>
+                    <Ico k="x" size={13} />
+                  </button>
+                )}
+              </div>
+              {filteredCobros.length === 0 && (
+                <Tarjeta style={{ padding: 28, textAlign: "center" }}>
+                  <Vacio text={`No se encontraron cobros recurrentes para "${searchQuery}".`} />
+                </Tarjeta>
+              )}
+              {filteredCobros.map(cb => {
                 const d = daysUntil(cb.proximo_cobro);
                 const pausado = cb.estado !== "activo";
                 const badge = pausado
@@ -1122,8 +1605,103 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               </div>
             </Tarjeta>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {payLinks.map(pl => {
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {/* BUSCADOR Y FILTROS DE ENLACES DE COBRO */}
+              <Tarjeta style={{ padding: "12px 14px", background: T.bg1, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 10, alignItems: "center" }}>
+                  <div style={{ position: "relative" }}>
+                    <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
+                    <Inp
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      placeholder="Buscar por cliente, cédula/RUC, concepto, teléfono o ref..."
+                      style={{ paddingLeft: 32, paddingRight: searchQuery ? 30 : 11 }}
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        title="Limpiar búsqueda"
+                        style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 2 }}
+                      >
+                        <Ico k="x" size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <Sel value={linkClienteFilter} onChange={e => setLinkClienteFilter(e.target.value)}>
+                    <option value="todos">Todos los clientes ({uniquePayLinkClients.length})</option>
+                    {uniquePayLinkClients.map(name => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </Sel>
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {[
+                      { id: "todos", label: `Todos (${payLinkCounts.todos})` },
+                      { id: "pendiente", label: `Pendientes (${payLinkCounts.pendiente})` },
+                      { id: "comprobante_subido", label: `Por aprobar (${payLinkCounts.comprobante_subido})`, highlight: payLinkCounts.comprobante_subido > 0 },
+                      { id: "aprobado", label: `Aprobados (${payLinkCounts.aprobado})` },
+                      { id: "rechazado", label: `Rechazados (${payLinkCounts.rechazado})` },
+                      { id: "vencido", label: `Vencidos (${payLinkCounts.vencido})` }
+                    ].map(f => {
+                      const active = linkEstadoFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setLinkEstadoFilter(f.id)}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: 5,
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            fontFamily: "inherit",
+                            background: active ? T.teal : (f.highlight ? T.amberS : T.bg0),
+                            color: active ? T.btnText : (f.highlight ? T.amber : T.whiteOff),
+                            border: `1px solid ${active ? T.teal : (f.highlight ? T.amber : T.border)}`
+                          }}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(searchQuery || linkEstadoFilter !== "todos" || linkClienteFilter !== "todos") && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11.5, color: T.whiteDim }}>
+                      <span>
+                        Mostrando <strong style={{ color: T.white }}>{filteredPayLinks.length}</strong> de {payLinks.length} · Total:{" "}
+                        <strong style={{ color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                          {money(filteredPayLinks.reduce((s, x) => s + (Number(x.monto) || 0), 0))}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => { setSearchQuery(""); setLinkEstadoFilter("todos"); setLinkClienteFilter("todos"); }}
+                        style={{ background: "none", border: "none", color: T.teal, fontSize: 11.5, fontWeight: 700, cursor: "pointer", padding: 0, fontFamily: "inherit", textDecoration: "underline" }}
+                      >
+                        Limpiar filtros
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </Tarjeta>
+
+              {filteredPayLinks.length === 0 ? (
+                <Tarjeta style={{ padding: 32, textAlign: "center" }}>
+                  <Vacio text="No hay enlaces de cobro que coincidan con tu búsqueda o filtro actual." />
+                  <div style={{ marginTop: 10 }}>
+                    <Btn size="sm" variant="secundario" onClick={() => { setSearchQuery(""); setLinkEstadoFilter("todos"); setLinkClienteFilter("todos"); }}>
+                      Ver todos los enlaces
+                    </Btn>
+                  </div>
+                </Tarjeta>
+              ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {filteredPayLinks.map(pl => {
                 const stMap = {
                   pendiente: { label: "Pendiente", bg: T.bg2, color: T.whiteDim, border: T.border },
                   comprobante_subido: { label: "Comprobante por Aprobar", bg: T.amberS, color: T.amber, border: T.amber },
@@ -1131,17 +1709,49 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   rechazado: { label: "Rechazado", bg: T.redS, color: T.red, border: T.red }
                 };
                 const st = stMap[pl.estado || "pendiente"] || stMap.pendiente;
+                const { cedula: clientCedula } = getClientMeta(pl);
                 return (
                   <Tarjeta key={pl.id} style={{ padding: 15, background: T.bg1, display: "flex", flexDirection: "column", gap: 10 }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span style={{ fontSize: 14.5, fontWeight: 700, color: T.white }}>{pl.cliente_nombre}</span>
+                          {clientCedula && (
+                            <span style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, fontFamily: "monospace" }}>
+                              CI/RUC: {clientCedula}
+                            </span>
+                          )}
                           <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>
                             {st.label}
                           </span>
                         </div>
-                        <div style={{ fontSize: 12.5, color: T.whiteOff, marginTop: 3 }}>{pl.concepto}</div>
+                        <div style={{ fontSize: 12.5, color: T.whiteOff, marginTop: 3 }}>
+                          {(() => {
+                            const txt = String(pl.concepto || "");
+                            if (txt.includes("—")) {
+                              const idx = txt.lastIndexOf("—");
+                              const base = txt.slice(0, idx).trim();
+                              const cuotaPart = txt.slice(idx + 1).trim();
+                              return (
+                                <>
+                                  {base} — <strong style={{ color: T.white, fontWeight: 800 }}>{cuotaPart}</strong>
+                                </>
+                              );
+                            }
+                            const match = txt.match(/(cuota\s*#?\s*\d+(?:\s*de\s*\d+)?)/i);
+                            if (match && match.index !== undefined) {
+                              const before = txt.slice(0, match.index);
+                              const hit = match[0];
+                              const after = txt.slice(match.index + hit.length);
+                              return (
+                                <>
+                                  {before}<strong style={{ color: T.white, fontWeight: 800 }}>{hit}</strong>{after}
+                                </>
+                              );
+                            }
+                            return txt;
+                          })()}
+                        </div>
                         <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>
                           {pl.fecha_vencimiento ? `Vence: ${fdate(pl.fecha_vencimiento)}` : ""}
                           {pl.comprobante_referencia ? ` · Ref bancaria: ${pl.comprobante_referencia}` : ""}
@@ -1220,6 +1830,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   </Tarjeta>
                 );
               })}
+              </div>
+              )}
             </div>
           )}
         </div>
@@ -1256,7 +1868,26 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               </Tarjeta>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                {planes.map(plan => {
+                <div style={{ position: "relative" }}>
+                  <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
+                  <Inp
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    placeholder="Buscar plan de pagos por cliente, cédula/RUC, concepto o teléfono..."
+                    style={{ paddingLeft: 32, paddingRight: searchQuery ? 30 : 11 }}
+                  />
+                  {searchQuery && (
+                    <button type="button" onClick={() => setSearchQuery("")} style={{ position: "absolute", right: 8, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 2 }}>
+                      <Ico k="x" size={13} />
+                    </button>
+                  )}
+                </div>
+                {filteredPlanes.length === 0 && (
+                  <Tarjeta style={{ padding: 28, textAlign: "center" }}>
+                    <Vacio text={`No se encontraron planes de pago para "${searchQuery}".`} />
+                  </Tarjeta>
+                )}
+                {filteredPlanes.map(plan => {
                   const cuotas = plan.cuotas || [];
                   const total = Number(plan.monto_total) || cuotas.reduce((s, c) => s + (Number(c.monto) || 0), 0);
                   const pagado = cuotas.filter(c => c.estado === "pagada").reduce((s, c) => s + (Number(c.monto) || 0), 0);
@@ -1279,6 +1910,14 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                         </div>
 
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {saldo > 0 && (
+                            <Btn
+                              size="sm"
+                              onClick={() => abrirProgramarRecordatorios({ tipo: "plan", plan })}
+                            >
+                              <Ico k="bell" size={12} /> Programar recordatorios
+                            </Btn>
+                          )}
                           <Btn
                             size="sm"
                             variant="secundario"
@@ -1381,6 +2020,158 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
           </div>
         );
       })()}
+
+      {/* TAB 5: CENTRO DE COBRANZA AUTOMÁTICA Y CONTROL DE MOROSIDAD */}
+      {tab === "cobranza" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 10 }}>
+            {[
+              { id: "todos", label: "Cartera Pendiente", val: money(carteraStats.totalMonto), sub: `${carteraStats.totalCount} cobros`, color: T.white },
+              { id: "por_vencer", label: "Por Vencer (0–3 días)", val: money(carteraStats.porVencer.monto), sub: `${carteraStats.porVencer.count} cobros`, color: T.amber },
+              { id: "mora_1_15", label: "Vencidas 1–15 días", val: money(carteraStats.mora1_15.monto), sub: `${carteraStats.mora1_15.count} cobros`, color: "#EA580C" },
+              { id: "mora_16_30", label: "Vencidas 16–30 días", val: money(carteraStats.mora16_30.monto), sub: `${carteraStats.mora16_30.count} cobros`, color: T.red },
+              { id: "mora_30_plus", label: "Morosidad +30 días", val: money(carteraStats.mora30.monto), sub: `${carteraStats.mora30.count} cobros`, color: "#991B1B" }
+            ].map(card => {
+              const active = moraBucket === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setMoraBucket(card.id)}
+                  style={{
+                    textAlign: "left", padding: "14px 15px", borderRadius: 10, cursor: "pointer", fontFamily: "inherit",
+                    background: active ? T.bg2 : T.bg1,
+                    border: `1.5px solid ${active ? T.teal : T.border}`
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".03em" }}>{card.label}</div>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: card.color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{card.val}</div>
+                  <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 2 }}>{card.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
+            <div style={{ flex: 1, minWidth: 230, position: "relative" }}>
+              <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
+              <Inp
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Buscar en cobranza por cliente, cédula/RUC, concepto o teléfono..."
+                style={{ paddingLeft: 32 }}
+              />
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span style={{ fontSize: 12, color: T.whiteDim, padding: "6px 10px", borderRadius: 7, background: T.bg1, border: `1px solid ${T.border}` }}>
+                Recordatorios automáticos activos: <strong style={{ color: T.white }}>{pendingScheduledReminders.length}</strong>
+              </span>
+              {(moraBucket !== "todos" || searchQuery) && (
+                <Btn size="sm" variant="secundario" onClick={() => { setMoraBucket("todos"); setSearchQuery(""); }}>
+                  Limpiar filtros
+                </Btn>
+              )}
+            </div>
+          </div>
+
+          {filteredCartera.length === 0 ? (
+            <Tarjeta style={{ padding: 36, textAlign: "center" }}>
+              <Vacio text={carteraItems.length === 0 ? "Excelente: no tienes cobros ni cuotas pendientes en cartera." : "No hay registros en esta categoría de vencimiento."} />
+            </Tarjeta>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {filteredCartera.map(item => {
+                const isReview = item.estado === "comprobante_subido";
+                const urgLabel = isReview
+                  ? "Comprobante por aprobar"
+                  : item.dias < 0
+                    ? `Vencida hace ${Math.abs(item.dias)} día${Math.abs(item.dias) === 1 ? "" : "s"}`
+                    : item.dias === 0
+                      ? "Vence hoy"
+                      : item.dias <= 3
+                        ? `Vence en ${item.dias} día${item.dias === 1 ? "" : "s"}`
+                        : `Al día (${item.dias} días)`;
+                const urgColor = isReview
+                  ? T.amber
+                  : item.dias < -15
+                    ? "#991B1B"
+                    : item.dias < 0
+                      ? T.red
+                      : item.dias <= 3
+                        ? T.amber
+                        : T.green;
+
+                return (
+                  <Tarjeta key={item.key} style={{ padding: 15, background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 240, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <strong style={{ fontSize: 14.5, color: T.white }}>{item.cliente_nombre}</strong>
+                        {item.cliente_cedula && (
+                          <span style={{ fontSize: 11, color: T.whiteDim }}>C.I./RUC: {item.cliente_cedula}</span>
+                        )}
+                        <span style={{
+                          fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99,
+                          color: urgColor, background: T.bg0, border: `1px solid ${urgColor}`
+                        }}>
+                          {urgLabel}
+                        </span>
+                        {item.schedCount > 0 && (
+                          <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: T.bg2, color: T.whiteOff }}>
+                            {item.schedCount} aviso{item.schedCount === 1 ? "" : "s"} programado{item.schedCount === 1 ? "" : "s"}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 12.5, color: T.whiteOff }}>{item.concepto}</div>
+                      <div style={{ fontSize: 11.5, color: T.whiteDim }}>
+                        Vencimiento: <strong>{item.fecha_vencimiento ? fdate(item.fecha_vencimiento) : "Sin fecha"}</strong>
+                        {item.cliente_telefono ? ` · ${item.cliente_telefono}` : ""}
+                      </div>
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                      <div style={{ fontSize: 17, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums", marginRight: 4 }}>
+                        {money(item.monto)}
+                      </div>
+                      {isReview && item.enlace && (
+                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(item.enlace); }}>
+                          Revisar Pago
+                        </Btn>
+                      )}
+                      {item.enlace ? (
+                        <Btn size="sm" onClick={() => abrirWaPayLink(item.enlace)}>
+                          <Ico k="phone" size={12} /> Cobrar WA
+                        </Btn>
+                      ) : item.plan && item.cuota ? (
+                        <Btn size="sm" onClick={() => abrirWaCuota(item.plan, item.cuota)}>
+                          <Ico k="phone" size={12} /> Cobrar WA
+                        </Btn>
+                      ) : null}
+                      {!isReview && (
+                        <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "item", item })}>
+                          <Ico k="bell" size={12} /> Programar avisos
+                        </Btn>
+                      )}
+                      {item.plan && (
+                        <Btn
+                          size="sm"
+                          variant="secundario"
+                          onClick={() => {
+                            downloadAccountStatementPdf({ plan: item.plan, empresa: orgName, bank: bankDetails, emitidoPor: db.usuario?.name || "" });
+                            sileo.success("Estado de Cuenta PDF generado");
+                          }}
+                          title="Descargar Estado de Cuenta PDF"
+                        >
+                          <Ico k="download" size={12} /> PDF
+                        </Btn>
+                      )}
+                    </div>
+                  </Tarjeta>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* MODAL CREAR PLAN DE PAGOS */}
       <Modal open={showPlanModal} onClose={() => setShowPlanModal(false)} title="Nuevo Plan de Pagos / Cuotas" width={660}>
@@ -1549,6 +2340,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   ...p,
                   contacto_id: e.target.value,
                   cliente_nombre: ct?.nombre || p.cliente_nombre,
+                  cliente_cedula: ct?.cedula || ct?.ruc || ct?.ci || p.cliente_cedula,
                   cliente_telefono: ct?.telefono || p.cliente_telefono,
                   cliente_email: ct?.email || p.cliente_email
                 }));
@@ -1558,9 +2350,12 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               </Sel>
             </Campo>
           )}
-          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div className="crm-grid-3-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr", gap: 10 }}>
             <Campo label="Nombre del cliente *">
               <Inp value={plForm.cliente_nombre} onChange={e => setPlForm(p => ({ ...p, cliente_nombre: e.target.value }))} placeholder="Nombre completo" />
+            </Campo>
+            <Campo label="Cédula / RUC">
+              <Inp value={plForm.cliente_cedula || ""} onChange={e => setPlForm(p => ({ ...p, cliente_cedula: e.target.value }))} placeholder="Ej. 1005058241" />
             </Campo>
             <Campo label="WhatsApp del cliente">
               <Inp value={plForm.cliente_telefono} onChange={e => setPlForm(p => ({ ...p, cliente_telefono: e.target.value }))} placeholder="+593 99..." />
@@ -1826,6 +2621,97 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             <Btn onClick={guardarCobro} disabled={savingAction}>{savingAction ? "Guardando..." : (editCobroId ? "Guardar Cambios" : "Guardar Cobro")}</Btn>
           </div>
         </div>
+      </Modal>
+
+      {/* MODAL PROGRAMAR RECORDATORIOS AUTOMÁTICOS DE COBRANZA */}
+      <Modal
+        open={Boolean(autoRemModal)}
+        onClose={() => { if (!schedulingRem) setAutoRemModal(null); }}
+        title={`Programar Recordatorios de Cobro · ${autoRemModal?.cliente || ""}`}
+        width={540}
+      >
+        {autoRemModal && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+            <div style={{ padding: "10px 12px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}`, fontSize: 12, color: T.whiteOff, lineHeight: 1.5 }}>
+              <strong>Cancelación inteligente activa:</strong> los recordatorios se enviarán automáticamente en las fechas elegidas. Si el cliente realiza el pago o sube su comprobante antes del envío, el aviso se cancela solo para no molestarlo.
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <Campo label="Canal de envío">
+                <Sel
+                  value={autoRemModal.canal}
+                  onChange={e => {
+                    const canal = e.target.value;
+                    const emailAccs = db.email_accounts || [];
+                    const defaultAcc = canal === "whatsapp"
+                      ? (waAccs.find(a => a.estado === "conectado" || a.ready)?.id || waAccs[0]?.id || "")
+                      : (emailAccs.find(a => a.active)?.id || emailAccs[0]?.id || "");
+                    const defaultDest = canal === "whatsapp"
+                      ? (autoRemModal.plan?.cliente_telefono || autoRemModal.item?.cliente_telefono || "")
+                      : (autoRemModal.plan?.cliente_email || autoRemModal.item?.cliente_email || "");
+                    setAutoRemModal(p => ({ ...p, canal, accountId: defaultAcc, destino: defaultDest }));
+                  }}
+                >
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="email">Correo Electrónico</option>
+                </Sel>
+              </Campo>
+              <Campo label="Hora de envío">
+                <Inp type="time" value={autoRemModal.hora} onChange={e => setAutoRemModal(p => ({ ...p, hora: e.target.value }))} />
+              </Campo>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <Campo label={autoRemModal.canal === "whatsapp" ? "Línea de WhatsApp" : "Cuenta de Correo"}>
+                {autoRemModal.canal === "whatsapp" ? (
+                  <Sel value={autoRemModal.accountId} onChange={e => setAutoRemModal(p => ({ ...p, accountId: e.target.value }))}>
+                    {waAccs.length === 0 && <option value="">Sin cuentas conectadas</option>}
+                    {waAccs.map(a => <option key={a.id} value={a.id}>{a.nombre || a.phone || a.id}</option>)}
+                  </Sel>
+                ) : (
+                  <Sel value={autoRemModal.accountId} onChange={e => setAutoRemModal(p => ({ ...p, accountId: e.target.value }))}>
+                    {(db.email_accounts || []).length === 0 && <option value="">Sin correos conectados</option>}
+                    {(db.email_accounts || []).map(a => <option key={a.id} value={a.id}>{a.email || a.user || a.id}</option>)}
+                  </Sel>
+                )}
+              </Campo>
+              <Campo label={autoRemModal.canal === "whatsapp" ? "WhatsApp destino *" : "Correo destino *"}>
+                <Inp
+                  value={autoRemModal.destino}
+                  onChange={e => setAutoRemModal(p => ({ ...p, destino: e.target.value }))}
+                  placeholder={autoRemModal.canal === "whatsapp" ? "+593 9..." : "cliente@empresa.com"}
+                />
+              </Campo>
+            </div>
+
+            <Campo label="Reglas de aviso automático">
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "10px 12px", borderRadius: 8, background: T.bg0, border: `1px solid ${T.border}` }}>
+                {[
+                  { key: "antes3", label: "Recordatorio preventivo: 3 días antes del vencimiento" },
+                  { key: "mismoDia", label: "Aviso puntual: el mismo día del vencimiento" },
+                  { key: "despues3", label: "Aviso de morosidad: 3 días después si sigue pendiente" }
+                ].map(opt => (
+                  <label key={opt.key} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(autoRemModal[opt.key])}
+                      onChange={e => setAutoRemModal(p => ({ ...p, [opt.key]: e.target.checked }))}
+                      style={{ width: 15, height: 15, accentColor: T.teal }}
+                    />
+                    {opt.label}
+                  </label>
+                ))}
+              </div>
+            </Campo>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
+              <Btn variant="secundario" onClick={() => setAutoRemModal(null)} disabled={schedulingRem}>Cancelar</Btn>
+              <Btn onClick={confirmarProgramarRecordatorios} disabled={schedulingRem}>
+                <Ico k="bell" size={13} /> {schedulingRem ? "Programando..." : "Programar Recordatorios"}
+              </Btn>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* MODAL CONFIRMACIÓN WHATSAPP */}

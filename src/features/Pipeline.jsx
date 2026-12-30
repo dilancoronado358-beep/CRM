@@ -117,6 +117,17 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
     }
   };
 
+  const inputStyle = {
+    background: T.bg0,
+    border: `1px solid ${T.border}`,
+    borderRadius: 6,
+    height: 32,
+    padding: "0 10px",
+    fontSize: 12.5,
+    fontWeight: 500,
+    color: T.white
+  };
+
   const renderCustomFieldInput = (cf) => {
     const val = f.custom_fields?.[cf.id] ?? "";
     const cfg = getFieldStageConfig(cf);
@@ -252,17 +263,6 @@ const FormDeal = ({ db, setDb, f, setF, editDeal, onGuardar, onCancelar, guardar
     display: "flex",
     alignItems: "center",
     gap: 7
-  };
-
-  const inputStyle = {
-    background: T.bg0,
-    border: `1px solid ${T.border}`,
-    borderRadius: 6,
-    height: 32,
-    padding: "0 10px",
-    fontSize: 12.5,
-    fontWeight: 500,
-    color: T.white
   };
 
   return (

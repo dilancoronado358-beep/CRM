@@ -26,16 +26,6 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const [ratesDraft, setRatesDraft] = useState({});
   const [defaultDraft, setDefaultDraft] = useState(defaultRate);
 
-  if (db.usuario?.role !== "admin") {
-    return (
-      <div style={{ padding: 40, textAlign: "center" }}>
-        <Ico k="lock" size={64} style={{ color: T.red, marginBottom: 20 }} />
-        <h2 style={{ color: T.white }}>Acceso Denegado</h2>
-        <p style={{ color: T.whiteDim }}>Solo los administradores pueden ver la información financiera.</p>
-      </div>
-    );
-  }
-
   const esGanado = (d) => {
     if (!d) return false;
     const pl = pipelines.find(p => p.id == d.pipeline_id);
@@ -50,6 +40,16 @@ export const Finanzas = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const totalComisionesAll = useMemo(() => comisiones.reduce((acc, c) => acc + (Number(c.monto) || 0), 0), [comisiones]);
   const totalVentas = useMemo(() => wonDeals.reduce((acc, d) => acc + (Number(d.valor) || 0), 0), [wonDeals]);
   const margenNeto = totalVentas - totalGastos - totalComisionesAll;
+
+  if (db.usuario?.role !== "admin") {
+    return (
+      <div style={{ padding: 40, textAlign: "center" }}>
+        <Ico k="lock" size={64} style={{ color: T.red, marginBottom: 20 }} />
+        <h2 style={{ color: T.white }}>Acceso Denegado</h2>
+        <p style={{ color: T.whiteDim }}>Solo los administradores pueden ver la información financiera.</p>
+      </div>
+    );
+  }
 
   const abrirConfigTasas = () => {
     const draft = {};

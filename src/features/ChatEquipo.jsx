@@ -644,7 +644,38 @@ export const ChatEquipo = ({
         }
       } catch (_) {}
 
-      if (!fileUrl && file.size <= 2 * 1024 * 1024) {
+      if (!fileUrl && isImg) {
+        // Comprimir imágenes antes del respaldo base64 para que el historial de chat cargue rápido sin timeouts
+        fileUrl = await new Promise(resolve => {
+          const r = new FileReader();
+          r.onload = (ev) => {
+            const img = new Image();
+            img.onload = () => {
+              try {
+                const MAX = 1100;
+                let w = img.width, h = img.height;
+                if (w > MAX || h > MAX) {
+                  if (w > h) { h = Math.round((h * MAX) / w); w = MAX; }
+                  else { w = Math.round((w * MAX) / h); h = MAX; }
+                }
+                const c = document.createElement("canvas");
+                c.width = w; c.height = h;
+                const ctx = c.getContext("2d");
+                ctx.fillStyle = "#FFFFFF";
+                ctx.fillRect(0, 0, w, h);
+                ctx.drawImage(img, 0, 0, w, h);
+                resolve(c.toDataURL("image/jpeg", 0.78));
+              } catch (_) {
+                resolve(file.size <= 2 * 1024 * 1024 ? ev.target.result : null);
+              }
+            };
+            img.onerror = () => resolve(file.size <= 2 * 1024 * 1024 ? ev.target.result : null);
+            img.src = ev.target.result;
+          };
+          r.onerror = () => resolve(null);
+          r.readAsDataURL(file);
+        });
+      } else if (!fileUrl && file.size <= 2 * 1024 * 1024) {
         fileUrl = await new Promise(resolve => {
           const r = new FileReader();
           r.onload = () => resolve(r.result);

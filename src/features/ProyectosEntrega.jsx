@@ -654,6 +654,31 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
                     <Btn
                       variant="secundario"
                       size="sm"
+                      onClick={() => {
+                        const ct = (db.contactos || []).find(c => c.id === selectedProj.contacto_id || (selectedProj.cliente_nombre && c.nombre === selectedProj.cliente_nombre));
+                        try {
+                          sessionStorage.setItem("crm_prefill_work_order", JSON.stringify({
+                            proyecto_id: selectedProj.id,
+                            proyecto_titulo: selectedProj.titulo,
+                            deal_id: selectedProj.deal_id || "",
+                            contacto_id: selectedProj.contacto_id || ct?.id || "",
+                            titulo: `Entrega / Instalación: ${selectedProj.titulo}`,
+                            cliente_nombre: selectedProj.cliente_nombre || ct?.nombre || "",
+                            cliente_cedula: ct?.cedula || ct?.ruc || ct?.custom_fields?.cedula || "",
+                            cliente_telefono: selectedProj.cliente_telefono || ct?.telefono || "",
+                            cliente_email: selectedProj.cliente_email || ct?.email || "",
+                            tecnico_nombre: selectedProj.responsable || db.usuario?.name || ""
+                          }));
+                        } catch (_) {}
+                        if (setModulo) setModulo("ordenes_trabajo");
+                      }}
+                      style={{ height: 29, fontSize: 11.5 }}
+                    >
+                      <Ico k="wrench" size={12} /> Orden de Trabajo
+                    </Btn>
+                    <Btn
+                      variant="secundario"
+                      size="sm"
                       onClick={async () => {
                         const pt = await asegurarPortal(selectedProj);
                         if (!pt) return;

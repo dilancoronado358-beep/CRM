@@ -29,8 +29,8 @@ export const SpotlightSearch = ({ db, open, onClose, onNavigate, onLogout, apply
 
   // 1. Deals
   db.deals?.forEach(d => {
-    if (d.titulo.toLowerCase().includes(searchLow)) {
-      results.push({ id: d.id, type: "Deal", title: d.titulo, sub: `$${d.valor.toLocaleString()}`, icon: "dollar", color: T.green, action: () => onNavigate("deals") });
+    if (d && String(d.titulo || "").toLowerCase().includes(searchLow)) {
+      results.push({ id: d.id, type: "Deal", title: d.titulo || "Sin título", sub: `$${Number(d.valor || 0).toLocaleString()}`, icon: "dollar", color: T.green, action: () => onNavigate("deals") });
     }
   });
 
@@ -58,6 +58,19 @@ export const SpotlightSearch = ({ db, open, onClose, onNavigate, onLogout, apply
   // 5. Menús / Navegación
   const menus = [
     { label: "Ir a Dashboard", mod: "dashboard", icon: "board" },
+    { label: "Pipeline (Kanban)", mod: "pipeline", icon: "funnel" },
+    { label: "Expediente 360° del Cliente", mod: "cliente_360", icon: "idcard" },
+    { label: "Bandeja Omnicanal (Inbox Único)", mod: "inbox_unico", icon: "inbox" },
+    { label: "Tarjetas Digitales QR", mod: "tarjetas_digitales", icon: "qr" },
+    { label: "Catálogo Público Interactivo", mod: "catalogo_publico", icon: "store" },
+    { label: "Proyectos & Entregas", mod: "proyectos", icon: "layers" },
+    { label: "Órdenes de Trabajo & Actas", mod: "ordenes_trabajo", icon: "wrench" },
+    { label: "Portal & Cobros / Morosidad", mod: "portal_clientes", icon: "link" },
+    { label: "Contratos & Firmas", mod: "contratos", icon: "note" },
+    { label: "Tickets & Soporte", mod: "tickets", icon: "inbox" },
+    { label: "Activos & Renovaciones", mod: "activos", icon: "lock" },
+    { label: "Chat de Equipo", mod: "chat_equipo", icon: "message" },
+    ...(db?.usuario?.role === "admin" ? [{ label: "Auditoría, Papelera y Respaldos", mod: "auditoria", icon: "shield" }] : []),
     { label: "Ir a Configuración", mod: "config", icon: "cog" },
     { label: "Ir a Reportes", mod: "reportes", icon: "chart" },
     { label: "Redactar Email", mod: "email", icon: "mail" },
@@ -73,7 +86,7 @@ export const SpotlightSearch = ({ db, open, onClose, onNavigate, onLogout, apply
   if (searchLow) {
     // 0. Comandos Rápidos de Acción
     if (searchLow.includes("tema osc") || searchLow.startsWith("dark")) {
-      results.unshift({ id: "cmd_dark", type: "Comando", title: "Cambiar a Tema Oscuro", sub: "Ajuste de interfaz", icon: "moon", color: T.indigo, action: () => { applyTheme("dark"); toast.success("Tema oscuro activado"); } });
+      results.unshift({ id: "cmd_dark", type: "Comando", title: "Cambiar a Tema Oscuro", sub: "Ajuste de interfaz", icon: "moon", color: T.teal, action: () => { applyTheme("dark"); toast.success("Tema oscuro activado"); } });
     }
     if (searchLow.includes("tema cla") || searchLow.startsWith("light")) {
       results.unshift({ id: "cmd_light", type: "Comando", title: "Cambiar a Tema Claro", sub: "Ajuste de interfaz", icon: "sun", color: T.amber, action: () => { applyTheme("light"); toast.success("Tema claro activado"); } });

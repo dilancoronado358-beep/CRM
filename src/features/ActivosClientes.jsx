@@ -181,6 +181,19 @@ export const ActivosClientes = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }
     }
   };
 
+  const abrirWaRenovacion = (a, cobroUrl = "") => {
+    const activeWa = waAccs.find(x => x.estado === "conectado" || x.ready) || waAccs[0];
+    const tipoLabel = TIPOS_ACTIVO.find(t => t.id === a.tipo)?.label || "Servicio";
+    const d = daysUntil(a.fecha_vencimiento);
+    const cuando = d < 0 ? `venció el ${fdate(a.fecha_vencimiento)}` : `vence el ${fdate(a.fecha_vencimiento)} (en ${d} días)`;
+    setWaModal({
+      title: `Aviso de Renovación · ${a.cliente_nombre}`,
+      phone: a.cliente_telefono || "",
+      accountId: activeWa?.id || "",
+      texto: `Estimado/a ${a.cliente_nombre}, le recordamos oportunamente que su *${tipoLabel}* (*${a.nombre}*) ${cuando}.${Number(a.costo_renovacion) > 0 ? `\n\nImporte de renovación anual: *${money(a.costo_renovacion)}*` : ""}${cobroUrl ? `\n\nPuede consultar los datos bancarios y adjuntar su comprobante aquí:\n${cobroUrl}` : ""}\n\nQuedamos a su disposición para mantener su servicio activo sin interrupciones.\nAtentamente, ${orgName}.`
+    });
+  };
+
   const generarCobroRenovacion = async (a) => {
     if (savingRef.current) return;
     const monto = Number(a.costo_renovacion) || 0;
@@ -215,19 +228,6 @@ export const ActivosClientes = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }
       savingRef.current = false;
       setSaving(false);
     }
-  };
-
-  const abrirWaRenovacion = (a, cobroUrl = "") => {
-    const activeWa = waAccs.find(x => x.estado === "conectado" || x.ready) || waAccs[0];
-    const tipoLabel = TIPOS_ACTIVO.find(t => t.id === a.tipo)?.label || "Servicio";
-    const d = daysUntil(a.fecha_vencimiento);
-    const cuando = d < 0 ? `venció el ${fdate(a.fecha_vencimiento)}` : `vence el ${fdate(a.fecha_vencimiento)} (en ${d} días)`;
-    setWaModal({
-      title: `Aviso de Renovación · ${a.cliente_nombre}`,
-      phone: a.cliente_telefono || "",
-      accountId: activeWa?.id || "",
-      texto: `Estimado/a ${a.cliente_nombre}, le recordamos oportunamente que su *${tipoLabel}* (*${a.nombre}*) ${cuando}.${Number(a.costo_renovacion) > 0 ? `\n\nImporte de renovación anual: *${money(a.costo_renovacion)}*` : ""}${cobroUrl ? `\n\nPuede consultar los datos bancarios y adjuntar su comprobante aquí:\n${cobroUrl}` : ""}\n\nQuedamos a su disposición para mantener su servicio activo sin interrupciones.\nAtentamente, ${orgName}.`
-    });
   };
 
   const confirmarWa = async () => {

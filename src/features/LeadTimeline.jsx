@@ -160,7 +160,7 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
           body: isStage ? `Movido de ${a.valor_anterior || 'Inicio'} a ${a.valor_nuevo}` : `${a.usuario_nombre} cambió ${a.campo} de "${a.valor_anterior || 'vacío'}" a "${a.valor_nuevo}"`,
           timestamp: new Date(a.creado).getTime() / 1000,
           user: a.usuario_nombre,
-          color: isStage ? T.purple : T.whiteDim
+          color: isStage ? "#7C3AED" : T.whiteDim
         });
       });
     }
@@ -475,7 +475,7 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
                  {dayItems.map((it, idx) => {
                     const colors = { 
                       whatsapp: "#25D366", email: T.teal, task: T.amber, note: T.whiteDim, 
-                      stage: T.purple, activity: T.teal, audit: T.whiteDim, event: T.whiteDim 
+                      stage: "#7C3AED", activity: T.teal, audit: T.whiteDim, event: T.whiteDim 
                     };
                     const iconMap = { 
                       whatsapp: "phone", email: "mail", task: "check", note: "note", 
@@ -508,7 +508,7 @@ export function LeadTimeline({ deal = {}, contacto = {}, db = {}, setDb, guardar
 
                              {it.asunto && <div style={{ fontSize: 13, fontWeight: 800, color: T.white, marginBottom: 4 }}>{it.asunto}</div>}
 
-                             <div style={{ fontSize: 13, color: it.type === 'stage' ? T.purple : T.whiteOff, whiteSpace: "pre-wrap", lineHeight: 1.5, fontWeight: it.type === 'stage' ? 700 : 400 }}>
+                             <div style={{ fontSize: 13, color: it.type === 'stage' ? "#7C3AED" : T.whiteOff, whiteSpace: "pre-wrap", lineHeight: 1.5, fontWeight: it.type === 'stage' ? 700 : 400 }}>
                                 {isEmail && expanded ? (
                                    <div dangerouslySetInnerHTML={{ __html: it.html || it.body?.replace(/\n/g, '<br>') }} style={{ fontSize: 12, mt: 10, p: 10, background: T.bg1, borderRadius: 10 }} />
                                 ) : (

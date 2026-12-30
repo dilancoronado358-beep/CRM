@@ -198,6 +198,37 @@ export function markRoomAsRead(userId, roomId, timestamp = Date.now()) {
   return map;
 }
 
+function getNotifiedMsgKey(userId) {
+  return `crm_team_chat_notified_${userId || "anon"}`;
+}
+
+export function loadNotifiedTeamMsgIds(userId) {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const arr = JSON.parse(localStorage.getItem(getNotifiedMsgKey(userId)) || "[]");
+    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+  } catch (_) {
+    return new Set();
+  }
+}
+
+export function markTeamMsgsNotified(userId, ids = []) {
+  if (typeof window === "undefined" || !userId || !Array.isArray(ids) || ids.length === 0) return;
+  try {
+    const existing = JSON.parse(localStorage.getItem(getNotifiedMsgKey(userId)) || "[]");
+    const list = Array.isArray(existing) ? existing.map(String) : [];
+    const seen = new Set(list);
+    for (const id of ids) {
+      const s = String(id || "");
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        list.push(s);
+      }
+    }
+    localStorage.setItem(getNotifiedMsgKey(userId), JSON.stringify(list.slice(-300)));
+  } catch (_) {}
+}
+
 export function countUnreadForRoom(roomId, messages = [], usuario = null, readMap = null) {
   if (!roomId || !usuario) return 0;
   const myId = String(usuario.id || "");

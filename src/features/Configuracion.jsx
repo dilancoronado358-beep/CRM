@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { T, THEMES, applyTheme, resolveThemeId } from "../theme";
 import { Btn, Inp, Sel, Campo, Tarjeta, EncabezadoSeccion, Celda, CabeceraTabla, FilaTabla, Chip, Ico, Modal, ConfirmModal, IndSupa } from "../components/ui";
-import { fdtm, uuid, getApiUrl } from "../utils";
+import { fdtm, uuid, uid, getApiUrl } from "../utils";
 import { sb } from "../hooks/useSupaState";
 import axios from "axios";
 import { sileo } from "../utils/sileo";
@@ -53,6 +53,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
   const isMobile = useIsMobile(900);
 
   const [tab, setTab] = useState(localStorage.getItem("config_active_tab") || "perfil");
+  const [showWAModal, setShowWAModal] = useState(false);
   const socketRef = useRef(null);
 
   useEffect(() => {
@@ -169,7 +170,6 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
 
   const [waInstancesStatus, setWaInstancesStatus] = useState({}); // { [accId]: { qr, ready } }
   const [showManualEmail, setShowManualEmail] = useState(false);
-  const [showWAModal, setShowWAModal] = useState(false);
   const [showQRModal, setShowQRModal] = useState(false);
   const [currentAccountQR, setCurrentAccountQR] = useState(null);
 
@@ -566,7 +566,7 @@ export const Configuracion = ({ db, setDb, guardarEnSupa, eliminarDeSupa, estado
             if (qrData.qr) setWaQR(qrData.qr);
           }
         } catch (qrE) { console.log('QR no disponible por HTTP todavía'); }
-        iniciarVinculacionWA();
+        socketRef.current?.emit('get_whatsapp_status');
       } else {
         throw new Error("Respuesta inválida del servidor.");
       }

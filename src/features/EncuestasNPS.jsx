@@ -59,6 +59,17 @@ export const EncuestasNPS = ({ db, guardarEnSupa, eliminarDeSupa }) => {
     }
   };
 
+  const abrirWaModal = (s) => {
+    const link = buildSurveyLink(s.token || s.id);
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    setWaModal({
+      survey: s,
+      phone: s.cliente_telefono || "",
+      accountId: activeWa?.id || "",
+      texto: `Hola ${s.cliente_nombre} 😊 Muchas gracias por confiar en *${orgName}* para *${s.servicio}*.\n\n¿Nos ayudarías calificándonos en 10 segundos? Tu opinión nos importa muchísimo:\n${link}`
+    });
+  };
+
   const crearEncuesta = async () => {
     if (!form.cliente_nombre.trim()) return sileo.error("Indica el nombre del cliente.");
     const token = "enc" + uid();
@@ -85,17 +96,6 @@ export const EncuestasNPS = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       setForm({ contacto_id: "", deal_id: "", cliente_nombre: "", cliente_telefono: "", servicio: "" });
       abrirWaModal(rec);
     }
-  };
-
-  const abrirWaModal = (s) => {
-    const link = buildSurveyLink(s.token || s.id);
-    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
-    setWaModal({
-      survey: s,
-      phone: s.cliente_telefono || "",
-      accountId: activeWa?.id || "",
-      texto: `Hola ${s.cliente_nombre} 😊 Muchas gracias por confiar en *${orgName}* para *${s.servicio}*.\n\n¿Nos ayudarías calificándonos en 10 segundos? Tu opinión nos importa muchísimo:\n${link}`
-    });
   };
 
   const confirmarWa = async () => {
