@@ -1,10 +1,11 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import { T } from "../theme";
 import { money, uid, fdate, getApiUrl } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico, Vacio } from "../components/ui";
 import { sileo } from "../utils/sileo";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
+import { downloadAccountStatementPdf } from "../utils/accountStatementPdf";
 import { DEFAULT_BANK_DETAILS, buildCobroLink } from "./CobroPublico";
 
 export const buildPortalLink = (token) => {
@@ -32,18 +33,81 @@ const daysUntil = (ymd) => {
 };
 
 export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
-  const [tab, setTab] = useState("portales"); // "portales" | "cobros" | "enlaces"
+  const [tab, setTab] = useState("portales"); // "portales" | "cobros" | "enlaces" | "planes"
   const [showPortalModal, setShowPortalModal] = useState(false);
   const [editPortalId, setEditPortalId] = useState(null);
   const [showCobroModal, setShowCobroModal] = useState(false);
   const [editCobroId, setEditCobroId] = useState(null);
   const [showPayLinkModal, setShowPayLinkModal] = useState(false);
+  const [showPlanModal, setShowPlanModal] = useState(false);
   const [showBankModal, setShowBankModal] = useState(false);
   const [viewReceiptLink, setViewReceiptLink] = useState(null);
   const [zoomReceiptImg, setZoomReceiptImg] = useState(null);
   const [rejectReason, setRejectReason] = useState("");
   const [waModal, setWaModal] = useState(null);
   const [sendingWa, setSendingWa] = useState(false);
+  const [savingAction, setSavingAction] = useState(false);
+  const [cleaningDupPortals, setCleaningDupPortals] = useState(false);
+  const savingRef = useRef(false);
+
+  const planes = useMemo(
+    () => (db.planes_pago || []).slice().sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0)),
+    [db.planes_pago]
+  );
+
+  const addDaysStr = (n) => {
+    const d = new Date();
+    d.setDate(d.getDate() + (Number(n) || 0));
+    return d.toISOString().slice(0, 10);
+  };
+
+  const buildPresetCuotas = (total, preset) => {
+    const amt = Math.max(0, Number(total) || 0);
+    if (preset === "50_50") {
+      const m1 = Math.round(amt * 0.5 * 100) / 100;
+      const m2 = Math.round((amt - m1) * 100) / 100;
+      return [
+        { id: "q1_" + uid(), descripcion: "Anticipo inicial (50%)", monto: m1, fecha_vencimiento: addDaysStr(2), estado: "pendiente" },
+        { id: "q2_" + uid(), descripcion: "Saldo contra entrega final (50%)", monto: m2, fecha_vencimiento: addDaysStr(20), estado: "pendiente" }
+      ];
+    }
+    if (preset === "50_25_25") {
+      const m1 = Math.round(amt * 0.5 * 100) / 100;
+      const m2 = Math.round(amt * 0.25 * 100) / 100;
+      const m3 = Math.round((amt - m1 - m2) * 100) / 100;
+      return [
+        { id: "q1_" + uid(), descripcion: "Anticipo de inicio (50%)", monto: m1, fecha_vencimiento: addDaysStr(2), estado: "pendiente" },
+        { id: "q2_" + uid(), descripcion: "Hito de avance / revisión (25%)", monto: m2, fecha_vencimiento: addDaysStr(15), estado: "pendiente" },
+        { id: "q3_" + uid(), descripcion: "Liquidación entrega final (25%)", monto: m3, fecha_vencimiento: addDaysStr(30), estado: "pendiente" }
+      ];
+    }
+    const count = preset === "4_cuotas" ? 4 : 3;
+    const each = Math.round((amt / count) * 100) / 100;
+    return Array.from({ length: count }, (_, idx) => {
+      const m = idx === count - 1 ? Math.round((amt - each * (count - 1)) * 100) / 100 : each;
+      return {
+        id: `q${idx + 1}_` + uid(),
+        descripcion: `Cuota ${idx + 1} de ${count}`,
+        monto: m,
+        fecha_vencimiento: addDaysStr(idx === 0 ? 3 : idx * 30),
+        estado: "pendiente"
+      };
+    });
+  };
+
+  const [planForm, setPlanForm] = useState({
+    deal_id: "",
+    contacto_id: "",
+    cliente_nombre: "",
+    cliente_telefono: "",
+    cliente_email: "",
+    concepto: "",
+    monto_total: 0,
+    preset: "50_50",
+    cuotas: buildPresetCuotas(0, "50_50"),
+    generar_enlaces: true,
+    notas: ""
+  });
 
   const orgActual = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0];
   const orgName = orgActual?.nombre || db.empresaConfigs?.nombre || "Ensing CRM";
@@ -178,33 +242,41 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   };
 
   const guardarPortal = async () => {
+    if (savingRef.current) return;
     if (!pForm.cliente_nombre.trim()) return sileo.error("Indica el nombre del cliente.");
-    const existing = portals.find(x => x.id === editPortalId);
-    const token = existing?.token || ("cli" + uid());
-    const rec = {
-      ...(existing || {}),
-      id: editPortalId || ("pt" + uid()),
-      token,
-      deal_id: pForm.deal_id || null,
-      contacto_id: pForm.contacto_id || null,
-      cliente_nombre: pForm.cliente_nombre.trim(),
-      cliente_email: pForm.cliente_email.trim(),
-      cliente_telefono: pForm.cliente_telefono.trim(),
-      proyecto_titulo: pForm.proyecto_titulo.trim() || "Proyecto Activo",
-      empresa_emisora: orgName,
-      asesor_nombre: pForm.asesor_nombre.trim() || db.usuario?.name || "Ejecutivo",
-      asesor_telefono: pForm.asesor_telefono.trim(),
-      mensaje_bienvenida: pForm.mensaje_bienvenida.trim(),
-      mostrar_etapas: Boolean(pForm.mostrar_etapas),
-      mostrar_cotizaciones: Boolean(pForm.mostrar_cotizaciones),
-      mostrar_facturas: Boolean(pForm.mostrar_facturas),
-      activo: pForm.activo !== false,
-      creado: existing?.creado || new Date().toISOString()
-    };
-    const { error } = await guardarEnSupa("client_portals", rec);
-    if (!error) {
-      sileo.success(editPortalId ? "Portal actualizado" : "Portal del cliente creado");
-      setShowPortalModal(false);
+    savingRef.current = true;
+    setSavingAction(true);
+    try {
+      const existing = portals.find(x => x.id === editPortalId);
+      const token = existing?.token || ("cli" + uid());
+      const rec = {
+        ...(existing || {}),
+        id: editPortalId || ("pt" + uid()),
+        token,
+        deal_id: pForm.deal_id || null,
+        contacto_id: pForm.contacto_id || null,
+        cliente_nombre: pForm.cliente_nombre.trim(),
+        cliente_email: pForm.cliente_email.trim(),
+        cliente_telefono: pForm.cliente_telefono.trim(),
+        proyecto_titulo: pForm.proyecto_titulo.trim() || "Proyecto Activo",
+        empresa_emisora: orgName,
+        asesor_nombre: pForm.asesor_nombre.trim() || db.usuario?.name || "Ejecutivo",
+        asesor_telefono: pForm.asesor_telefono.trim(),
+        mensaje_bienvenida: pForm.mensaje_bienvenida.trim(),
+        mostrar_etapas: Boolean(pForm.mostrar_etapas),
+        mostrar_cotizaciones: Boolean(pForm.mostrar_cotizaciones),
+        mostrar_facturas: Boolean(pForm.mostrar_facturas),
+        activo: pForm.activo !== false,
+        creado: existing?.creado || new Date().toISOString()
+      };
+      const { error } = await guardarEnSupa("client_portals", rec);
+      if (!error) {
+        sileo.success(editPortalId ? "Portal actualizado" : "Portal del cliente creado");
+        setShowPortalModal(false);
+      }
+    } finally {
+      savingRef.current = false;
+      setSavingAction(false);
     }
   };
 
@@ -234,32 +306,40 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   };
 
   const guardarCobro = async () => {
+    if (savingRef.current) return;
     if (!cForm.cliente_nombre.trim()) return sileo.error("Indica el cliente.");
     if (!cForm.concepto.trim()) return sileo.error("Indica el concepto del cobro.");
     if (!(Number(cForm.monto) > 0)) return sileo.error("Ingresa un monto mayor a 0.");
 
-    const existing = cobros.find(x => x.id === editCobroId);
-    const rec = {
-      ...(existing || {}),
-      id: editCobroId || ("rec" + uid()),
-      contacto_id: cForm.contacto_id || null,
-      deal_id: cForm.deal_id || null,
-      cliente_nombre: cForm.cliente_nombre.trim(),
-      cliente_telefono: cForm.cliente_telefono.trim(),
-      cliente_email: cForm.cliente_email.trim(),
-      concepto: cForm.concepto.trim(),
-      monto: Number(cForm.monto) || 0,
-      frecuencia: cForm.frecuencia || "mensual",
-      proximo_cobro: cForm.proximo_cobro,
-      notas: cForm.notas.trim(),
-      estado: cForm.estado || "activo",
-      historial_pagos: existing?.historial_pagos || [],
-      creado: existing?.creado || new Date().toISOString()
-    };
-    const { error } = await guardarEnSupa("cobros_recurrentes", rec);
-    if (!error) {
-      sileo.success(editCobroId ? "Cobro actualizado" : "Cobro recurrente registrado");
-      setShowCobroModal(false);
+    savingRef.current = true;
+    setSavingAction(true);
+    try {
+      const existing = cobros.find(x => x.id === editCobroId);
+      const rec = {
+        ...(existing || {}),
+        id: editCobroId || ("rec" + uid()),
+        contacto_id: cForm.contacto_id || null,
+        deal_id: cForm.deal_id || null,
+        cliente_nombre: cForm.cliente_nombre.trim(),
+        cliente_telefono: cForm.cliente_telefono.trim(),
+        cliente_email: cForm.cliente_email.trim(),
+        concepto: cForm.concepto.trim(),
+        monto: Number(cForm.monto) || 0,
+        frecuencia: cForm.frecuencia || "mensual",
+        proximo_cobro: cForm.proximo_cobro,
+        notas: cForm.notas.trim(),
+        estado: cForm.estado || "activo",
+        historial_pagos: existing?.historial_pagos || [],
+        creado: existing?.creado || new Date().toISOString()
+      };
+      const { error } = await guardarEnSupa("cobros_recurrentes", rec);
+      if (!error) {
+        sileo.success(editCobroId ? "Cobro actualizado" : "Cobro recurrente registrado");
+        setShowCobroModal(false);
+      }
+    } finally {
+      savingRef.current = false;
+      setSavingAction(false);
     }
   };
 
@@ -331,32 +411,40 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   };
 
   const crearEnlaceCobro = async () => {
+    if (savingRef.current) return;
     if (!plForm.cliente_nombre.trim()) return sileo.error("Indica el cliente.");
     if (!plForm.concepto.trim()) return sileo.error("Indica el concepto del pago.");
     if (!(Number(plForm.monto) > 0)) return sileo.error("Ingresa un monto mayor a 0.");
-    const token = "pay" + uid();
-    const rec = {
-      id: "plk" + uid(),
-      token,
-      contacto_id: plForm.contacto_id || null,
-      deal_id: plForm.deal_id || null,
-      cobro_recurrente_id: plForm.cobro_recurrente_id || null,
-      cliente_nombre: plForm.cliente_nombre.trim(),
-      cliente_telefono: plForm.cliente_telefono.trim(),
-      cliente_email: plForm.cliente_email.trim(),
-      concepto: plForm.concepto.trim(),
-      monto: Number(plForm.monto) || 0,
-      fecha_vencimiento: plForm.fecha_vencimiento,
-      empresa_emisora: orgName,
-      datos_bancarios: { ...bankDetails },
-      estado: "pendiente",
-      creado: new Date().toISOString()
-    };
-    const { error } = await guardarEnSupa("enlaces_cobro", rec);
-    if (!error) {
-      sileo.success("Enlace de cobro generado");
-      setShowPayLinkModal(false);
-      setTab("enlaces");
+    savingRef.current = true;
+    setSavingAction(true);
+    try {
+      const token = "pay" + uid();
+      const rec = {
+        id: "plk" + uid(),
+        token,
+        contacto_id: plForm.contacto_id || null,
+        deal_id: plForm.deal_id || null,
+        cobro_recurrente_id: plForm.cobro_recurrente_id || null,
+        cliente_nombre: plForm.cliente_nombre.trim(),
+        cliente_telefono: plForm.cliente_telefono.trim(),
+        cliente_email: plForm.cliente_email.trim(),
+        concepto: plForm.concepto.trim(),
+        monto: Number(plForm.monto) || 0,
+        fecha_vencimiento: plForm.fecha_vencimiento,
+        empresa_emisora: orgName,
+        datos_bancarios: { ...bankDetails },
+        estado: "pendiente",
+        creado: new Date().toISOString()
+      };
+      const { error } = await guardarEnSupa("enlaces_cobro", rec);
+      if (!error) {
+        sileo.success("Enlace de cobro generado");
+        setShowPayLinkModal(false);
+        setTab("enlaces");
+      }
+    } finally {
+      savingRef.current = false;
+      setSavingAction(false);
     }
   };
 
@@ -417,6 +505,17 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       }
     }
 
+    // Si estaba vinculado a una cuota de Plan de Pagos, marcar automáticamente esa cuota como pagada
+    if (pl.plan_pago_id && pl.cuota_id) {
+      const targetPlan = planes.find(x => x.id === pl.plan_pago_id);
+      if (targetPlan) {
+        const nextCuotas = (targetPlan.cuotas || []).map(c =>
+          c.id === pl.cuota_id ? { ...c, estado: "pagada", fecha_pago: hoy } : c
+        );
+        await guardarEnSupa("planes_pago", { ...targetPlan, cuotas: nextCuotas });
+      }
+    }
+
     downloadPaymentReceiptPdf({
       empresa: pl.empresa_emisora || orgName,
       numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
@@ -448,6 +547,200 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       setViewReceiptLink(null);
       sileo.info("Comprobante observado. El cliente puede volver a subirlo desde el mismo enlace.");
     }
+  };
+
+  // --- PLANES DE PAGO POR CUOTAS / ANTICIPOS ---
+  const abrirCrearPlan = () => {
+    setPlanForm({
+      deal_id: "",
+      contacto_id: "",
+      cliente_nombre: "",
+      cliente_telefono: "",
+      cliente_email: "",
+      concepto: "",
+      monto_total: 0,
+      preset: "50_50",
+      cuotas: buildPresetCuotas(0, "50_50"),
+      generar_enlaces: true,
+      notas: ""
+    });
+    setShowPlanModal(true);
+  };
+
+  const onSelectPlanDeal = (dealId) => {
+    const dl = (db.deals || []).find(d => d.id === dealId);
+    const ct = dl ? (db.contactos || []).find(c => c.id === dl.contacto_id) : null;
+    const total = Number(dl?.valor) || 0;
+    setPlanForm(p => ({
+      ...p,
+      deal_id: dealId,
+      contacto_id: ct?.id || p.contacto_id,
+      cliente_nombre: ct?.nombre || p.cliente_nombre || dl?.titulo || "",
+      cliente_telefono: ct?.telefono || p.cliente_telefono,
+      cliente_email: ct?.email || p.cliente_email,
+      concepto: dl?.titulo || p.concepto,
+      monto_total: total,
+      cuotas: buildPresetCuotas(total, p.preset)
+    }));
+  };
+
+  const guardarPlanPagos = async () => {
+    if (savingRef.current) return;
+    if (!planForm.cliente_nombre.trim() || !planForm.concepto.trim()) {
+      return sileo.error("Indica el cliente y el concepto del plan de pagos.");
+    }
+    const cleanCuotas = (planForm.cuotas || []).filter(c => Number(c.monto) > 0);
+    if (cleanCuotas.length === 0) return sileo.error("Agrega al menos una cuota con monto mayor a 0.");
+
+    savingRef.current = true;
+    setSavingAction(true);
+    try {
+      const planId = "pln" + uid();
+      const totalCalc = cleanCuotas.reduce((s, c) => s + (Number(c.monto) || 0), 0);
+      const finalCuotas = [];
+      const linksToCreate = [];
+
+      for (let i = 0; i < cleanCuotas.length; i++) {
+        const c = cleanCuotas[i];
+        let linkId = null;
+        let linkToken = null;
+        if (planForm.generar_enlaces) {
+          linkId = "plk" + uid() + i;
+          linkToken = "pay" + uid() + i;
+          linksToCreate.push({
+            id: linkId,
+            token: linkToken,
+            contacto_id: planForm.contacto_id || null,
+            deal_id: planForm.deal_id || null,
+            plan_pago_id: planId,
+            cuota_id: c.id,
+            cliente_nombre: planForm.cliente_nombre.trim(),
+            cliente_telefono: planForm.cliente_telefono.trim(),
+            cliente_email: planForm.cliente_email.trim(),
+            concepto: `${planForm.concepto.trim()} — ${c.descripcion}`,
+            monto: Number(c.monto) || 0,
+            fecha_vencimiento: c.fecha_vencimiento,
+            empresa_emisora: orgName,
+            datos_bancarios: { ...bankDetails },
+            estado: "pendiente",
+            creado: new Date().toISOString()
+          });
+        }
+        finalCuotas.push({
+          ...c,
+          monto: Number(c.monto) || 0,
+          estado: c.estado || "pendiente",
+          enlace_cobro_id: linkId,
+          enlace_cobro_token: linkToken
+        });
+      }
+
+      const planRec = {
+        id: planId,
+        deal_id: planForm.deal_id || null,
+        contacto_id: planForm.contacto_id || null,
+        cliente_nombre: planForm.cliente_nombre.trim(),
+        cliente_telefono: planForm.cliente_telefono.trim(),
+        cliente_email: planForm.cliente_email.trim(),
+        concepto: planForm.concepto.trim(),
+        monto_total: totalCalc,
+        cuotas: finalCuotas,
+        notas: planForm.notas.trim(),
+        creado: new Date().toISOString()
+      };
+
+      const { error } = await guardarEnSupa("planes_pago", planRec);
+      if (error) return;
+      if (linksToCreate.length > 0) {
+        await guardarEnSupa("enlaces_cobro", linksToCreate);
+      }
+      sileo.success(`Plan de ${finalCuotas.length} cuotas creado${linksToCreate.length > 0 ? " con enlaces de cobro listos" : ""}`);
+      setShowPlanModal(false);
+      setTab("planes");
+    } finally {
+      savingRef.current = false;
+      setSavingAction(false);
+    }
+  };
+
+  const marcarCuotaPagada = async (plan, cuota) => {
+    const hoy = new Date().toISOString().slice(0, 10);
+    const nextCuotas = (plan.cuotas || []).map(c =>
+      c.id === cuota.id ? { ...c, estado: "pagada", fecha_pago: hoy } : c
+    );
+    const { error } = await guardarEnSupa("planes_pago", { ...plan, cuotas: nextCuotas });
+    if (error) return;
+
+    if (cuota.enlace_cobro_id) {
+      const linkObj = payLinks.find(l => l.id === cuota.enlace_cobro_id);
+      if (linkObj && linkObj.estado !== "aprobado") {
+        await guardarEnSupa("enlaces_cobro", {
+          ...linkObj,
+          estado: "aprobado",
+          fecha_aprobacion: hoy,
+          aprobado_por: db.usuario?.name || "Administrador"
+        });
+      }
+    }
+
+    downloadPaymentReceiptPdf({
+      empresa: orgName,
+      numero: `REC-${String(cuota.enlace_cobro_token || cuota.id).slice(-6).toUpperCase()}`,
+      fecha: hoy,
+      clienteNombre: plan.cliente_nombre,
+      clienteEmail: plan.cliente_email,
+      clienteTelefono: plan.cliente_telefono,
+      concepto: `${plan.concepto} — ${cuota.descripcion}`,
+      monto: Number(cuota.monto) || 0,
+      metodoPago: `Transferencia (${bankDetails.banco})`,
+      notas: `Plan de pagos: ${plan.concepto}`,
+      recibidoPor: db.usuario?.name || bankDetails.titular
+    });
+    sileo.success("Cuota marcada como pagada y Comprobante PDF generado");
+  };
+
+  const asegurarLinkParaCuota = async (plan, cuota) => {
+    if (cuota.enlace_cobro_token) return cuota.enlace_cobro_token;
+    const linkId = "plk" + uid();
+    const linkToken = "pay" + uid();
+    await guardarEnSupa("enlaces_cobro", {
+      id: linkId,
+      token: linkToken,
+      contacto_id: plan.contacto_id || null,
+      deal_id: plan.deal_id || null,
+      plan_pago_id: plan.id,
+      cuota_id: cuota.id,
+      cliente_nombre: plan.cliente_nombre,
+      cliente_telefono: plan.cliente_telefono || "",
+      cliente_email: plan.cliente_email || "",
+      concepto: `${plan.concepto} — ${cuota.descripcion}`,
+      monto: Number(cuota.monto) || 0,
+      fecha_vencimiento: cuota.fecha_vencimiento,
+      empresa_emisora: orgName,
+      datos_bancarios: { ...bankDetails },
+      estado: "pendiente",
+      creado: new Date().toISOString()
+    });
+    const nextCuotas = (plan.cuotas || []).map(c =>
+      c.id === cuota.id ? { ...c, enlace_cobro_id: linkId, enlace_cobro_token: linkToken } : c
+    );
+    await guardarEnSupa("planes_pago", { ...plan, cuotas: nextCuotas });
+    return linkToken;
+  };
+
+  const abrirWaCuota = async (plan, cuota) => {
+    const tok = await asegurarLinkParaCuota(plan, cuota);
+    const url = buildCobroLink(tok);
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    setWaModal({
+      title: `Enviar cuota · ${plan.cliente_nombre}`,
+      phone: plan.cliente_telefono || "",
+      accountId: activeWa?.id || "",
+      dealId: plan.deal_id || null,
+      texto: cuota.estado === "pagada"
+        ? `Estimado/a ${plan.cliente_nombre}, confirmamos la recepción y aprobación de su cuota *${cuota.descripcion}* (${money(cuota.monto)}) correspondiente a *${plan.concepto}*.\n\nPuede descargar su Comprobante Oficial en PDF aquí:\n${url}`
+        : `Estimado/a ${plan.cliente_nombre}, le compartimos la orden de pago correspondiente a *${cuota.descripcion}* de *${plan.concepto}* por *${money(cuota.monto)}* (vencimiento: ${fdate(cuota.fecha_vencimiento)}).\n\nEn el siguiente enlace encontrará nuestros datos de *${bankDetails.banco}* y podrá adjuntar su comprobante:\n${url}`
+    });
   };
 
   // --- ENVIAR POR WHATSAPP (CON CONFIRMACIÓN) ---
@@ -531,6 +824,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               <Btn size="sm" onClick={abrirCrearPortal}><Ico k="plus" size={14} /> Nuevo Portal Cliente</Btn>
             ) : tab === "cobros" ? (
               <Btn size="sm" onClick={abrirCrearCobro}><Ico k="plus" size={14} /> Nuevo Cobro Recurrente</Btn>
+            ) : tab === "planes" ? (
+              <Btn size="sm" onClick={abrirCrearPlan}><Ico k="plus" size={14} /> Nuevo Plan de Pagos</Btn>
             ) : (
               <Btn size="sm" onClick={() => abrirCrearPayLink()}><Ico k="plus" size={14} /> Nuevo Enlace de Cobro</Btn>
             )}
@@ -542,6 +837,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
         {[
           { id: "portales", label: `Portales de Clientes (${portals.length})`, icon: "link" },
+          { id: "planes", label: `Planes de Pago / Cuotas (${planes.length})`, icon: "layers" },
           { id: "cobros", label: `Cobros Recurrentes (${cobros.filter(c => c.estado === "activo").length})`, icon: "calendar" },
           { id: "enlaces", label: `Enlaces de Cobro (${payLinks.length})`, icon: "credit-card", badge: pendingReceiptsCount }
         ].map(t => (
@@ -568,8 +864,31 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
       </div>
 
       {/* TAB 1: PORTALES */}
-      {tab === "portales" && (
-        portals.length === 0 ? (
+      {tab === "portales" && (() => {
+        const portalGroups = new Map();
+        portals.forEach(pt => {
+          const k = `${String(pt.deal_id || "").trim()}|${String(pt.cliente_nombre || "").trim().toLowerCase()}|${String(pt.proyecto_titulo || "").trim().toLowerCase()}`;
+          if (!portalGroups.has(k)) portalGroups.set(k, []);
+          portalGroups.get(k).push(pt);
+        });
+        const dupPortals = [];
+        portalGroups.forEach(list => {
+          if (list.length <= 1) return;
+          const sorted = list.slice().sort((a, b) => new Date(a.creado || 0) - new Date(b.creado || 0));
+          dupPortals.push(...sorted.slice(1));
+        });
+        const limpiarDupPortales = async () => {
+          if (!eliminarDeSupa || dupPortals.length === 0 || cleaningDupPortals) return;
+          if (!confirm(`Se encontraron ${dupPortals.length} portal(es) duplicado(s). ¿Eliminar las copias repetidas y conservar el portal principal de cada cliente?`)) return;
+          setCleaningDupPortals(true);
+          try {
+            for (const dp of dupPortals) await eliminarDeSupa("client_portals", dp.id);
+            sileo.success(`${dupPortals.length} portal(es) duplicado(s) eliminados`);
+          } finally {
+            setCleaningDupPortals(false);
+          }
+        };
+        return portals.length === 0 ? (
           <Tarjeta style={{ padding: 36, textAlign: "center" }}>
             <Vacio text="Aún no has creado portales para clientes. Crea uno y comparte el enlace por WhatsApp para dar una experiencia de nivel ejecutivo." />
             <div style={{ marginTop: 14 }}>
@@ -577,6 +896,15 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             </div>
           </Tarjeta>
         ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {dupPortals.length > 0 && eliminarDeSupa && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "10px 14px", borderRadius: 6, background: "rgba(185,28,28,0.06)", border: "1px solid rgba(185,28,28,0.22)", flexWrap: "wrap" }}>
+              <span style={{ fontSize: 12.5, color: T.whiteOff }}>Se detectaron <strong>{dupPortals.length}</strong> portales duplicados para el mismo cliente/proyecto.</span>
+              <Btn variant="peligro" size="sm" onClick={limpiarDupPortales} disabled={cleaningDupPortals}>
+                <Ico k="trash" size={12} /> {cleaningDupPortals ? "Limpiando..." : `Limpiar duplicados (${dupPortals.length})`}
+              </Btn>
+            </div>
+          )}
           <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
             {portals.map(pt => {
               const dl = (db.deals || []).find(d => d.id === pt.deal_id);
@@ -628,8 +956,9 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               );
             })}
           </div>
-        )
-      )}
+          </div>
+        );
+      })()}
 
       {/* TAB 2: COBROS RECURRENTES */}
       {tab === "cobros" && (
@@ -896,6 +1225,284 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         </div>
       )}
 
+      {/* TAB 4: PLANES DE PAGO POR CUOTAS Y ANTICIPOS */}
+      {tab === "planes" && (() => {
+        const totContratado = planes.reduce((s, p) => s + (Number(p.monto_total) || 0), 0);
+        const totCobrado = planes.reduce((s, p) => s + (p.cuotas || []).filter(c => c.estado === "pagada").reduce((a, c) => a + (Number(c.monto) || 0), 0), 0);
+        const totSaldo = Math.max(0, totContratado - totCobrado);
+        const cuotasVencidas = planes.reduce((s, p) => s + (p.cuotas || []).filter(c => c.estado !== "pagada" && daysUntil(c.fecha_vencimiento) < 0).length, 0);
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div className="crm-grid-4-mobile-2" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+              {[
+                { label: "Total Contratado", val: money(totContratado), color: T.white },
+                { label: "Total Cobrado", val: money(totCobrado), color: T.green },
+                { label: "Saldo Pendiente", val: money(totSaldo), color: T.amber },
+                { label: "Cuotas Vencidas", val: cuotasVencidas, color: cuotasVencidas > 0 ? T.red : T.whiteDim }
+              ].map((k, i) => (
+                <Tarjeta key={i} style={{ padding: "14px 16px", background: T.bg1 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".04em" }}>{k.label}</div>
+                  <div style={{ fontSize: 21, fontWeight: 800, color: k.color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{k.val}</div>
+                </Tarjeta>
+              ))}
+            </div>
+
+            {planes.length === 0 ? (
+              <Tarjeta style={{ padding: 36, textAlign: "center" }}>
+                <Vacio text="Aún no tienes planes de cuotas o anticipos. Divide cualquier proyecto en hitos (ej. 50% / 25% / 25%), cobra cada cuota con su enlace y emite el Estado de Cuenta oficial en PDF." />
+                <div style={{ marginTop: 14 }}>
+                  <Btn onClick={abrirCrearPlan}><Ico k="plus" size={14} /> Crear primer Plan de Pagos</Btn>
+                </div>
+              </Tarjeta>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                {planes.map(plan => {
+                  const cuotas = plan.cuotas || [];
+                  const total = Number(plan.monto_total) || cuotas.reduce((s, c) => s + (Number(c.monto) || 0), 0);
+                  const pagado = cuotas.filter(c => c.estado === "pagada").reduce((s, c) => s + (Number(c.monto) || 0), 0);
+                  const saldo = Math.max(0, total - pagado);
+                  const pct = total > 0 ? Math.round((pagado / total) * 100) : 0;
+                  return (
+                    <Tarjeta key={plan.id} style={{ padding: 18, background: T.bg1, display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 15, fontWeight: 800, color: T.white }}>{plan.cliente_nombre}</span>
+                            <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 4, background: saldo <= 0 ? T.greenS : T.bg2, color: saldo <= 0 ? T.green : T.whiteDim, border: `1px solid ${saldo <= 0 ? T.green : T.border}` }}>
+                              {saldo <= 0 ? "LIQUIDADO" : `${pct}% COBRADO`}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12.5, color: T.whiteOff, marginTop: 2 }}>{plan.concepto}</div>
+                          <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2, fontVariantNumeric: "tabular-nums" }}>
+                            Contratado: <strong>{money(total)}</strong> · Abonado: <strong style={{ color: T.green }}>{money(pagado)}</strong> · Saldo: <strong style={{ color: saldo > 0 ? T.amber : T.green }}>{money(saldo)}</strong>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          <Btn
+                            size="sm"
+                            variant="secundario"
+                            onClick={() => {
+                              downloadAccountStatementPdf({ plan, empresa: orgName, bank: bankDetails, emitidoPor: db.usuario?.name || "" });
+                              sileo.success("Estado de Cuenta PDF generado");
+                            }}
+                          >
+                            <Ico k="download" size={12} /> Estado de Cuenta PDF
+                          </Btn>
+                          {eliminarDeSupa && (
+                            <Btn
+                              size="sm"
+                              variant="fantasma"
+                              onClick={() => { if (confirm(`¿Eliminar el plan de pagos de ${plan.cliente_nombre}?`)) eliminarDeSupa("planes_pago", plan.id); }}
+                              style={{ color: T.red }}
+                            >
+                              <Ico k="trash" size={12} />
+                            </Btn>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ height: 5, borderRadius: 3, background: T.bg2, overflow: "hidden" }}>
+                        <div style={{ height: "100%", width: `${pct}%`, background: saldo <= 0 ? T.green : T.teal, transition: "width .3s ease" }} />
+                      </div>
+
+                      <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: 6 }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                          <thead>
+                            <tr style={{ background: T.bg0, borderBottom: `1px solid ${T.border}`, color: T.whiteDim, fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>
+                              <th style={{ padding: "8px 10px", textAlign: "left" }}>Cuota / Hito</th>
+                              <th style={{ padding: "8px 10px", textAlign: "center" }}>Vencimiento</th>
+                              <th style={{ padding: "8px 10px", textAlign: "right" }}>Importe</th>
+                              <th style={{ padding: "8px 10px", textAlign: "center" }}>Estado</th>
+                              <th style={{ padding: "8px 10px", textAlign: "right" }}>Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {cuotas.map((c, idx) => {
+                              const linkedPay = c.enlace_cobro_id ? payLinks.find(l => l.id === c.enlace_cobro_id) : null;
+                              const isPaid = c.estado === "pagada" || linkedPay?.estado === "aprobado";
+                              const inReview = !isPaid && linkedPay?.estado === "comprobante_subido";
+                              const overdue = !isPaid && daysUntil(c.fecha_vencimiento) < 0;
+                              return (
+                                <tr key={c.id || idx} style={{ borderBottom: idx < cuotas.length - 1 ? `1px solid ${T.border}` : "none" }}>
+                                  <td style={{ padding: "9px 10px", fontWeight: 600, color: T.white }}>{c.descripcion}</td>
+                                  <td style={{ padding: "9px 10px", textAlign: "center", color: overdue ? T.red : T.whiteDim }}>{c.fecha_vencimiento ? fdate(c.fecha_vencimiento) : "—"}</td>
+                                  <td style={{ padding: "9px 10px", textAlign: "right", fontWeight: 700, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(c.monto)}</td>
+                                  <td style={{ padding: "9px 10px", textAlign: "center" }}>
+                                    <span style={{
+                                      fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 4,
+                                      background: isPaid ? T.greenS : inReview ? T.amberS : overdue ? T.redS : T.bg2,
+                                      color: isPaid ? T.green : inReview ? T.amber : overdue ? T.red : T.whiteDim
+                                    }}>
+                                      {isPaid ? "PAGADA" : inReview ? "COMPROBANTE SUBIDO" : overdue ? "VENCIDA" : "PENDIENTE"}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: "9px 10px", textAlign: "right" }}>
+                                    <div style={{ display: "inline-flex", gap: 5, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                                      {inReview && linkedPay && (
+                                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(linkedPay); }} style={{ height: 26, fontSize: 11 }}>
+                                          Revisar
+                                        </Btn>
+                                      )}
+                                      {!isPaid && (
+                                        <Btn size="sm" variant="secundario" onClick={() => marcarCuotaPagada(plan, c)} style={{ height: 26, fontSize: 11 }}>
+                                          Marcar Pagada
+                                        </Btn>
+                                      )}
+                                      <Btn size="sm" onClick={() => abrirWaCuota(plan, { ...c, estado: isPaid ? "pagada" : c.estado })} style={{ height: 26, fontSize: 11 }}>
+                                        <Ico k="phone" size={11} /> WA
+                                      </Btn>
+                                      <Btn
+                                        size="sm"
+                                        variant="secundario"
+                                        onClick={async () => {
+                                          const tok = await asegurarLinkParaCuota(plan, c);
+                                          const u = buildCobroLink(tok);
+                                          try { await navigator.clipboard.writeText(u); sileo.success("Enlace de cuota copiado"); } catch (_) { window.prompt("Copia el enlace:", u); }
+                                        }}
+                                        style={{ height: 26, fontSize: 11 }}
+                                        title="Copiar enlace de cobro"
+                                      >
+                                        <Ico k="copy" size={11} />
+                                      </Btn>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </Tarjeta>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* MODAL CREAR PLAN DE PAGOS */}
+      <Modal open={showPlanModal} onClose={() => setShowPlanModal(false)} title="Nuevo Plan de Pagos / Cuotas" width={660}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+          <Campo label="Vincular desde Negocio / Deal (opcional)">
+            <Sel value={planForm.deal_id} onChange={e => onSelectPlanDeal(e.target.value)}>
+              <option value="">— Seleccionar negocio —</option>
+              {(db.deals || []).map(d => <option key={d.id} value={d.id}>{d.titulo} ({money(d.valor || 0)})</option>)}
+            </Sel>
+          </Campo>
+
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Campo label="Cliente *">
+              <Inp value={planForm.cliente_nombre} onChange={e => setPlanForm(p => ({ ...p, cliente_nombre: e.target.value }))} placeholder="Nombre completo" />
+            </Campo>
+            <Campo label="WhatsApp del cliente">
+              <Inp value={planForm.cliente_telefono} onChange={e => setPlanForm(p => ({ ...p, cliente_telefono: e.target.value }))} placeholder="+593 99..." />
+            </Campo>
+          </div>
+
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+            <Campo label="Proyecto / Concepto General *">
+              <Inp value={planForm.concepto} onChange={e => setPlanForm(p => ({ ...p, concepto: e.target.value }))} placeholder="Ej. Desarrollo Web Corporativo" />
+            </Campo>
+            <Campo label="Importe Total ($) *">
+              <Inp
+                type="number"
+                min="1"
+                value={planForm.monto_total}
+                onChange={e => {
+                  const val = Number(e.target.value) || 0;
+                  setPlanForm(p => ({ ...p, monto_total: val, cuotas: buildPresetCuotas(val, p.preset) }));
+                }}
+              />
+            </Campo>
+          </div>
+
+          <div>
+            <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 6 }}>
+              Esquema de Distribución Rápida
+            </div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {[
+                { id: "50_50", label: "50% / 50%" },
+                { id: "50_25_25", label: "50% / 25% / 25%" },
+                { id: "3_cuotas", label: "3 Cuotas iguales" },
+                { id: "4_cuotas", label: "4 Cuotas mensuales" }
+              ].map(pr => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() => setPlanForm(p => ({ ...p, preset: pr.id, cuotas: buildPresetCuotas(p.monto_total, pr.id) }))}
+                  style={{
+                    padding: "6px 11px", borderRadius: 5, fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+                    background: planForm.preset === pr.id ? T.teal : T.bg0,
+                    color: planForm.preset === pr.id ? T.btnText : T.whiteOff,
+                    border: `1px solid ${planForm.preset === pr.id ? T.teal : T.borderHi}`
+                  }}
+                >
+                  {pr.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 7, padding: 12, borderRadius: 6, background: T.bg0, border: `1px solid ${T.border}` }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase" }}>Detalle de Cuotas</span>
+              <Btn
+                size="sm"
+                variant="secundario"
+                onClick={() => setPlanForm(p => ({
+                  ...p,
+                  cuotas: [...p.cuotas, { id: "qx_" + uid(), descripcion: `Cuota ${p.cuotas.length + 1}`, monto: 0, fecha_vencimiento: addDaysStr(30), estado: "pendiente" }]
+                }))}
+                style={{ height: 25, fontSize: 11 }}
+              >
+                + Añadir cuota
+              </Btn>
+            </div>
+            {(planForm.cuotas || []).map((c, idx) => (
+              <div key={c.id} style={{ display: "grid", gridTemplateColumns: "1.6fr 105px 132px 28px", gap: 6, alignItems: "center" }}>
+                <Inp
+                  value={c.descripcion}
+                  onChange={e => setPlanForm(p => ({ ...p, cuotas: p.cuotas.map((x, i) => i === idx ? { ...x, descripcion: e.target.value } : x) }))}
+                  placeholder="Descripción de cuota"
+                />
+                <Inp
+                  type="number"
+                  value={c.monto}
+                  onChange={e => setPlanForm(p => ({ ...p, cuotas: p.cuotas.map((x, i) => i === idx ? { ...x, monto: Number(e.target.value) || 0 } : x) }))}
+                />
+                <Inp
+                  type="date"
+                  value={c.fecha_vencimiento}
+                  onChange={e => setPlanForm(p => ({ ...p, cuotas: p.cuotas.map((x, i) => i === idx ? { ...x, fecha_vencimiento: e.target.value } : x) }))}
+                />
+                {planForm.cuotas.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setPlanForm(p => ({ ...p, cuotas: p.cuotas.filter((_, i) => i !== idx) }))}
+                    style={{ background: "none", border: "none", color: T.red, cursor: "pointer", padding: 4 }}
+                  >
+                    <Ico k="x" size={13} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: T.whiteOff, cursor: "pointer" }}>
+            <input type="checkbox" checked={planForm.generar_enlaces} onChange={e => setPlanForm(p => ({ ...p, generar_enlaces: e.target.checked }))} />
+            <span>Generar automáticamente un <strong>Enlace de Cobro</strong> (con datos de {bankDetails.banco}) para cada cuota</span>
+          </label>
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 10, borderTop: `1px solid ${T.border}` }}>
+            <Btn variant="secundario" onClick={() => setShowPlanModal(false)} disabled={savingAction}>Cancelar</Btn>
+            <Btn onClick={guardarPlanPagos} disabled={savingAction}>{savingAction ? "Creando..." : "Crear Plan de Pagos"}</Btn>
+          </div>
+        </div>
+      </Modal>
+
       {/* MODAL DATOS BANCARIOS */}
       <Modal open={showBankModal} onClose={() => setShowBankModal(false)} title="Configurar Datos Bancarios de Cobro" width={540}>
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -974,8 +1581,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             Se incluirán automáticamente los datos de <strong>{bankDetails.banco}</strong> ({bankDetails.numero_cuenta} · {bankDetails.titular}).
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
-            <Btn variant="secundario" onClick={() => setShowPayLinkModal(false)}>Cancelar</Btn>
-            <Btn onClick={crearEnlaceCobro}>Crear Enlace de Cobro</Btn>
+            <Btn variant="secundario" onClick={() => setShowPayLinkModal(false)} disabled={savingAction}>Cancelar</Btn>
+            <Btn onClick={crearEnlaceCobro} disabled={savingAction}>{savingAction ? "Generando..." : "Crear Enlace de Cobro"}</Btn>
           </div>
         </div>
       </Modal>
@@ -1153,8 +1760,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
           </div>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
-            <Btn variant="secundario" onClick={() => setShowPortalModal(false)}>Cancelar</Btn>
-            <Btn onClick={guardarPortal}>{editPortalId ? "Guardar Cambios" : "Crear Portal Compartible"}</Btn>
+            <Btn variant="secundario" onClick={() => setShowPortalModal(false)} disabled={savingAction}>Cancelar</Btn>
+            <Btn onClick={guardarPortal} disabled={savingAction}>{savingAction ? "Guardando..." : (editPortalId ? "Guardar Cambios" : "Crear Portal Compartible")}</Btn>
           </div>
         </div>
       </Modal>
@@ -1215,8 +1822,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
           </Campo>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
-            <Btn variant="secundario" onClick={() => setShowCobroModal(false)}>Cancelar</Btn>
-            <Btn onClick={guardarCobro}>{editCobroId ? "Guardar Cambios" : "Guardar Cobro"}</Btn>
+            <Btn variant="secundario" onClick={() => setShowCobroModal(false)} disabled={savingAction}>Cancelar</Btn>
+            <Btn onClick={guardarCobro} disabled={savingAction}>{savingAction ? "Guardando..." : (editCobroId ? "Guardar Cambios" : "Guardar Cobro")}</Btn>
           </div>
         </div>
       </Modal>

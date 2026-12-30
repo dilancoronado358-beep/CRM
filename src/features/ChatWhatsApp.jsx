@@ -1172,6 +1172,9 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
     const pendingPayLink = contact
       ? (db.enlaces_cobro || []).find(p => p && p.estado !== "aprobado" && (p.contacto_id === contact.id || String(p.cliente_nombre || "").toLowerCase() === String(contact.nombre || "").toLowerCase()))
       : (db.enlaces_cobro || []).find(p => p && p.estado !== "aprobado");
+    const pendingContract = contact
+      ? (db.contratos_legales || []).find(c => c && c.estado !== "firmado" && (c.contacto_id === contact.id || String(c.cliente_nombre || "").toLowerCase() === String(contact.nombre || "").toLowerCase()))
+      : (db.contratos_legales || []).find(c => c && c.estado !== "firmado");
 
     const dyn = [];
     if (activeBk) {
@@ -1199,6 +1202,15 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
         atajo: "/cobro",
         categoria: "Accesos CRM",
         mensaje: `Hola {nombre}, aquí tienes tu enlace de pago por *${pendingPayLink.concepto}* ($${pendingPayLink.monto}). Dentro encuentras los datos bancarios y el botón para subir tu comprobante:\n${baseUrl}#/cobro/${pendingPayLink.token || pendingPayLink.id}`
+      });
+    }
+    if (pendingContract) {
+      dyn.push({
+        id: "__dyn_contrato",
+        titulo: `Contrato ${pendingContract.numero || ""} (${pendingContract.cliente_nombre || "Pendiente"})`.trim(),
+        atajo: "/contrato",
+        categoria: "Accesos CRM",
+        mensaje: `Estimado/a {nombre},\n\nAdjuntamos el enlace seguro para revisar y firmar electrónicamente el contrato *${pendingContract.numero || ""}* correspondiente a *${pendingContract.proyecto || pendingContract.titulo || "nuestros servicios"}*:\n${baseUrl}#/contrato/${pendingContract.token || pendingContract.id}\n\nAl finalizar la firma podrás descargar tu copia oficial en PDF.`
       });
     }
     if (clientPortal) {

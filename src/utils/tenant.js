@@ -66,6 +66,10 @@ export const JSONB_ORG_FIELD = {
   proyectos_entrega: "config",
   enlaces_cobro: "config",
   web_widgets: "config",
+  planes_pago: "config",
+  tickets_soporte: "config",
+  contratos_legales: "config",
+  activos_clientes: "config",
   auditoria: "detalles",
   whatsapp_automations: "trigger_conditions",
 };

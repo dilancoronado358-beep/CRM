@@ -727,6 +727,8 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   const [showImport, setShowImport] = useState(false);
   const [lossModal, setLossModal] = useState(null); // { deal, targetEtapaId, targetEtNombre, motivo, nota }
   const [wonPromptDeal, setWonPromptDeal] = useState(null);
+  const [creatingProj, setCreatingProj] = useState(false);
+  const creatingProjRef = useRef(false);
 
   const LOSS_REASONS = [
     "Precio / Presupuesto",
@@ -954,69 +956,84 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
   };
 
   const crearProyectoDesdeDealGanado = async (deal) => {
-    if (!deal) return;
-    const ct = (db.contactos || []).find(c => c.id === deal.contacto_id);
-    const orgAct = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0];
-    const orgName = orgAct?.nombre || db.empresaConfigs?.nombre || "Ensing";
-    const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
-    const tpls = Array.isArray(orgAct?.config?.project_templates) && orgAct.config.project_templates.length > 0
-      ? orgAct.config.project_templates
-      : null;
-    const firstTplTasks = tpls?.[0]?.tareas || [
-      { titulo: "Recepción de requerimientos y accesos del cliente", dias: 2, visible_cliente: true },
-      { titulo: "Desarrollo / Implementación inicial", dias: 7, visible_cliente: true },
-      { titulo: "Revisión con cliente y ajustes finales", dias: 11, visible_cliente: true },
-      { titulo: "Entrega final y capacitación", dias: 14, visible_cliente: true }
-    ];
-    const proj = {
-      id: "prj" + uid(),
-      deal_id: deal.id,
-      contacto_id: ct?.id || null,
-      cliente_nombre: ct?.nombre || deal.titulo,
-      cliente_telefono: ct?.telefono || "",
-      cliente_email: ct?.email || "",
-      titulo: deal.titulo,
-      responsable: deal.responsable || db.usuario?.name || "",
-      fecha_entrega: addDays(15),
-      estado: "en_curso",
-      notas: deal.notas || "",
-      tareas: firstTplTasks.map((t, i) => ({
-        id: "ptk" + uid() + i,
-        titulo: t.titulo,
-        completada: false,
-        visible_cliente: t.visible_cliente !== false,
-        fecha_limite: addDays(t.dias || (i + 1) * 3),
-        responsable: deal.responsable || db.usuario?.name || ""
-      })),
-      creado: new Date().toISOString()
-    };
-    await guardarEnSupa("proyectos_entrega", proj);
-    // Crear Portal si no existe
-    const yaPortal = (db.client_portals || []).some(p => p.deal_id === deal.id);
-    if (!yaPortal) {
-      await guardarEnSupa("client_portals", {
-        id: "pt" + uid(),
-        token: "cli" + uid(),
+    if (!deal || creatingProjRef.current) return;
+    const yaProyecto = (db.proyectos_entrega || []).find(p => p.deal_id === deal.id);
+    if (yaProyecto) {
+      setWonPromptDeal(null);
+      sileo.info("Este negocio ya tiene un proyecto de entrega activo.");
+      if (setModulo) setModulo("proyectos");
+      return;
+    }
+    creatingProjRef.current = true;
+    setCreatingProj(true);
+    try {
+      const ct = (db.contactos || []).find(c => c.id === deal.contacto_id);
+      const orgAct = (db.organizacion || []).find(o => o.id === db.usuario?.org_id) || (db.organizacion || [])[0];
+      const orgName = orgAct?.nombre || db.empresaConfigs?.nombre || "Ensing";
+      const addDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+      const tpls = Array.isArray(orgAct?.config?.project_templates) && orgAct.config.project_templates.length > 0
+        ? orgAct.config.project_templates
+        : null;
+      const firstTplTasks = tpls?.[0]?.tareas || [
+        { titulo: "Recepción de requerimientos y accesos del cliente", dias: 2, visible_cliente: true },
+        { titulo: "Desarrollo / Implementación inicial", dias: 7, visible_cliente: true },
+        { titulo: "Revisión con cliente y ajustes finales", dias: 11, visible_cliente: true },
+        { titulo: "Entrega final y capacitación", dias: 14, visible_cliente: true }
+      ];
+      const proj = {
+        id: "prj" + uid(),
         deal_id: deal.id,
         contacto_id: ct?.id || null,
         cliente_nombre: ct?.nombre || deal.titulo,
-        cliente_email: ct?.email || "",
         cliente_telefono: ct?.telefono || "",
-        proyecto_titulo: deal.titulo,
-        empresa_emisora: orgName,
-        asesor_nombre: deal.responsable || db.usuario?.name || "Ejecutivo",
-        asesor_telefono: db.usuario?.telefono || "",
-        mensaje_bienvenida: "Aquí puedes seguir paso a paso el avance de tu proyecto y tus documentos en tiempo real.",
-        mostrar_etapas: true,
-        mostrar_cotizaciones: true,
-        mostrar_facturas: true,
-        activo: true,
+        cliente_email: ct?.email || "",
+        titulo: deal.titulo,
+        responsable: deal.responsable || db.usuario?.name || "",
+        fecha_entrega: addDays(15),
+        estado: "en_curso",
+        notas: deal.notas || "",
+        tareas: firstTplTasks.map((t, i) => ({
+          id: "ptk" + uid() + i,
+          titulo: t.titulo,
+          completada: false,
+          visible_cliente: t.visible_cliente !== false,
+          fecha_limite: addDays(t.dias || (i + 1) * 3),
+          responsable: deal.responsable || db.usuario?.name || ""
+        })),
         creado: new Date().toISOString()
-      });
+      };
+      const { error } = await guardarEnSupa("proyectos_entrega", proj);
+      if (error) return;
+      // Crear Portal si no existe
+      const yaPortal = (db.client_portals || []).some(p => p.deal_id === deal.id);
+      if (!yaPortal) {
+        await guardarEnSupa("client_portals", {
+          id: "pt" + uid(),
+          token: "cli" + uid(),
+          deal_id: deal.id,
+          contacto_id: ct?.id || null,
+          cliente_nombre: ct?.nombre || deal.titulo,
+          cliente_email: ct?.email || "",
+          cliente_telefono: ct?.telefono || "",
+          proyecto_titulo: deal.titulo,
+          empresa_emisora: orgName,
+          asesor_nombre: deal.responsable || db.usuario?.name || "Ejecutivo",
+          asesor_telefono: db.usuario?.telefono || "",
+          mensaje_bienvenida: "Aquí puedes seguir paso a paso el avance de tu proyecto y tus documentos en tiempo real.",
+          mostrar_etapas: true,
+          mostrar_cotizaciones: true,
+          mostrar_facturas: true,
+          activo: true,
+          creado: new Date().toISOString()
+        });
+      }
+      setWonPromptDeal(null);
+      sileo.success("Proyecto de entrega y Portal del Cliente creados");
+      if (setModulo) setModulo("proyectos");
+    } finally {
+      creatingProjRef.current = false;
+      setCreatingProj(false);
     }
-    setWonPromptDeal(null);
-    sileo.success("Proyecto de entrega y Portal del Cliente creados");
-    if (setModulo) setModulo("proyectos");
   };
 
   const confirmarEliminarPipeline = async (plTarget) => {
@@ -2903,9 +2920,9 @@ export const Pipeline = ({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModul
               Felicidades por cerrar <strong>{wonPromptDeal.titulo}</strong> ({money(wonPromptDeal.valor || 0)}). ¿Quieres crear ahora su <strong>Proyecto de Entrega con checklist y Portal del Cliente</strong>?
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 8, borderTop: `1px solid ${T.border}` }}>
-              <Btn variant="secundario" size="sm" onClick={() => setWonPromptDeal(null)}>Ahora no</Btn>
-              <Btn size="sm" onClick={() => crearProyectoDesdeDealGanado(wonPromptDeal)}>
-                <Ico k="check" size={13} /> Crear Proyecto + Portal
+              <Btn variant="secundario" size="sm" onClick={() => setWonPromptDeal(null)} disabled={creatingProj}>Ahora no</Btn>
+              <Btn size="sm" onClick={() => crearProyectoDesdeDealGanado(wonPromptDeal)} disabled={creatingProj}>
+                <Ico k="check" size={13} /> {creatingProj ? "Creando..." : "Crear Proyecto + Portal"}
               </Btn>
             </div>
           </div>

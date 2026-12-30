@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import { T } from "../theme";
 import { uid, fdate, getApiUrl } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, Tarjeta, EncabezadoSeccion, Ico, Vacio } from "../components/ui";
@@ -68,6 +68,11 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
   const [newTaskDate, setNewTaskDate] = useState(addDaysYmd(3));
   const [waModal, setWaModal] = useState(null);
   const [sendingWa, setSendingWa] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [cleaningDups, setCleaningDups] = useState(false);
+  const creatingRef = useRef(false);
+  const portalLockRef = useRef(false);
+  const detailRef = useRef(null);
 
   // Plantilla editor
   const [tplForm, setTplForm] = useState({ id: "", nombre: "", descripcion: "", tareasText: "" });
@@ -84,6 +89,45 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
     () => (db.proyectos_entrega || []).slice().sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0)),
     [db.proyectos_entrega]
   );
+
+  // Detectar proyectos duplicados exactos (mismo cliente + título/deal) conservando el de mayor avance o más antiguo
+  const duplicateProjects = useMemo(() => {
+    const groups = new Map();
+    proyectos.forEach(p => {
+      const key = `${String(p.deal_id || "").trim()}|${String(p.titulo || "").trim().toLowerCase()}|${String(p.cliente_nombre || "").trim().toLowerCase()}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    });
+    const extras = [];
+    groups.forEach(list => {
+      if (list.length <= 1) return;
+      const sorted = list.slice().sort((a, b) => {
+        const doneA = (a.tareas || []).filter(t => t.completada).length;
+        const doneB = (b.tareas || []).filter(t => t.completada).length;
+        if (doneB !== doneA) return doneB - doneA;
+        return new Date(a.creado || 0) - new Date(b.creado || 0);
+      });
+      extras.push(...sorted.slice(1));
+    });
+    return extras;
+  }, [proyectos]);
+
+  const limpiarDuplicados = async () => {
+    if (!eliminarDeSupa || duplicateProjects.length === 0 || cleaningDups) return;
+    if (!confirm(`Se encontraron ${duplicateProjects.length} proyectos duplicados.\n\nSe conservará la versión principal (con mayor avance) y se eliminarán las copias repetidas. ¿Continuar?`)) return;
+    setCleaningDups(true);
+    try {
+      for (const dup of duplicateProjects) {
+        await eliminarDeSupa("proyectos_entrega", dup.id);
+      }
+      if (selectedId && duplicateProjects.some(d => d.id === selectedId)) {
+        setSelectedId(null);
+      }
+      sileo.success(`${duplicateProjects.length} proyecto(s) duplicado(s) eliminados`);
+    } finally {
+      setCleaningDups(false);
+    }
+  };
 
   const waAccs = useMemo(
     () => getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario),
@@ -173,65 +217,88 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
   };
 
   const crearProyecto = async () => {
+    if (creatingRef.current) return;
     if (!form.titulo.trim() || !form.cliente_nombre.trim()) {
       return sileo.error("Indica el título del proyecto y el nombre del cliente.");
     }
-    const tpl = templates.find(t => t.id === form.plantilla_id);
-    const tareas = (tpl?.tareas || []).map((t, idx) => ({
-      id: "ptk" + uid() + idx,
-      titulo: t.titulo,
-      completada: false,
-      visible_cliente: t.visible_cliente !== false,
-      fecha_limite: addDaysYmd(t.dias || (idx + 1) * 3),
-      responsable: form.responsable || db.usuario?.name || ""
-    }));
 
-    const proj = {
-      id: "prj" + uid(),
-      deal_id: form.deal_id || null,
-      contacto_id: form.contacto_id || null,
-      cliente_nombre: form.cliente_nombre.trim(),
-      cliente_telefono: form.cliente_telefono.trim(),
-      cliente_email: form.cliente_email.trim(),
-      titulo: form.titulo.trim(),
-      responsable: form.responsable || db.usuario?.name || "",
-      fecha_entrega: form.fecha_entrega || addDaysYmd(15),
-      estado: "en_curso",
-      notas: form.notas.trim(),
-      tareas,
-      creado: new Date().toISOString()
-    };
-
-    const { error } = await guardarEnSupa("proyectos_entrega", proj);
-    if (error) return;
-
-    // Si pidió crear Portal del Cliente y aún no existe, crearlo automáticamente
-    if (form.crear_portal && !findPortalForProject(proj)) {
-      const portalRec = {
-        id: "pt" + uid(),
-        token: "cli" + uid(),
-        deal_id: proj.deal_id,
-        contacto_id: proj.contacto_id,
-        cliente_nombre: proj.cliente_nombre,
-        cliente_email: proj.cliente_email,
-        cliente_telefono: proj.cliente_telefono,
-        proyecto_titulo: proj.titulo,
-        empresa_emisora: orgName,
-        asesor_nombre: proj.responsable || db.usuario?.name || "Ejecutivo",
-        asesor_telefono: db.usuario?.telefono || "",
-        mensaje_bienvenida: "Aquí puedes seguir paso a paso el avance de tu proyecto y tus documentos en tiempo real.",
-        mostrar_etapas: true,
-        mostrar_cotizaciones: true,
-        mostrar_facturas: true,
-        activo: true,
-        creado: new Date().toISOString()
-      };
-      await guardarEnSupa("client_portals", portalRec);
+    // Evitar duplicados accidentales para el mismo deal o mismo cliente + título
+    const tituloLow = form.titulo.trim().toLowerCase();
+    const clienteLow = form.cliente_nombre.trim().toLowerCase();
+    const yaExiste = proyectos.find(p =>
+      (form.deal_id && p.deal_id === form.deal_id) ||
+      (String(p.titulo || "").trim().toLowerCase() === tituloLow && String(p.cliente_nombre || "").trim().toLowerCase() === clienteLow)
+    );
+    if (yaExiste) {
+      sileo.info("Este proyecto ya existe. Se abrió el registro existente para evitar duplicados.");
+      setShowModal(false);
+      setSelectedId(yaExiste.id);
+      return;
     }
 
-    sileo.success("Proyecto de entrega creado y conectado al Portal del Cliente");
-    setShowModal(false);
-    setSelectedId(proj.id);
+    creatingRef.current = true;
+    setCreating(true);
+    try {
+      const tpl = templates.find(t => t.id === form.plantilla_id);
+      const tareas = (tpl?.tareas || []).map((t, idx) => ({
+        id: "ptk" + uid() + idx,
+        titulo: t.titulo,
+        completada: false,
+        visible_cliente: t.visible_cliente !== false,
+        fecha_limite: addDaysYmd(t.dias || (idx + 1) * 3),
+        responsable: form.responsable || db.usuario?.name || ""
+      }));
+
+      const proj = {
+        id: "prj" + uid(),
+        deal_id: form.deal_id || null,
+        contacto_id: form.contacto_id || null,
+        cliente_nombre: form.cliente_nombre.trim(),
+        cliente_telefono: form.cliente_telefono.trim(),
+        cliente_email: form.cliente_email.trim(),
+        titulo: form.titulo.trim(),
+        responsable: form.responsable || db.usuario?.name || "",
+        fecha_entrega: form.fecha_entrega || addDaysYmd(15),
+        estado: "en_curso",
+        notas: form.notas.trim(),
+        tareas,
+        creado: new Date().toISOString()
+      };
+
+      const { error } = await guardarEnSupa("proyectos_entrega", proj);
+      if (error) return;
+
+      // Si pidió crear Portal del Cliente y aún no existe, crearlo automáticamente
+      if (form.crear_portal && !findPortalForProject(proj)) {
+        const portalRec = {
+          id: "pt" + uid(),
+          token: "cli" + uid(),
+          deal_id: proj.deal_id,
+          contacto_id: proj.contacto_id,
+          cliente_nombre: proj.cliente_nombre,
+          cliente_email: proj.cliente_email,
+          cliente_telefono: proj.cliente_telefono,
+          proyecto_titulo: proj.titulo,
+          empresa_emisora: orgName,
+          asesor_nombre: proj.responsable || db.usuario?.name || "Ejecutivo",
+          asesor_telefono: db.usuario?.telefono || "",
+          mensaje_bienvenida: "Aquí puedes seguir paso a paso el avance de tu proyecto y tus documentos en tiempo real.",
+          mostrar_etapas: true,
+          mostrar_cotizaciones: true,
+          mostrar_facturas: true,
+          activo: true,
+          creado: new Date().toISOString()
+        };
+        await guardarEnSupa("client_portals", portalRec);
+      }
+
+      sileo.success("Proyecto de entrega creado y conectado al Portal del Cliente");
+      setShowModal(false);
+      setSelectedId(proj.id);
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
   };
 
   const updateProject = async (proj, patch) => {
@@ -280,32 +347,39 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
   const asegurarPortal = async (proj) => {
     const existing = findPortalForProject(proj);
     if (existing) return existing;
-    const portalRec = {
-      id: "pt" + uid(),
-      token: "cli" + uid(),
-      deal_id: proj.deal_id || null,
-      contacto_id: proj.contacto_id || null,
-      cliente_nombre: proj.cliente_nombre,
-      cliente_email: proj.cliente_email || "",
-      cliente_telefono: proj.cliente_telefono || "",
-      proyecto_titulo: proj.titulo,
-      empresa_emisora: orgName,
-      asesor_nombre: proj.responsable || db.usuario?.name || "Ejecutivo",
-      asesor_telefono: db.usuario?.telefono || "",
-      mensaje_bienvenida: "Aquí puedes revisar en tiempo real el avance de tu proyecto y tus entregables.",
-      mostrar_etapas: true,
-      mostrar_cotizaciones: true,
-      mostrar_facturas: true,
-      activo: true,
-      creado: new Date().toISOString()
-    };
-    await guardarEnSupa("client_portals", portalRec);
-    sileo.success("Portal del cliente creado y vinculado");
-    return portalRec;
+    if (portalLockRef.current) return null;
+    portalLockRef.current = true;
+    try {
+      const portalRec = {
+        id: "pt" + uid(),
+        token: "cli" + uid(),
+        deal_id: proj.deal_id || null,
+        contacto_id: proj.contacto_id || null,
+        cliente_nombre: proj.cliente_nombre,
+        cliente_email: proj.cliente_email || "",
+        cliente_telefono: proj.cliente_telefono || "",
+        proyecto_titulo: proj.titulo,
+        empresa_emisora: orgName,
+        asesor_nombre: proj.responsable || db.usuario?.name || "Ejecutivo",
+        asesor_telefono: db.usuario?.telefono || "",
+        mensaje_bienvenida: "Aquí puedes revisar en tiempo real el avance de tu proyecto y tus entregables.",
+        mostrar_etapas: true,
+        mostrar_cotizaciones: true,
+        mostrar_facturas: true,
+        activo: true,
+        creado: new Date().toISOString()
+      };
+      await guardarEnSupa("client_portals", portalRec);
+      sileo.success("Portal del cliente creado y vinculado");
+      return portalRec;
+    } finally {
+      portalLockRef.current = false;
+    }
   };
 
   const abrirWaAvance = async (proj) => {
     const pt = await asegurarPortal(proj);
+    if (!pt) return;
     const pct = getProgress(proj);
     const url = buildPortalLink(pt.token || pt.id);
     const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
@@ -393,6 +467,11 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
         sub="Controla paso a paso la entrega de cada venta ganada y sincronízala en vivo con el Portal del Cliente"
         actions={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {duplicateProjects.length > 0 && eliminarDeSupa && (
+              <Btn variant="peligro" size="sm" onClick={limpiarDuplicados} disabled={cleaningDups}>
+                <Ico k="trash" size={13} /> {cleaningDups ? "Limpiando..." : `Limpiar duplicados (${duplicateProjects.length})`}
+              </Btn>
+            )}
             <Btn variant="secundario" size="sm" onClick={() => setShowTemplatesModal(true)}>
               <Ico k="layers" size={13} /> Plantillas ({templates.length})
             </Btn>
@@ -485,7 +564,12 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
               return (
                 <Tarjeta
                   key={p.id}
-                  onClick={() => setSelectedId(p.id)}
+                  onClick={() => {
+                    setSelectedId(p.id);
+                    if (typeof window !== "undefined" && window.innerWidth <= 900) {
+                      setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+                    }
+                  }}
                   style={{
                     padding: 16, cursor: "pointer", background: T.bg1,
                     border: `1.5px solid ${isSel ? T.teal : T.border}`,
@@ -530,6 +614,7 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
             const pct = getProgress(selectedProj);
             const portal = findPortalForProject(selectedProj);
             return (
+              <div ref={detailRef}>
               <Tarjeta style={{ padding: 18, background: T.bg1, display: "flex", flexDirection: "column", gap: 14, position: "sticky", top: 12 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
                   <div>
@@ -571,6 +656,7 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
                       size="sm"
                       onClick={async () => {
                         const pt = await asegurarPortal(selectedProj);
+                        if (!pt) return;
                         window.open(buildPortalLink(pt.token || pt.id), "_blank");
                       }}
                       style={{ height: 29, fontSize: 11.5 }}
@@ -582,6 +668,7 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
                       size="sm"
                       onClick={async () => {
                         const pt = await asegurarPortal(selectedProj);
+                        if (!pt) return;
                         const u = buildPortalLink(pt.token || pt.id);
                         try { await navigator.clipboard.writeText(u); sileo.success("Link del Portal copiado"); } catch (_) { window.prompt("Copia el link:", u); }
                       }}
@@ -676,6 +763,7 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
                   </Btn>
                 </div>
               </Tarjeta>
+              </div>
             );
           })()}
         </div>
@@ -735,8 +823,8 @@ export const ProyectosEntrega = ({ db, guardarEnSupa, eliminarDeSupa, setModulo 
           </label>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, paddingTop: 10, borderTop: `1px solid ${T.border}` }}>
-            <Btn variant="secundario" size="sm" onClick={() => setShowModal(false)}>Cancelar</Btn>
-            <Btn size="sm" onClick={crearProyecto}>Crear Proyecto</Btn>
+            <Btn variant="secundario" size="sm" onClick={() => setShowModal(false)} disabled={creating}>Cancelar</Btn>
+            <Btn size="sm" onClick={crearProyecto} disabled={creating}>{creating ? "Creando..." : "Crear Proyecto"}</Btn>
           </div>
         </div>
       </Modal>

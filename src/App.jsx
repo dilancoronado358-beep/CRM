@@ -43,6 +43,9 @@ import { PortalClientes } from "./features/PortalClientes";
 import { EncuestasNPS } from "./features/EncuestasNPS";
 import { ProyectosEntrega } from "./features/ProyectosEntrega";
 import { WidgetWeb } from "./features/WidgetWeb";
+import { TicketsSoporte } from "./features/TicketsSoporte";
+import { ContratosLegales } from "./features/ContratosLegales";
+import { ActivosClientes } from "./features/ActivosClientes";
 import { NotificationCenter } from "./features/NotificationCenter";
 import { DataHygiene } from "./features/DataHygiene";
 import { Login } from "./features/Login";
@@ -58,6 +61,7 @@ import { PortalPublico } from "./features/PortalPublico";
 import { EncuestaPublica } from "./features/EncuestaPublica";
 import { CobroPublico } from "./features/CobroPublico";
 import { WidgetPublico } from "./features/WidgetPublico";
+import { ContratoPublico } from "./features/ContratoPublico";
 
 // Chatbots y Chat Interno
 import { ChatWhatsApp } from "./features/ChatWhatsApp";
@@ -93,21 +97,6 @@ import { evaluateInactivityRules } from "./automationRunner";
 // DICCIONARIO GLOBAL COMPLETO  (es = clave, en/ru/fr = traducciones)
 // âââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââââ
 const DICT = {
-  // ââ Navegación principal ââââââââââââââââââââââââââââââââââââââââââââââââââ
-  "Control Center": { en: "Control Center", ru: "ÐÐ°Ð½ÐµÐ»Ñ ÑÐ¿ÑÐ°Ð²Ð»ÐµÐ½Ð¸Ñ", fr: "Tableau de Bord" },
-  "Pipeline (Kanban)": { en: "Pipeline", ru: "ÐÐ¾ÑÐ¾Ð½ÐºÐ° Ð¿ÑÐ¾Ð´Ð°Ð¶", fr: "Pipeline" },
-  "Deals / Oportunidades": { en: "Deals", ru: "Ð¡Ð´ÐµÐ»ÐºÐ¸", fr: "Opportunités" },
-  "Directorio Contactos": { en: "Contacts", ru: "ÐÐ¾Ð½ÑÐ°ÐºÑÑ", fr: "Contacts" },
-  "Empresas": { en: "Companies", ru: "ÐÐ¾Ð¼Ð¿Ð°Ð½Ð¸Ð¸", fr: "Entreprises" },
-  "Registro Actividades": { en: "Activity Log", ru: "ÐÑÑÐ½Ð°Ð» Ð°ÐºÑÐ¸Ð²Ð½Ð¾ÑÑÐ¸", fr: "Journal d'Activités" },
-  "Gestión de Tareas": { en: "Tasks", ru: "ÐÐ°Ð´Ð°ÑÐ¸", fr: "TÃ¢ches" },
-  "Catálogo & Precios": { en: "Catalog", ru: "ÐÐ°ÑÐ°Ð»Ð¾Ð³", fr: "Catalogue" },
-  "Bandeja de Correo": { en: "Inbox", ru: "ÐÑÐ¾Ð´ÑÑÐ¸Ðµ", fr: "BoÃ®te de Réception" },
-  "Plantillas Email": { en: "Email Templates", ru: "Ð¨Ð°Ð±Ð»Ð¾Ð½Ñ", fr: "ModÃ¨les Email" },
-  "Calendario Global": { en: "Calendar", ru: "ÐÐ°Ð»ÐµÐ½Ð´Ð°ÑÑ", fr: "Calendrier" },
-  "Gestión Documental": { en: "Documents", ru: "ÐÐ¾ÐºÑÐ¼ÐµÐ½ÑÑ", fr: "Documents" },
-  "Automatizaciones": { en: "Automations", ru: "ÐÐ²ÑÐ¾Ð¼Ð°ÑÐ¸Ð·Ð°ÑÐ¸Ñ", fr: "Automatisations" },
-  "Secuencias Email": { en: "Email Sequences", ru: "Ð¦ÐµÐ¿Ð¾ÑÐºÐ¸ Ð¿Ð¸ÑÐµÐ¼", fr: "Séquences Email" },
   // ——— Navegación principal ————————————————————————————————————————————————————————————————————————————————————————————————————————————————
   "Control Center": { en: "Control Center", ru: "Панель управления", fr: "Tableau de Bord" },
   "Asistente Ensing": { en: "Ensing Assistant", ru: "Ассистент Ensing", fr: "Assistant Ensing" },
@@ -134,6 +123,9 @@ const DICT = {
   "Portal & Cobros": { en: "Client Portal & Billing", ru: "Портал и подписки", fr: "Portail & Abonnements" },
   "Encuestas & Reseñas": { en: "Surveys & Reviews", ru: "Опросы и отзывы", fr: "Avis & Sondages" },
   "Proyectos & Entregas": { en: "Delivery Projects", ru: "Проекты и задачи", fr: "Projets & Livraisons" },
+  "Contratos & Firmas": { en: "Contracts & Signatures", ru: "Договоры и подписи", fr: "Contrats & Signatures" },
+  "Tickets & Soporte": { en: "Support Tickets", ru: "Тикеты поддержки", fr: "Tickets Support" },
+  "Activos & Renovaciones": { en: "Client Assets & Renewals", ru: "Активы и продления", fr: "Actifs & Renouvellements" },
   "Widget Web": { en: "Web Widget", ru: "Веб-виджет", fr: "Widget Web" },
   "Limpieza de Datos": { en: "Data Hygiene", ru: "Очистка данных", fr: "Nettoyage des Données" },
   "Configuración": { en: "Settings", ru: "Настройки", fr: "Paramètres" },
@@ -283,7 +275,6 @@ const DICT = {
   // ——— General / Misceláneos ———————————————————————————————————————————————————————————————————————————————————————————————————————————————
   "Cargando...": { en: "Loading...", ru: "Загрузка...", fr: "Chargement..." },
   "Sin resultados": { en: "No results", ru: "Нет результатов", fr: "Aucun résultat" },
-  "Acciones": { en: "Actions", ru: "Действия", fr: "Actions" },
   "Detalles": { en: "Details", ru: "Подробности", fr: "Détails" },
   "Historial": { en: "History", ru: "История", fr: "Historique" },
   "Archivos": { en: "Files", ru: "Файлы", fr: "Fichiers" },
@@ -943,6 +934,10 @@ export default function App() {
     const wdgToken = hashURL.replace("#/widget/", "").split("?")[0];
     return <WidgetPublico token={wdgToken} />;
   }
+  if (hashURL.startsWith("#/contrato/")) {
+    const cTok = hashURL.replace("#/contrato/", "").split("?")[0];
+    return <ContratoPublico token={cTok} />;
+  }
 
   // Prevención de Crash por Anclas en Landing Pages
   if (hashURL === "#form-section" || hashURL === "#features-section") {
@@ -1032,6 +1027,7 @@ export default function App() {
     { id: "agenda_citas", label: t("Agenda de Citas"), role: t("Agenda"), comp: AgendaCitas },
     { id: "catalogo", label: t("Catálogo & Precios"), role: t("Facturación"), comp: Productos },
     { id: "cotizaciones", label: t("Propuestas & Cotizaciones"), role: t("Facturación"), comp: Cotizaciones },
+    { id: "contratos", label: t("Contratos & Firmas"), role: t("Facturación"), comp: ContratosLegales },
     { id: "portal_clientes", label: t("Portal & Cobros"), role: t("Facturación"), comp: PortalClientes },
     { id: "tienda", label: t("Tienda"), role: t("Facturación"), comp: Tienda },
     { id: "facturacion", label: t("Facturación"), role: t("Facturación"), comp: Facturacion },
@@ -1045,6 +1041,8 @@ export default function App() {
     { id: "programados", label: t("Mensajes Programados"), role: t("Comunicación"), comp: MensajesProgramados },
     { id: "plantillas", label: t("Plantillas Email"), role: t("Comunicación"), comp: PlantillasEmail },
     { id: "calendario", label: t("Calendario Global"), role: t("Herramientas"), comp: Calendario },
+    { id: "tickets", label: t("Tickets & Soporte"), role: t("Herramientas"), comp: TicketsSoporte },
+    { id: "activos", label: t("Activos & Renovaciones"), role: t("Herramientas"), comp: ActivosClientes },
     { id: "documentos", label: t("Gestión Documental"), role: t("Sistema"), comp: Documentos },
     { id: "email_sequences", label: t("Secuencias Email"), role: t("Comunicación"), comp: EmailSequences },
     { id: "workflows", label: t("Automatizaciones"), role: t("Sistema"), comp: Automatizaciones, managerOrAdminOnly: true },
@@ -1167,7 +1165,23 @@ export default function App() {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return !isNaN(target.getTime()) && Math.round((target.getTime() - today.getTime()) / 86400000) <= 7;
-  }).length + (db.enlaces_cobro || []).filter(p => p && p.estado === "comprobante_subido").length;
+  }).length + (db.enlaces_cobro || []).filter(p => p && p.estado === "comprobante_subido").length + (db.planes_pago || []).reduce((acc, pl) => {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const overdue = (pl?.cuotas || []).filter(c => {
+      if (!c || c.estado === "pagada" || !c.fecha_vencimiento) return false;
+      const d = new Date(String(c.fecha_vencimiento).slice(0, 10) + "T00:00:00");
+      return !isNaN(d.getTime()) && d <= today;
+    }).length;
+    return acc + overdue;
+  }, 0);
+  const openTicketsCount = (db.tickets_soporte || []).filter(tk => tk && (tk.estado === "abierto" || tk.estado === "en_progreso")).length;
+  const expiringAssetsCount = (db.activos_clientes || []).filter(a => {
+    if (!a || a.estado === "cancelado" || !a.fecha_vencimiento) return false;
+    const target = new Date(String(a.fecha_vencimiento).slice(0, 10) + "T00:00:00");
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return !isNaN(target.getTime()) && Math.round((target.getTime() - today.getTime()) / 86400000) <= 30;
+  }).length;
   void teamUnreadTick;
 
   return (
@@ -1233,9 +1247,9 @@ export default function App() {
                   const showLabel = isMobile || menuAbierto;
                   const icons = { 
                     dashboard: "board", mi_dia: "star", asistente: "zap", pipeline: "funnel", deals: "dollar", proyectos: "layers", contactos: "users", empresas: "building", 
-                    actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", portal_clientes: "link", chat_equipo: "message", email: "mail", whatsapp: "phone", 
+                    actividades: "lightning", tareas: "check", agenda_citas: "calendar", catalogo: "grid", cotizaciones: "check-circle", contratos: "note", portal_clientes: "link", chat_equipo: "message", email: "mail", whatsapp: "phone", 
                     telegram: "paper-plane", instagram: "camera", facebook: "users", programados: "clock", plantillas: "template", 
-                    calendario: "calendar", documentos: "note", workflows: "var", notas: "note", reportes: "chart", encuestas: "star", 
+                    calendario: "calendar", tickets: "inbox", activos: "lock", documentos: "note", workflows: "var", notas: "note", reportes: "chart", encuestas: "star", 
                     config: "cog", formularios: "template", widget_web: "chat", websites: "link", playbook: "book", email_sequences: "mail",
                     hygiene: "hygiene", finanzas: "credit-card",
                     tienda: "grid", facturacion: "note", soporte: "mail"
@@ -1243,6 +1257,8 @@ export default function App() {
                   const showTeamBadge = m.id === "chat_equipo" && teamUnreadCount > 0;
                   const showSchedBadge = m.id === "programados" && pendingSchedCount > 0;
                   const showCobrosBadge = m.id === "portal_clientes" && urgentCobrosCount > 0;
+                  const showTicketsBadge = m.id === "tickets" && openTicketsCount > 0;
+                  const showActivosBadge = m.id === "activos" && expiringAssetsCount > 0;
                   return (
                     <button key={m.id} onClick={() => { setModulo(m.id); if (isMobile) setMobileMenuOpen(false); }} title={!showLabel ? m.label : undefined}
                       style={{ 
@@ -1335,6 +1351,48 @@ export default function App() {
                           right: showLabel ? undefined : 4
                         }}>
                           {urgentCobrosCount > 99 ? "99+" : urgentCobrosCount}
+                        </span>
+                      )}
+                      {showTicketsBadge && (
+                        <span style={{
+                          minWidth: 18,
+                          height: 18,
+                          padding: "0 5px",
+                          borderRadius: 99,
+                          background: T.red,
+                          color: "#FFFFFF",
+                          fontSize: 10,
+                          fontWeight: 800,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 3,
+                          right: showLabel ? undefined : 4
+                        }}>
+                          {openTicketsCount > 99 ? "99+" : openTicketsCount}
+                        </span>
+                      )}
+                      {showActivosBadge && (
+                        <span style={{
+                          minWidth: 18,
+                          height: 18,
+                          padding: "0 5px",
+                          borderRadius: 99,
+                          background: T.amber,
+                          color: "#111111",
+                          fontSize: 10,
+                          fontWeight: 800,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 3,
+                          right: showLabel ? undefined : 4
+                        }}>
+                          {expiringAssetsCount > 99 ? "99+" : expiringAssetsCount}
                         </span>
                       )}
                     </button>
