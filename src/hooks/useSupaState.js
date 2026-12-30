@@ -4,6 +4,369 @@ import { SEMILLA } from "../data/seed";
 import { applyTheme } from "../theme";
 import { sileo as toast } from "../utils/sileo";
 import { OWNER_ORG_ID, isUUID, belongsToOrg, stampRowForOrg } from "../utils/tenant";
+import {
+  saveOfflineSnapshot,
+  loadOfflineSnapshot,
+  enqueueOfflineOp,
+  getOfflineQueue,
+  removeOfflineOp,
+  updateOfflineOpRetry,
+  applyPendingOpsToState,
+  clearOfflineData
+} from "../utils/offlineStore";
+
+const isOfflineNow = () => typeof navigator !== "undefined" && navigator.onLine === false;
+
+const isNetworkFailure = (err) => {
+  if (isOfflineNow()) return true;
+  if (!err) return false;
+  if (err.name === "AbortError" || err instanceof TypeError) return true;
+  const msg = String(err.message || err || "");
+  return /failed to fetch|networkerror|load failed|network request failed|err_internet|offline|timeout|aborted/i.test(msg);
+};
+
+const LANDING_PACKED_TABLES = new Set([
+  "formularios_publicos", "automatizaciones", "finanzas_gastos",
+  "whatsapp_plantillas", "cotizaciones", "scheduled_messages",
+  "booking_links", "client_portals", "cobros_recurrentes",
+  "wa_bot_config", "wa_campanas", "encuestas_nps",
+  "proyectos_entrega", "enlaces_cobro", "web_widgets",
+  "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes"
+]);
+
+const STATE_PRESERVE_TABLES = new Set([
+  ...LANDING_PACKED_TABLES,
+  "landing_pages", "team_chat_rooms", "team_chat_messages"
+]);
+
+const resolveDeleteTargetTable = (tabla) => {
+  if (tabla === "plantillasEmail") return "plantillasemail";
+  if (LANDING_PACKED_TABLES.has(tabla)) return "landing_pages";
+  return tabla;
+};
+
+const prepareSupabaseWrite = (tabla, registro, activeOrgId) => {
+  const isBatch = Array.isArray(registro);
+  const stampOne = (item) => {
+    if (tabla === "organizacion") return { ...item };
+    return stampRowForOrg(tabla, item, item?.org_id && isUUID(item.org_id) ? item.org_id : activeOrgId);
+  };
+  const payload = isBatch ? registro.map(stampOne) : stampOne(registro);
+  if (!isBatch && tabla === "tareas" && !payload.creado) {
+    payload.creado = new Date().toISOString();
+  }
+
+  let targetTable = tabla;
+  let dbPayload = payload;
+  let stateRecord = isBatch ? payload : { ...payload };
+
+  if (tabla === "plantillasEmail") {
+    targetTable = "plantillasemail";
+  } else if (tabla === "organizacion") {
+    const prevCfg = (payload.config && typeof payload.config === "object") ? payload.config : {};
+    const mergedCfg = {
+      ...prevCfg,
+      ...(payload.plan ? { plan: payload.plan } : {}),
+      ...(payload.slug ? { slug: payload.slug } : {}),
+      ...(payload.wa_server_url ? { wa_server_url: payload.wa_server_url } : {})
+    };
+    dbPayload = {
+      id: payload.id,
+      nombre: payload.nombre || "Organización",
+      config: mergedCfg,
+      ...(payload.wa_server_url ? { wa_server_url: payload.wa_server_url } : {})
+    };
+    stateRecord = hydrateOrg({
+      ...dbPayload,
+      plan: mergedCfg.plan || payload.plan || "estandar",
+      slug: mergedCfg.slug || payload.slug || ""
+    });
+  } else if (tabla === "formularios_publicos") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `form-${p.id}`,
+      nombre: p.nombre || "Formulario",
+      activa: true,
+      contenido: { campos: p.campos || [] },
+      config: { __type: "form", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "automatizaciones") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `auto-${p.id}`,
+      nombre: p.nombre || "Regla",
+      activa: p.activo !== false,
+      contenido: { tipo: p.tipo || "" },
+      config: { __type: "automation", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "finanzas_gastos") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `gasto-${p.id}`,
+      nombre: p.descripcion || p.categoria || "Gasto",
+      activa: true,
+      contenido: { monto: p.monto || 0 },
+      config: { __type: "gasto", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "whatsapp_plantillas") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `watpl-${p.id}`,
+      nombre: p.titulo || p.nombre || "Plantilla WhatsApp",
+      activa: p.activo !== false,
+      contenido: { mensaje: p.mensaje || "" },
+      config: { __type: "wa_template", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "cotizaciones") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `prop-${p.token || p.id}`,
+      nombre: p.numero || "Cotización",
+      activa: true,
+      contenido: { items: p.items || [], total: p.total || 0 },
+      config: { __type: "quote", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "scheduled_messages") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `sched-${p.id}`,
+      nombre: p.canal === "email" ? (p.asunto || "Email programado") : (p.destino_nombre || "WhatsApp programado"),
+      activa: p.estado === "pendiente",
+      contenido: { mensaje: p.mensaje || "", programado_para: p.programado_para || "" },
+      config: { __type: "sched_msg", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "booking_links") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `bk-${p.slug || p.id}`,
+      nombre: p.titulo || "Agenda de Citas",
+      activa: p.activo !== false,
+      contenido: { duracion_min: p.duracion_min || 30, ubicacion: p.ubicacion || "" },
+      config: { __type: "booking_link", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "client_portals") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `portal-${p.token || p.id}`,
+      nombre: p.cliente_nombre || "Portal del Cliente",
+      activa: p.activo !== false,
+      contenido: { proyecto_titulo: p.proyecto_titulo || "" },
+      config: { __type: "client_portal", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "cobros_recurrentes") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `rec-${p.id}`,
+      nombre: p.concepto || p.cliente_nombre || "Cobro Recurrente",
+      activa: p.estado !== "cancelado",
+      contenido: { monto: p.monto || 0, proximo_cobro: p.proximo_cobro || "" },
+      config: { __type: "recurring_billing", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "wa_bot_config") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `wabot-${p.id}`,
+      nombre: p.nombre || "Bot WhatsApp",
+      activa: Boolean(p.activo),
+      contenido: { horario: p.horario || {} },
+      config: { __type: "wa_bot_cfg", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "wa_campanas") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `wacamp-${p.id}`,
+      nombre: p.nombre || "Campaña WhatsApp",
+      activa: true,
+      contenido: { enviados: p.enviados || 0, fallidos: p.fallidos || 0 },
+      config: { __type: "wa_campaign", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "encuestas_nps") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `nps-${p.token || p.id}`,
+      nombre: p.cliente_nombre || "Encuesta de Satisfacción",
+      activa: true,
+      contenido: { rating: p.rating || 0, respondida: Boolean(p.respondida) },
+      config: { __type: "nps_survey", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "proyectos_entrega") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `proj-${p.id}`,
+      nombre: p.titulo || p.cliente_nombre || "Proyecto de Entrega",
+      activa: p.estado !== "cancelado",
+      contenido: { estado: p.estado || "en_curso", total_tareas: Array.isArray(p.tareas) ? p.tareas.length : 0 },
+      config: { __type: "delivery_project", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "enlaces_cobro") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `cobro-${p.token || p.id}`,
+      nombre: p.concepto || p.cliente_nombre || "Enlace de Cobro",
+      activa: p.estado !== "cancelado",
+      contenido: { monto: Number(p.monto) || 0, estado: p.estado || "pendiente" },
+      config: { __type: "payment_link", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "web_widgets") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `widget-${p.token || p.id}`,
+      nombre: p.nombre || "Widget Web",
+      activa: p.activo !== false,
+      contenido: { capturas: Number(p.capturas) || 0 },
+      config: { __type: "web_widget", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "planes_pago") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `plan-${p.id}`,
+      nombre: p.concepto || p.cliente_nombre || "Plan de Pagos",
+      activa: true,
+      contenido: { monto_total: Number(p.monto_total) || 0, cuotas: Array.isArray(p.cuotas) ? p.cuotas.length : 0 },
+      config: { __type: "payment_plan", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "tickets_soporte") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `tkt-${p.id}`,
+      nombre: p.asunto || p.numero || "Ticket Soporte",
+      activa: p.estado !== "cerrado",
+      contenido: { estado: p.estado || "abierto", prioridad: p.prioridad || "media" },
+      config: { __type: "support_ticket", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "contratos_legales") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `contrato-${p.token || p.id}`,
+      nombre: p.titulo || p.numero || "Contrato Corporativo",
+      activa: true,
+      contenido: { estado: p.estado || "borrador", numero: p.numero || "" },
+      config: { __type: "legal_contract", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "activos_clientes") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `asset-${p.id}`,
+      nombre: p.nombre || p.cliente_nombre || "Activo Cliente",
+      activa: true,
+      contenido: { tipo: p.tipo || "dominio", fecha_vencimiento: p.fecha_vencimiento || "" },
+      config: { __type: "client_asset", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "team_chat_rooms") {
+    targetTable = "team_chat_rooms";
+    const cleanRoom = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      tipo: p.tipo || "group",
+      es_general: Boolean(p.es_general),
+      nombre: p.nombre || "Grupo",
+      descripcion: p.descripcion || "",
+      icono: p.icono || "💬",
+      color: p.color || "#111111",
+      miembros: Array.isArray(p.miembros) ? p.miembros : [],
+      admins: Array.isArray(p.admins) ? p.admins : [],
+      peer_meta: (p.peer_meta && typeof p.peer_meta === "object") ? p.peer_meta : {},
+      creado_por: p.creado_por || null,
+      creado_por_nombre: p.creado_por_nombre || null,
+      ultimo_mensaje: p.ultimo_mensaje || "",
+      ultimo_mensaje_por: p.ultimo_mensaje_por || "",
+      ultima_actividad: p.ultima_actividad || new Date().toISOString(),
+      creado: p.creado || new Date().toISOString()
+    });
+    dbPayload = isBatch ? payload.map(cleanRoom) : cleanRoom(payload);
+  } else if (tabla === "team_chat_messages") {
+    targetTable = "team_chat_messages";
+    const cleanMsg = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      room_id: p.room_id || "",
+      sender_id: String(p.sender_id || ""),
+      sender_name: p.sender_name || "Usuario",
+      sender_avatar: p.sender_avatar || "?",
+      sender_pic: p.sender_pic || null,
+      sender_role: p.sender_role || "ventas",
+      texto: p.texto || "",
+      reply_to: p.reply_to || null,
+      adjunto: p.adjunto || null,
+      deal_ref: p.deal_ref || null,
+      reacciones: (p.reacciones && typeof p.reacciones === "object") ? p.reacciones : {},
+      editado: Boolean(p.editado),
+      eliminado: Boolean(p.eliminado),
+      creado: p.creado || new Date().toISOString()
+    });
+    dbPayload = isBatch ? payload.map(cleanMsg) : cleanMsg(payload);
+  } else if (tabla === "landing_pages") {
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: p.slug || `lp-${p.id}`,
+      nombre: p.titulo || p.nombre || "Landing Page",
+      activa: p.activo !== undefined ? !!p.activo : (p.activa !== undefined ? !!p.activa : true),
+      contenido: { blocks: p.blocks || [] },
+      config: { __type: "landing", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  }
+
+  return { isBatch, payload, targetTable, dbPayload, stateRecord };
+};
 
 /* ═══════════════════════════════════════════
    SUPABASE
@@ -338,11 +701,12 @@ export function clearLocalAuthStorage() {
     });
     sessionStorage.clear();
   } catch (_) {}
+  clearOfflineData().catch(() => {});
 }
 
 // Verifica contra Supabase Auth (/auth/v1/user) si la sesión sigue activa (detecta cierre global remoto)
 async function verifySessionWithServer(accessToken) {
-  if (!accessToken) return "unknown";
+  if (!accessToken || isOfflineNow()) return "unknown";
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 3500);
   try {
@@ -405,6 +769,11 @@ async function getValidToken(forceRefresh = false) {
 
     if (!forceRefresh && sbStorage?.access_token && (!exp || exp - nowSec > 60)) {
       return sbStorage.access_token;
+    }
+
+    // En modo offline nunca intentar refrescar por red ni revocar la sesión local
+    if (isOfflineNow()) {
+      return sbStorage?.access_token || undefined;
     }
 
     if (sbStorage?.refresh_token) {
@@ -482,7 +851,9 @@ export function useSupaState() {
     return base;
   });
 
-  const [estadoSupa, setEstadoSupa] = useState("conectando");
+  const [estadoSupa, setEstadoSupa] = useState(() => (isOfflineNow() ? "offline" : "conectando"));
+  const [isOnline, setIsOnline] = useState(() => !isOfflineNow());
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [cargando, setCargando] = useState(true);
   const [cargandoFondo, setCargandoFondo] = useState(true);
   const [isAppReady, setIsAppReady] = useState(false);
@@ -492,9 +863,22 @@ export function useSupaState() {
   const orgChannelRef = useRef(null);
   const clientSessionIdRef = useRef(`tab_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`);
   const silentSyncInFlightRef = useRef(false);
+  const syncFlushInFlightRef = useRef(false);
   const lastSilentSyncRef = useRef(0);
+  const lastOfflineToastRef = useRef(0);
+  const snapshotSaveTimerRef = useRef(null);
+  const dbRef = useRef(db);
+  dbRef.current = db;
   const userLoadedRef = useRef(null); // tracks which userId has been fully loaded
   const [intentoCarga, setIntentoCarga] = useState(0);
+
+  const scheduleSnapshotSave = useCallback((orgId, userId, stateObj) => {
+    if (!orgId || !stateObj) return;
+    if (snapshotSaveTimerRef.current) clearTimeout(snapshotSaveTimerRef.current);
+    snapshotSaveTimerRef.current = setTimeout(() => {
+      saveOfflineSnapshot(orgId, userId, stateObj).catch(() => {});
+    }, 280);
+  }, []);
 
   // Aplicar cambios en tiempo real recibidos desde otros usuarios/dispositivos de la misma organización
   const applyRemoteDbChange = useCallback((payload) => {
@@ -574,6 +958,7 @@ export function useSupaState() {
         }
 
         if (!changed) return prev;
+        const nextDb = { ...prev, [normTable]: nextLista, ...userUpdate };
         try {
           const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
           if (!cache._org_id || String(cache._org_id).toLowerCase() === String(activeOrg).toLowerCase()) {
@@ -581,12 +966,14 @@ export function useSupaState() {
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
           }
         } catch (_) {}
-        return { ...prev, [normTable]: nextLista, ...userUpdate };
+        scheduleSnapshotSave(activeOrg, nextDb.usuario?.id, nextDb);
+        return nextDb;
       }
 
       if (payload.action === "delete" && payload.id !== undefined && payload.id !== null) {
         if (!lista.some(r => r.id === payload.id)) return prev;
         const filtrada = lista.filter(r => r.id !== payload.id);
+        const nextDb = { ...prev, [normTable]: filtrada };
         try {
           const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
           if (!cache._org_id || String(cache._org_id).toLowerCase() === String(activeOrg).toLowerCase()) {
@@ -594,12 +981,13 @@ export function useSupaState() {
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
           }
         } catch (_) {}
-        return { ...prev, [normTable]: filtrada };
+        scheduleSnapshotSave(activeOrg, nextDb.usuario?.id, nextDb);
+        return nextDb;
       }
 
       return prev;
     });
-  }, []);
+  }, [scheduleSnapshotSave]);
 
   const broadcastDbChange = useCallback((payload) => {
     if (!payload || !payload.table || !payload.action) return;
@@ -653,6 +1041,33 @@ export function useSupaState() {
 
       const userId = userIdForzado || savedUser?.id;
       const esDuenoGlobal = String(oi).toLowerCase() === OWNER_ORG_ID || Boolean(userId && localStorage.getItem("crm_owner_id") === userId);
+      const pendingOps = await getOfflineQueue(oi);
+      setPendingSyncCount(pendingOps.length);
+
+      // Función auxiliar: hidratar desde IndexedDB cuando no hay conexión
+      const hydrateFromOfflineSnapshot = async () => {
+        const snap = await loadOfflineSnapshot(oi, userId);
+        if (snap?.data) {
+          const merged = applyPendingOpsToState(snap.data, pendingOps);
+          setDb(d => ({ ...d, ...merged, usuario: d.usuario || merged.usuario || savedUser }));
+        } else if (pendingOps.length > 0) {
+          setDb(d => applyPendingOpsToState(d, pendingOps));
+        }
+        setEstadoSupa("offline");
+        if (!silent) {
+          setCargando(false);
+          setCargandoFondo(false);
+          setIsAppReady(true);
+        } else {
+          silentSyncInFlightRef.current = false;
+        }
+      };
+
+      // Si el dispositivo está sin conexión, hidratar instantáneamente desde IndexedDB sin esperar timeouts
+      if (isOfflineNow()) {
+        await hydrateFromOfflineSnapshot();
+        return;
+      }
 
       // Si cambió la organización o el usuario respecto a la caché, limpiar TODAS las tablas en memoria inmediatamente
       try {
@@ -762,13 +1177,24 @@ export function useSupaState() {
 
       // 1. Cargar CRÍTICAS primero
       const resCriticos = await fetchData(TABLAS_CRITICAS);
-      const estadoInicial = {};
+      const estadoInicialRaw = {};
       TABLAS_CRITICAS.forEach((tabla, i) => {
         if (resCriticos[i].status === 'fulfilled' && !resCriticos[i].value.error && Array.isArray(resCriticos[i].value.data)) {
           const rows = resCriticos[i].value.data;
-          estadoInicial[tabla] = tabla === "organizacion" ? rows.map(hydrateOrg) : rows;
+          estadoInicialRaw[tabla] = tabla === "organizacion" ? rows.map(hydrateOrg) : rows;
         }
       });
+
+      // Si fallaron todas las tablas críticas (ej. Wi-Fi conectado sin salida a internet), usar modo offline
+      if (Object.keys(estadoInicialRaw).length === 0) {
+        await hydrateFromOfflineSnapshot();
+        return;
+      }
+
+      const freshPendingOps = await getOfflineQueue(oi);
+      setPendingSyncCount(freshPendingOps.length);
+      const estadoInicial = applyPendingOpsToState(estadoInicialRaw, freshPendingOps);
+
       setDb(d => {
         let usuarioActualizado = d.usuario;
         if (Array.isArray(estadoInicial.usuariosApp) && d.usuario) {
@@ -801,11 +1227,14 @@ export function useSupaState() {
           TABLAS_CRITICAS.forEach(t => { if (estadoInicial[t]) cacheData[t] = estadoInicial[t]; });
           sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
         } catch (e) { }
+        scheduleSnapshotSave(oi, userId || usuarioActualizado?.id, nuevoEstado);
         return nuevoEstado;
       });
       if (!silent) {
-        setEstadoSupa("conectado");
+        setEstadoSupa(freshPendingOps.length > 0 ? "sincronizando" : "conectado");
         setIsAppReady(true);
+      } else if (freshPendingOps.length === 0) {
+        setEstadoSupa("conectado");
       }
 
       // 2. Cargar FONDO después (sin bloquear la UI)
@@ -913,10 +1342,13 @@ export function useSupaState() {
           estadoFondo.team_chat_rooms = tRooms;
           estadoFondo.team_chat_messages = tMsgs;
         }
+        const pendingBg = await getOfflineQueue(oi);
+        setPendingSyncCount(pendingBg.length);
+        const estadoFondoFinal = applyPendingOpsToState(estadoFondo, pendingBg);
         setDb(d => {
           let changed = false;
           const nextSlice = {};
-          for (const [k, v] of Object.entries(estadoFondo)) {
+          for (const [k, v] of Object.entries(estadoFondoFinal)) {
             if (!silent || JSON.stringify(d[k]) !== JSON.stringify(v)) {
               nextSlice[k] = v;
               changed = true;
@@ -932,6 +1364,7 @@ export function useSupaState() {
             [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
           } catch (e) { }
+          scheduleSnapshotSave(oi, userId || nuevoEstado.usuario?.id, nuevoEstado);
           return nuevoEstado;
         });
         if (!silent) {
@@ -949,13 +1382,13 @@ export function useSupaState() {
     } catch (e) {
       if (!silent) {
         console.error("Error en cargarDeSupa:", e.message);
-        setEstadoSupa("error");
+        setEstadoSupa(isNetworkFailure(e) ? "offline" : "error");
       }
       if (silent) silentSyncInFlightRef.current = false;
     } finally {
       if (!silent) setCargando(false);
     }
-  }, [setDb]);
+  }, [setDb, scheduleSnapshotSave]);
 
   // ── Sembrar datos iniciales de seed.js en Supabase ────────────────────────
   const sembrarDatos = async () => {
@@ -1050,10 +1483,10 @@ export function useSupaState() {
         if (!montado) return;
         setSession(session);
 
-        // If no session at all, check if we have a valid fallback user
+        // If no session at all, check if we have a valid fallback user or offline cached user
         if (!session) {
-          if (uLocal && uLocal.isFallback && montado) {
-            // Es un usuario de respaldo local, confiamos en él y cargamos sus datos
+          if (uLocal && (uLocal.isFallback || isOfflineNow()) && montado) {
+            // Usuario guardado localmente: permitir arranque y trabajo offline inmediato
             setDb((d) => ({ ...d, usuario: uLocal }));
             await cargarDeSupa(uLocal.org_id, uLocal.id);
             setIsAppReady(true);
@@ -1069,6 +1502,30 @@ export function useSupaState() {
           setIsAppReady(true);
           clearTimeout(timeoutFallback);
           return;
+        }
+
+        // Pre-hidratar instantáneamente desde IndexedDB si ya hay datos guardados (arranque veloz incluso con red lenta/offline)
+        if (uLocal?.org_id) {
+          try {
+            const [snap, pendingAtBoot] = await Promise.all([
+              loadOfflineSnapshot(uLocal.org_id, uLocal.id || session?.user?.id),
+              getOfflineQueue(uLocal.org_id)
+            ]);
+            setPendingSyncCount(pendingAtBoot.length);
+            if (snap?.data && montado) {
+              const mergedSnap = applyPendingOpsToState(snap.data, pendingAtBoot);
+              setDb((d) => ({ ...d, ...mergedSnap, usuario: d.usuario || mergedSnap.usuario || uLocal }));
+              if (isOfflineNow()) {
+                setEstadoSupa("offline");
+                setCargando(false);
+                setCargandoFondo(false);
+                setIsAppReady(true);
+                userLoadedRef.current = session?.user?.id || null;
+                clearTimeout(timeoutFallback);
+                return;
+              }
+            }
+          } catch (_) {}
         }
 
         if (session) {
@@ -1089,24 +1546,26 @@ export function useSupaState() {
             };
           });
 
-          // Consultar directamente vía REST para evitar bloqueos de Supabase JS
+          // Consultar directamente vía REST para evitar bloqueos de Supabase JS (omitir si está sin internet)
           let userRow = null;
-          try {
-            const tk = session.access_token || await getValidToken(false);
-            const rUser = await fetch(`${SUPA_URL}/rest/v1/usuariosApp?select=*&email=eq.${encodeURIComponent(session.user.email)}&limit=1`, {
-              headers: { "apikey": SUPA_KEY, ...(tk ? { "Authorization": `Bearer ${tk}` } : {}) }
-            });
-            if (rUser.ok) {
-              const rows = await rUser.json();
-              userRow = rows?.[0] || null;
+          if (!isOfflineNow()) {
+            try {
+              const tk = session.access_token || await getValidToken(false);
+              const rUser = await fetch(`${SUPA_URL}/rest/v1/usuariosApp?select=*&email=eq.${encodeURIComponent(session.user.email)}&limit=1`, {
+                headers: { "apikey": SUPA_KEY, ...(tk ? { "Authorization": `Bearer ${tk}` } : {}) }
+              });
+              if (rUser.ok) {
+                const rows = await rUser.json();
+                userRow = rows?.[0] || null;
+              }
+            } catch (fetchError) {
+              console.warn("Supabase user fetch error:", fetchError);
             }
-          } catch (fetchError) {
-            console.warn("Supabase user fetch error:", fetchError);
           }
           uLocal = userRow || uLocal;
 
           // AUTO-CREAR FILA SI NO EXISTE EN public.usuariosApp (Ej: Creado desde Supabase UI)
-          if (!uLocal && session?.user) {
+          if (!uLocal && session?.user && !isOfflineNow()) {
             console.log("⚠️ Usuario no existe en public.usuariosApp. Creando automáticamente...");
             const tempName = session.user.user_metadata?.name || session.user.email.split("@")[0];
             const tempAvatar = tempName.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase() || "U";
@@ -1214,8 +1673,13 @@ export function useSupaState() {
         setIsRecoveryMode(true);
       }
 
-      // Handle token refresh failures gracefully
+      // Handle token refresh failures gracefully (NUNCA cerrar sesión si solo falta internet)
       if (event === "TOKEN_REFRESH_FAILED" || event === "SIGNED_OUT") {
+        if (event === "TOKEN_REFRESH_FAILED" && isOfflineNow()) {
+          console.warn("📡 TOKEN_REFRESH_FAILED sin internet: manteniendo sesión offline hasta reconectar.");
+          setEstadoSupa("offline");
+          return;
+        }
         if (event === "TOKEN_REFRESH_FAILED") {
           console.warn("🔑 TOKEN_REFRESH_FAILED: limpiando sesión...");
           localStorage.removeItem("crm_usuario_activo");
@@ -1427,8 +1891,9 @@ export function useSupaState() {
     window.addEventListener("crm-remote-sync", onRemoteSync);
 
     // 3. Respaldo silencioso sin parpadeo al volver a la pestaña/app, al reconectar socket o cada 25s
-    //    + verificación rápida de revocación de sesión global
+    //    + verificación rápida de revocación de sesión global + auto-sincronización de cola offline
     const triggerSilentSync = async (force = false) => {
+      if (isOfflineNow()) return;
       if (typeof document !== "undefined" && document.hidden) return;
       const now = Date.now();
       if (!force && now - lastSilentSyncRef.current < 12000) return;
@@ -1448,6 +1913,12 @@ export function useSupaState() {
           window.location.href = window.location.origin + window.location.pathname;
           return;
         }
+      }
+      // Si hay cambios offline pendientes, subirlos primero antes de refrescar desde Supabase
+      const pendingNow = await getOfflineQueue(activeOrg);
+      if (pendingNow.length > 0 && flushOfflineQueueRef.current) {
+        await flushOfflineQueueRef.current({ silent: true });
+        return;
       }
       cargarDeSupa(activeOrg, activeUserId, { silent: true });
     };
@@ -1474,588 +1945,553 @@ export function useSupaState() {
     };
   }, [db.usuario?.org_id, db.usuario?.id, applyRemoteDbChange, cargarDeSupa]);
 
-  // ── CRUD helper: guardar en Supabase y actualizar estado local ────────────
-  const guardarEnSupa = async (tabla, registro) => {
+  // Helper compartido para ejecutar un UPSERT REST contra Supabase (usado por guardarEnSupa y cola offline)
+  const executeRestUpsert = useCallback(async (tabla, registro, activeOrgId) => {
+    const prep = prepareSupabaseWrite(tabla, registro, activeOrgId);
+    let { targetTable, dbPayload } = prep;
+    const { isBatch, payload, stateRecord } = prep;
+
+    let token = await getValidToken(false);
+    const doUpsert = async (bodyObj, authToken, tbl = targetTable) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      try {
+        return await fetch(`${SUPA_URL}/rest/v1/${tbl}`, {
+          method: "POST",
+          headers: {
+            "apikey": SUPA_KEY,
+            ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
+            "Content-Type": "application/json",
+            "Prefer": "return=representation, resolution=merge-duplicates"
+          },
+          body: JSON.stringify(bodyObj),
+          signal: ctrl.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let res = await doUpsert(dbPayload, token, targetTable);
+
+    // Respaldo automático a landing_pages si las tablas dedicadas de team_chat aún no se ejecutan en SQL
+    if (!res.ok && res.status === 404 && (tabla === "team_chat_rooms" || tabla === "team_chat_messages")) {
+      const packFallback = (p) => (tabla === "team_chat_rooms" ? {
+        id: p.id,
+        org_id: p.org_id || activeOrgId,
+        slug: `troom-${p.id}`,
+        nombre: p.nombre || "Grupo",
+        activa: true,
+        contenido: { tipo: p.tipo || "group", ultimo_mensaje: p.ultimo_mensaje || "" },
+        config: { __type: "team_room", __org_id: p.org_id || activeOrgId, ...p }
+      } : {
+        id: p.id,
+        org_id: p.org_id || activeOrgId,
+        slug: `tmsg-${p.id}`,
+        nombre: p.sender_name || "Mensaje",
+        activa: !p.eliminado,
+        contenido: { texto: p.texto || "", room_id: p.room_id || "" },
+        config: { __type: "team_msg", __org_id: p.org_id || activeOrgId, ...p }
+      });
+      targetTable = "landing_pages";
+      dbPayload = isBatch ? payload.map(packFallback) : packFallback(payload);
+      res = await doUpsert(dbPayload, token, targetTable);
+    }
+
+    if (!res.ok) {
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        return { ok: false, networkError: true, errorMsg: `Servidor temporalmente no disponible (${res.status})`, prep };
+      }
+      let errData = await res.json().catch(() => ({}));
+      let errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
+
+      // Reintento automático si el JWT expiró
+      if (res.status === 401 || /jwt expired/i.test(String(errorMsg))) {
+        token = await getValidToken(true);
+        if (token && token !== "__REVOKED__") {
+          res = await doUpsert(dbPayload, token, targetTable);
+          if (!res.ok) {
+            errData = await res.json().catch(() => ({}));
+            errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
+          }
+        }
+      }
+
+      // Reintento automático (hasta 5 columnas) si alguna columna no existe en el schema cache de Supabase
+      for (let intento = 0; intento < 5 && !res.ok; intento++) {
+        const colMatch = String(errorMsg).match(/Could not find the '([^']+)' column/i);
+        if (colMatch && colMatch[1]) {
+          const badCol = colMatch[1];
+          let stripped = false;
+          if (Array.isArray(dbPayload)) {
+            dbPayload = dbPayload.map(item => {
+              if (item && badCol in item) {
+                stripped = true;
+                const copy = { ...item };
+                delete copy[badCol];
+                return copy;
+              }
+              return item;
+            });
+          } else if (dbPayload && badCol in dbPayload) {
+            stripped = true;
+            delete dbPayload[badCol];
+          }
+          if (stripped) {
+            res = await doUpsert(dbPayload, token, targetTable);
+            if (!res.ok) {
+              errData = await res.json().catch(() => ({}));
+              errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
+            }
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (!res.ok) {
+        return { ok: false, networkError: false, status: res.status, errorMsg, prep };
+      }
+    }
+
+    const data = await res.json().catch(() => null);
+    const confirmado = isBatch ? (Array.isArray(data) ? data : payload) : data?.[0];
+    const registroParaEstado = isBatch
+      ? (STATE_PRESERVE_TABLES.has(tabla) ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
+      : tabla === "organizacion"
+        ? hydrateOrg(confirmado || stateRecord)
+        : STATE_PRESERVE_TABLES.has(tabla)
+          ? stateRecord
+          : (confirmado || payload);
+
+    return { ok: true, confirmado, registroParaEstado, prep };
+  }, []);
+
+  // Helper compartido para ejecutar un DELETE REST contra Supabase
+  const executeRestDelete = useCallback(async (tabla, id) => {
+    let token = await getValidToken(false);
+    let targetTable = resolveDeleteTargetTable(tabla);
+    const encodedId = encodeURIComponent(String(id));
+
+    const doDelete = async (authToken, tbl = targetTable) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      try {
+        return await fetch(`${SUPA_URL}/rest/v1/${tbl}?id=eq.${encodedId}`, {
+          method: "DELETE",
+          headers: {
+            "apikey": SUPA_KEY,
+            ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
+            "Prefer": "return=representation"
+          },
+          signal: ctrl.signal
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    let res = await doDelete(token, targetTable);
+    if (res.status === 404 && (tabla === "team_chat_rooms" || tabla === "team_chat_messages")) {
+      targetTable = "landing_pages";
+      res = await doDelete(token, "landing_pages");
+    }
+    if (res.status === 401) {
+      const refreshedToken = await getValidToken(true);
+      if (refreshedToken && refreshedToken !== "__REVOKED__") {
+        token = refreshedToken;
+        res = await doDelete(refreshedToken, targetTable);
+      }
+    }
+
+    if (!res.ok) {
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        return { ok: false, networkError: true, errorMsg: `Servidor temporalmente no disponible (${res.status})` };
+      }
+      const errData = await res.json().catch(() => ({}));
+      const errorMsg = errData.message || errData.error || errData.details || "Error al eliminar";
+      return { ok: false, networkError: false, status: res.status, errorMsg };
+    }
+
+    // Verificar si RLS bloqueó silenciosamente el DELETE (HTTP 200 con [] mientras la fila sigue existiendo)
+    let deletedRows = null;
+    try { deletedRows = await res.json(); } catch (_) {}
+    if (Array.isArray(deletedRows) && deletedRows.length === 0) {
+      try {
+        const checkRes = await fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${encodedId}&select=id`, {
+          headers: {
+            "apikey": SUPA_KEY,
+            ...(token ? { "Authorization": `Bearer ${token}` } : {})
+          }
+        });
+        if (checkRes.ok) {
+          const stillThere = await checkRes.json().catch(() => []);
+          if (Array.isArray(stillThere) && stillThere.length > 0) {
+            return { ok: false, networkError: false, status: 403, errorMsg: `Supabase bloqueó la eliminación en ${tabla} (política RLS).` };
+          }
+        }
+      } catch (_) {}
+    }
+
+    return { ok: true };
+  }, []);
+
+  // ── MOTOR DE SINCRONIZACIÓN AUTOMÁTICA DE COLA OFFLINE ───────────────────
+  const flushOfflineQueueRef = useRef(null);
+  const flushOfflineQueue = useCallback(async ({ silent = false } = {}) => {
+    const uOrg = dbRef.current?.usuario?.org_id;
+    const activeOrgId = isUUID(uOrg) ? uOrg : OWNER_ORG_ID;
+    const activeUserId = dbRef.current?.usuario?.id || null;
+
+    if (isOfflineNow()) {
+      setIsOnline(false);
+      setEstadoSupa("offline");
+      return { synced: 0, remaining: -1 };
+    }
+    if (syncFlushInFlightRef.current) return { synced: 0, remaining: -1 };
+
+    const ops = await getOfflineQueue(activeOrgId);
+    setPendingSyncCount(ops.length);
+    if (ops.length === 0) {
+      setEstadoSupa("conectado");
+      return { synced: 0, remaining: 0 };
+    }
+
+    syncFlushInFlightRef.current = true;
+    setEstadoSupa("sincronizando");
+    let syncedCount = 0;
+    let networkDropped = false;
+
     try {
-      console.log(`[SUPA] Intentando guardar en ${tabla}:`, registro);
-
-      const orgIdDefecto = OWNER_ORG_ID;
-      const esUUID = isUUID;
-      const uOrg = db.usuario?.org_id;
-      const activeOrgId = esUUID(uOrg) ? uOrg : orgIdDefecto;
-
-      // Soportar tanto objeto individual como arreglo (ej. importación masiva)
-      const isBatch = Array.isArray(registro);
-      const stampOne = (item) => {
-        if (tabla === "organizacion") return { ...item };
-        return stampRowForOrg(tabla, item, item?.org_id && esUUID(item.org_id) ? item.org_id : activeOrgId);
-      };
-      const payload = isBatch ? registro.map(stampOne) : stampOne(registro);
-      if (!isBatch && tabla === "tareas" && !payload.creado) {
-        payload.creado = new Date().toISOString();
+      for (const op of ops) {
+        if (isOfflineNow()) {
+          networkDropped = true;
+          break;
+        }
+        try {
+          if (op.action === "upsert" && op.record) {
+            const r = await executeRestUpsert(op.tabla, op.record, activeOrgId);
+            if (r.ok) {
+              await removeOfflineOp(op.qid);
+              syncedCount++;
+              broadcastDbChange({
+                action: "upsert",
+                table: op.tabla,
+                org_id: activeOrgId,
+                user_id: activeUserId,
+                records: Array.isArray(r.registroParaEstado) ? r.registroParaEstado : [r.registroParaEstado]
+              });
+            } else if (r.networkError) {
+              networkDropped = true;
+              break;
+            } else {
+              const retries = await updateOfflineOpRetry(op.qid, r.errorMsg);
+              console.warn(`[OfflineSync] Error permanente (${retries}/3) en ${op.tabla}:`, r.errorMsg);
+              if (retries >= 3) await removeOfflineOp(op.qid);
+            }
+          } else if (op.action === "delete") {
+            const r = await executeRestDelete(op.tabla, op.recordId);
+            if (r.ok) {
+              await removeOfflineOp(op.qid);
+              syncedCount++;
+              broadcastDbChange({
+                action: "delete",
+                table: op.tabla,
+                org_id: activeOrgId,
+                user_id: activeUserId,
+                id: op.recordId
+              });
+            } else if (r.networkError) {
+              networkDropped = true;
+              break;
+            } else {
+              const retries = await updateOfflineOpRetry(op.qid, r.errorMsg);
+              console.warn(`[OfflineSync] Error permanente delete (${retries}/3) en ${op.tabla}:`, r.errorMsg);
+              if (retries >= 3) await removeOfflineOp(op.qid);
+            }
+          } else {
+            await removeOfflineOp(op.qid);
+          }
+        } catch (err) {
+          if (isNetworkFailure(err)) {
+            networkDropped = true;
+            break;
+          }
+          const retries = await updateOfflineOpRetry(op.qid, err?.message || "Error");
+          if (retries >= 3) await removeOfflineOp(op.qid);
+        }
       }
 
-      // Empaquetar formularios_publicos y landing_pages al esquema real de landing_pages (id, nombre, slug, activa, contenido, config)
-      let targetTable = tabla;
-      let dbPayload = payload;
-      let stateRecord = isBatch ? payload : { ...payload };
+      const remainingOps = await getOfflineQueue(activeOrgId);
+      setPendingSyncCount(remainingOps.length);
 
-      if (tabla === "plantillasEmail") {
-        targetTable = "plantillasemail";
-      } else if (tabla === "organizacion") {
-        const prevCfg = (payload.config && typeof payload.config === "object") ? payload.config : {};
-        const mergedCfg = {
-          ...prevCfg,
-          ...(payload.plan ? { plan: payload.plan } : {}),
-          ...(payload.slug ? { slug: payload.slug } : {}),
-          ...(payload.wa_server_url ? { wa_server_url: payload.wa_server_url } : {})
-        };
-        dbPayload = {
-          id: payload.id,
-          nombre: payload.nombre || "Organización",
-          config: mergedCfg,
-          ...(payload.wa_server_url ? { wa_server_url: payload.wa_server_url } : {})
-        };
-        stateRecord = hydrateOrg({
-          ...dbPayload,
-          plan: mergedCfg.plan || payload.plan || "estandar",
-          slug: mergedCfg.slug || payload.slug || ""
-        });
-      } else if (tabla === "formularios_publicos") {
-        targetTable = "landing_pages";
-        dbPayload = {
-          id: payload.id,
-          org_id: payload.org_id || activeOrgId,
-          slug: `form-${payload.id}`,
-          nombre: payload.nombre || "Formulario",
-          activa: true,
-          contenido: { campos: payload.campos || [] },
-          config: { __type: "form", __org_id: payload.org_id || activeOrgId, ...payload }
-        };
-      } else if (tabla === "automatizaciones") {
-        targetTable = "landing_pages";
-        dbPayload = {
-          id: payload.id,
-          org_id: payload.org_id || activeOrgId,
-          slug: `auto-${payload.id}`,
-          nombre: payload.nombre || "Regla",
-          activa: payload.activo !== false,
-          contenido: { tipo: payload.tipo || "" },
-          config: { __type: "automation", __org_id: payload.org_id || activeOrgId, ...payload }
-        };
-      } else if (tabla === "finanzas_gastos") {
-        targetTable = "landing_pages";
-        dbPayload = {
-          id: payload.id,
-          org_id: payload.org_id || activeOrgId,
-          slug: `gasto-${payload.id}`,
-          nombre: payload.descripcion || payload.categoria || "Gasto",
-          activa: true,
-          contenido: { monto: payload.monto || 0 },
-          config: { __type: "gasto", __org_id: payload.org_id || activeOrgId, ...payload }
-        };
-      } else if (tabla === "whatsapp_plantillas") {
-        targetTable = "landing_pages";
-        const packTpl = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `watpl-${p.id}`,
-          nombre: p.titulo || p.nombre || "Plantilla WhatsApp",
-          activa: p.activo !== false,
-          contenido: { mensaje: p.mensaje || "" },
-          config: { __type: "wa_template", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packTpl) : packTpl(payload);
-      } else if (tabla === "cotizaciones") {
-        targetTable = "landing_pages";
-        const packQuote = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `prop-${p.token || p.id}`,
-          nombre: p.numero || "Cotización",
-          activa: true,
-          contenido: { items: p.items || [], total: p.total || 0 },
-          config: { __type: "quote", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packQuote) : packQuote(payload);
-      } else if (tabla === "scheduled_messages") {
-        targetTable = "landing_pages";
-        const packSched = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `sched-${p.id}`,
-          nombre: p.canal === "email" ? (p.asunto || "Email programado") : (p.destino_nombre || "WhatsApp programado"),
-          activa: p.estado === "pendiente",
-          contenido: { mensaje: p.mensaje || "", programado_para: p.programado_para || "" },
-          config: { __type: "sched_msg", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packSched) : packSched(payload);
-      } else if (tabla === "booking_links") {
-        targetTable = "landing_pages";
-        const packBooking = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `bk-${p.slug || p.id}`,
-          nombre: p.titulo || "Agenda de Citas",
-          activa: p.activo !== false,
-          contenido: { duracion_min: p.duracion_min || 30, ubicacion: p.ubicacion || "" },
-          config: { __type: "booking_link", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packBooking) : packBooking(payload);
-      } else if (tabla === "client_portals") {
-        targetTable = "landing_pages";
-        const packPortal = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `portal-${p.token || p.id}`,
-          nombre: p.cliente_nombre || "Portal del Cliente",
-          activa: p.activo !== false,
-          contenido: { proyecto_titulo: p.proyecto_titulo || "" },
-          config: { __type: "client_portal", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packPortal) : packPortal(payload);
-      } else if (tabla === "cobros_recurrentes") {
-        targetTable = "landing_pages";
-        const packBilling = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `rec-${p.id}`,
-          nombre: p.concepto || p.cliente_nombre || "Cobro Recurrente",
-          activa: p.estado !== "cancelado",
-          contenido: { monto: p.monto || 0, proximo_cobro: p.proximo_cobro || "" },
-          config: { __type: "recurring_billing", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packBilling) : packBilling(payload);
-      } else if (tabla === "wa_bot_config") {
-        targetTable = "landing_pages";
-        const packBot = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `wabot-${p.id}`,
-          nombre: p.nombre || "Bot WhatsApp",
-          activa: Boolean(p.activo),
-          contenido: { horario: p.horario || {} },
-          config: { __type: "wa_bot_cfg", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packBot) : packBot(payload);
-      } else if (tabla === "wa_campanas") {
-        targetTable = "landing_pages";
-        const packCamp = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `wacamp-${p.id}`,
-          nombre: p.nombre || "Campaña WhatsApp",
-          activa: true,
-          contenido: { enviados: p.enviados || 0, fallidos: p.fallidos || 0 },
-          config: { __type: "wa_campaign", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packCamp) : packCamp(payload);
-      } else if (tabla === "encuestas_nps") {
-        targetTable = "landing_pages";
-        const packNps = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `nps-${p.token || p.id}`,
-          nombre: p.cliente_nombre || "Encuesta de Satisfacción",
-          activa: true,
-          contenido: { rating: p.rating || 0, respondida: Boolean(p.respondida) },
-          config: { __type: "nps_survey", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packNps) : packNps(payload);
-      } else if (tabla === "proyectos_entrega") {
-        targetTable = "landing_pages";
-        const packProj = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `proj-${p.id}`,
-          nombre: p.titulo || p.cliente_nombre || "Proyecto de Entrega",
-          activa: p.estado !== "cancelado",
-          contenido: { estado: p.estado || "en_curso", total_tareas: Array.isArray(p.tareas) ? p.tareas.length : 0 },
-          config: { __type: "delivery_project", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packProj) : packProj(payload);
-      } else if (tabla === "enlaces_cobro") {
-        targetTable = "landing_pages";
-        const packPay = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `cobro-${p.token || p.id}`,
-          nombre: p.concepto || p.cliente_nombre || "Enlace de Cobro",
-          activa: p.estado !== "cancelado",
-          contenido: { monto: Number(p.monto) || 0, estado: p.estado || "pendiente" },
-          config: { __type: "payment_link", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packPay) : packPay(payload);
-      } else if (tabla === "web_widgets") {
-        targetTable = "landing_pages";
-        const packWidget = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `widget-${p.token || p.id}`,
-          nombre: p.nombre || "Widget Web",
-          activa: p.activo !== false,
-          contenido: { capturas: Number(p.capturas) || 0 },
-          config: { __type: "web_widget", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packWidget) : packWidget(payload);
-      } else if (tabla === "planes_pago") {
-        targetTable = "landing_pages";
-        const packPlan = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `plan-${p.id}`,
-          nombre: p.concepto || p.cliente_nombre || "Plan de Pagos",
-          activa: true,
-          contenido: { monto_total: Number(p.monto_total) || 0, cuotas: Array.isArray(p.cuotas) ? p.cuotas.length : 0 },
-          config: { __type: "payment_plan", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packPlan) : packPlan(payload);
-      } else if (tabla === "tickets_soporte") {
-        targetTable = "landing_pages";
-        const packTicket = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `tkt-${p.id}`,
-          nombre: p.asunto || p.numero || "Ticket Soporte",
-          activa: p.estado !== "cerrado",
-          contenido: { estado: p.estado || "abierto", prioridad: p.prioridad || "media" },
-          config: { __type: "support_ticket", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packTicket) : packTicket(payload);
-      } else if (tabla === "contratos_legales") {
-        targetTable = "landing_pages";
-        const packContract = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `contrato-${p.token || p.id}`,
-          nombre: p.titulo || p.numero || "Contrato Corporativo",
-          activa: true,
-          contenido: { estado: p.estado || "borrador", numero: p.numero || "" },
-          config: { __type: "legal_contract", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packContract) : packContract(payload);
-      } else if (tabla === "activos_clientes") {
-        targetTable = "landing_pages";
-        const packAsset = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `asset-${p.id}`,
-          nombre: p.nombre || p.cliente_nombre || "Activo Cliente",
-          activa: true,
-          contenido: { tipo: p.tipo || "dominio", fecha_vencimiento: p.fecha_vencimiento || "" },
-          config: { __type: "client_asset", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        dbPayload = isBatch ? payload.map(packAsset) : packAsset(payload);
-      } else if (tabla === "team_chat_rooms") {
-        targetTable = "team_chat_rooms";
-        const cleanRoom = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          tipo: p.tipo || "group",
-          es_general: Boolean(p.es_general),
-          nombre: p.nombre || "Grupo",
-          descripcion: p.descripcion || "",
-          icono: p.icono || "💬",
-          color: p.color || "#111111",
-          miembros: Array.isArray(p.miembros) ? p.miembros : [],
-          admins: Array.isArray(p.admins) ? p.admins : [],
-          peer_meta: (p.peer_meta && typeof p.peer_meta === "object") ? p.peer_meta : {},
-          creado_por: p.creado_por || null,
-          creado_por_nombre: p.creado_por_nombre || null,
-          ultimo_mensaje: p.ultimo_mensaje || "",
-          ultimo_mensaje_por: p.ultimo_mensaje_por || "",
-          ultima_actividad: p.ultima_actividad || new Date().toISOString(),
-          creado: p.creado || new Date().toISOString()
-        });
-        dbPayload = isBatch ? payload.map(cleanRoom) : cleanRoom(payload);
-      } else if (tabla === "team_chat_messages") {
-        targetTable = "team_chat_messages";
-        const cleanMsg = (p) => ({
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          room_id: p.room_id || "",
-          sender_id: String(p.sender_id || ""),
-          sender_name: p.sender_name || "Usuario",
-          sender_avatar: p.sender_avatar || "?",
-          sender_pic: p.sender_pic || null,
-          sender_role: p.sender_role || "ventas",
-          texto: p.texto || "",
-          reply_to: p.reply_to || null,
-          adjunto: p.adjunto || null,
-          deal_ref: p.deal_ref || null,
-          reacciones: (p.reacciones && typeof p.reacciones === "object") ? p.reacciones : {},
-          editado: Boolean(p.editado),
-          eliminado: Boolean(p.eliminado),
-          creado: p.creado || new Date().toISOString()
-        });
-        dbPayload = isBatch ? payload.map(cleanMsg) : cleanMsg(payload);
-      } else if (tabla === "landing_pages") {
-        dbPayload = {
-          id: payload.id,
-          org_id: payload.org_id || activeOrgId,
-          slug: payload.slug || `lp-${payload.id}`,
-          nombre: payload.titulo || payload.nombre || "Landing Page",
-          activa: payload.activo !== undefined ? !!payload.activo : (payload.activa !== undefined ? !!payload.activa : true),
-          contenido: { blocks: payload.blocks || [] },
-          config: { __type: "landing", __org_id: payload.org_id || activeOrgId, ...payload }
-        };
+      if (networkDropped || isOfflineNow()) {
+        setIsOnline(false);
+        setEstadoSupa("offline");
+      } else if (remainingOps.length === 0) {
+        setIsOnline(true);
+        setEstadoSupa("conectado");
+        if (syncedCount > 0 && !silent) {
+          toast.success(`Conexión restablecida: ${syncedCount} cambio${syncedCount === 1 ? "" : "s"} sincronizado${syncedCount === 1 ? "" : "s"} en la nube`);
+        } else if (syncedCount > 0) {
+          toast.success(`${syncedCount} cambio${syncedCount === 1 ? "" : "s"} offline subido${syncedCount === 1 ? "" : "s"} automáticamente`);
+        }
+        // Refrescar cambios remotos del equipo después de vaciar la cola local
+        cargarDeSupa(activeOrgId, activeUserId, { silent: true });
+      } else {
+        setEstadoSupa("conectado");
       }
 
-      let token = await getValidToken(false);
+      return { synced: syncedCount, remaining: remainingOps.length };
+    } finally {
+      syncFlushInFlightRef.current = false;
+    }
+  }, [broadcastDbChange, cargarDeSupa, executeRestDelete, executeRestUpsert]);
 
-      // Para Chat de Equipo, difundir en vivo inmediatamente (<100ms) mientras se guarda en Supabase en paralelo
+  flushOfflineQueueRef.current = flushOfflineQueue;
+
+  // Escuchar eventos online/offline del dispositivo + reintento automático periódico cuando haya pendientes
+  useEffect(() => {
+    const activeOrg = db.usuario?.org_id;
+    const onOffline = () => {
+      setIsOnline(false);
+      setEstadoSupa("offline");
+    };
+    const onOnline = () => {
+      setIsOnline(true);
+      setTimeout(() => {
+        if (!isOfflineNow()) {
+          flushOfflineQueueRef.current?.({ silent: false });
+        }
+      }, 800);
+    };
+
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+
+    // Al montar o cambiar de org, verificar si quedaron cambios offline pendientes de una sesión anterior
+    if (activeOrg) {
+      getOfflineQueue(activeOrg).then((ops) => {
+        setPendingSyncCount(ops.length);
+        if (ops.length > 0 && !isOfflineNow()) {
+          setTimeout(() => flushOfflineQueueRef.current?.({ silent: false }), 1200);
+        }
+      }).catch(() => {});
+    }
+
+    const retryTimer = setInterval(() => {
+      if (!isOfflineNow() && activeOrg) {
+        getOfflineQueue(activeOrg).then((ops) => {
+          setPendingSyncCount(ops.length);
+          if (ops.length > 0) flushOfflineQueueRef.current?.({ silent: true });
+        }).catch(() => {});
+      }
+    }, 15000);
+
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+      clearInterval(retryTimer);
+    };
+  }, [db.usuario?.org_id]);
+
+  // Helper para actualizar estado local + sessionStorage + IndexedDB
+  const commitLocalUpsert = useCallback((tabla, registroParaEstado, activeOrgId) => {
+    setDb((d) => {
+      const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
+      let nueva;
+      if (Array.isArray(registroParaEstado)) {
+        const map = new Map(lista.map(r => [r.id, r]));
+        registroParaEstado.forEach(item => { if (item?.id) map.set(item.id, { ...(map.get(item.id) || {}), ...item }); });
+        nueva = Array.from(map.values());
+      } else {
+        const idx = lista.findIndex((r) => r.id === registroParaEstado.id);
+        nueva = idx >= 0
+          ? lista.map((r) => (r.id === registroParaEstado.id ? { ...r, ...registroParaEstado } : r))
+          : [registroParaEstado, ...lista];
+      }
+      const nextDb = { ...d, [tabla]: nueva };
+      try {
+        const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+        cache._org_id = activeOrgId;
+        cache._user_id = d.usuario?.id || null;
+        cache[tabla] = nueva;
+        sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
+      } catch (e) { }
+      scheduleSnapshotSave(activeOrgId, d.usuario?.id, nextDb);
+      return nextDb;
+    });
+  }, [setDb, scheduleSnapshotSave]);
+
+  const commitLocalDelete = useCallback((tabla, id, activeOrgId) => {
+    setDb((d) => {
+      const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
+      const nuevaLista = lista.filter((r) => r.id !== id);
+      const nextDb = { ...d, [tabla]: nuevaLista };
+      try {
+        const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
+        cache[tabla] = (cache[tabla] || []).filter(r => r.id !== id);
+        sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
+      } catch (e) { }
+      scheduleSnapshotSave(activeOrgId, d.usuario?.id, nextDb);
+      return nextDb;
+    });
+  }, [setDb, scheduleSnapshotSave]);
+
+  const notifyOfflineSaved = useCallback((msg) => {
+    const now = Date.now();
+    if (now - lastOfflineToastRef.current > 5000) {
+      lastOfflineToastRef.current = now;
+      toast.info(msg);
+    }
+  }, []);
+
+  // ── CRUD helper: guardar en Supabase (con respaldo 100% offline + auto-sync) ─
+  const guardarEnSupa = async (tabla, registro) => {
+    const uOrg = dbRef.current?.usuario?.org_id;
+    const activeOrgId = isUUID(uOrg) ? uOrg : OWNER_ORG_ID;
+    const activeUserId = dbRef.current?.usuario?.id || null;
+    const prep = prepareSupabaseWrite(tabla, registro, activeOrgId);
+    const offlineStateRec = prep.isBatch
+      ? prep.stateRecord
+      : (tabla === "organizacion" ? hydrateOrg(prep.stateRecord) : prep.stateRecord);
+
+    const queueOfflineUpsert = async () => {
+      commitLocalUpsert(tabla, offlineStateRec, activeOrgId);
+      const q = await enqueueOfflineOp({
+        org_id: activeOrgId,
+        user_id: activeUserId,
+        action: "upsert",
+        tabla,
+        recordId: !prep.isBatch ? offlineStateRec?.id : null,
+        record: offlineStateRec
+      });
+      setPendingSyncCount(q.length);
+      setIsOnline(false);
+      setEstadoSupa("offline");
+      notifyOfflineSaved("Sin internet: cambio guardado en tu dispositivo. Se subirá automáticamente al reconectar.");
+      return { data: offlineStateRec, error: null, offline: true };
+    };
+
+    try {
+      // Si no hay conexión, guardar localmente y encolar al instante sin bloquear al usuario
+      if (isOfflineNow()) {
+        return await queueOfflineUpsert();
+      }
+
+      // Para Chat de Equipo, difundir en vivo inmediatamente (<100ms) mientras se guarda en Supabase
       if (tabla === "team_chat_messages" || tabla === "team_chat_rooms") {
         broadcastDbChange({
           action: "upsert",
           table: tabla,
           org_id: activeOrgId,
-          user_id: db.usuario?.id || null,
-          records: Array.isArray(stateRecord) ? stateRecord : [stateRecord]
+          user_id: activeUserId,
+          records: Array.isArray(offlineStateRec) ? offlineStateRec : [offlineStateRec]
         });
       }
 
-      const doUpsert = async (bodyObj, authToken) => fetch(`${SUPA_URL}/rest/v1/${targetTable}`, {
-        method: "POST",
-        headers: {
-          "apikey": SUPA_KEY,
-          ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
-          "Content-Type": "application/json",
-          "Prefer": "return=representation, resolution=merge-duplicates"
-        },
-        body: JSON.stringify(bodyObj)
-      });
-
-      let res = await doUpsert(dbPayload, token);
-
-      // Respaldo automático a landing_pages si las tablas dedicadas de team_chat aún no se ejecutan en SQL
-      if (!res.ok && res.status === 404 && (tabla === "team_chat_rooms" || tabla === "team_chat_messages")) {
-        const packFallback = (p) => (tabla === "team_chat_rooms" ? {
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `troom-${p.id}`,
-          nombre: p.nombre || "Grupo",
-          activa: true,
-          contenido: { tipo: p.tipo || "group", ultimo_mensaje: p.ultimo_mensaje || "" },
-          config: { __type: "team_room", __org_id: p.org_id || activeOrgId, ...p }
-        } : {
-          id: p.id,
-          org_id: p.org_id || activeOrgId,
-          slug: `tmsg-${p.id}`,
-          nombre: p.sender_name || "Mensaje",
-          activa: !p.eliminado,
-          contenido: { texto: p.texto || "", room_id: p.room_id || "" },
-          config: { __type: "team_msg", __org_id: p.org_id || activeOrgId, ...p }
-        });
-        targetTable = "landing_pages";
-        dbPayload = isBatch ? payload.map(packFallback) : packFallback(payload);
-        res = await doUpsert(dbPayload, token);
-      }
-
+      const res = await executeRestUpsert(tabla, registro, activeOrgId);
       if (!res.ok) {
-        let errData = await res.json().catch(() => ({}));
-        let errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
-
-        // Reintento automático si el JWT expiró
-        if (res.status === 401 || /jwt expired/i.test(String(errorMsg))) {
-          token = await getValidToken(true);
-          if (token) {
-            res = await doUpsert(dbPayload, token);
-            if (!res.ok) {
-              errData = await res.json().catch(() => ({}));
-              errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
-            }
-          }
+        if (res.networkError) {
+          return await queueOfflineUpsert();
         }
-
-        // Reintento automático (hasta 5 columnas) si alguna columna no existe en el schema cache de Supabase
-        for (let intento = 0; intento < 5 && !res.ok; intento++) {
-          const colMatch = String(errorMsg).match(/Could not find the '([^']+)' column/i);
-          if (colMatch && colMatch[1]) {
-            const badCol = colMatch[1];
-            let stripped = false;
-            if (Array.isArray(dbPayload)) {
-              dbPayload = dbPayload.map(item => {
-                if (item && badCol in item) {
-                  stripped = true;
-                  const copy = { ...item };
-                  delete copy[badCol];
-                  return copy;
-                }
-                return item;
-              });
-            } else if (dbPayload && badCol in dbPayload) {
-              stripped = true;
-              delete dbPayload[badCol];
-            }
-            if (stripped) {
-              res = await doUpsert(dbPayload, token);
-              if (!res.ok) {
-                errData = await res.json().catch(() => ({}));
-                errorMsg = errData.message || errData.error || errData.details || "Error en base de datos";
-              }
-              continue;
-            }
-          }
-          break;
-        }
-
-        if (!res.ok) {
-          console.error(`🔴 Error en ${tabla}:`, errorMsg);
-          toast.error(`No se pudo guardar en ${tabla}: ${errorMsg}`);
-          return { data: null, error: new Error(errorMsg) };
-        }
+        console.error(`🔴 Error en ${tabla}:`, res.errorMsg);
+        toast.error(`No se pudo guardar en ${tabla}: ${res.errorMsg}`);
+        return { data: null, error: new Error(res.errorMsg) };
       }
 
-      const data = await res.json();
-
-      console.log(`🟢 Éxito en ${tabla}`);
-      const confirmado = isBatch ? (Array.isArray(data) ? data : payload) : data?.[0];
-
-      if (!isBatch && confirmado && tabla === 'deals') {
-        // 🚀 DISPARAR WORKFLOW (Fallback Socket.IO via App.jsx)
-        window.dispatchEvent(new CustomEvent('supa-deal-updated', {
-          detail: { dealId: confirmado.id, etapaId: confirmado.etapa_id }
+      setIsOnline(true);
+      if (!prep.isBatch && res.confirmado && tabla === "deals") {
+        window.dispatchEvent(new CustomEvent("supa-deal-updated", {
+          detail: { dealId: res.confirmado.id, etapaId: res.confirmado.etapa_id }
         }));
       }
 
-      const registroParaEstado = isBatch
-        ? ((tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "wa_bot_config" || tabla === "wa_campanas" || tabla === "encuestas_nps" || tabla === "proyectos_entrega" || tabla === "enlaces_cobro" || tabla === "web_widgets" || tabla === "planes_pago" || tabla === "tickets_soporte" || tabla === "contratos_legales" || tabla === "activos_clientes" || tabla === "team_chat_rooms" || tabla === "team_chat_messages") ? stateRecord : (Array.isArray(confirmado) ? confirmado : payload))
-        : tabla === "organizacion"
-          ? hydrateOrg(confirmado || stateRecord)
-          : (tabla === "formularios_publicos" || tabla === "landing_pages" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "wa_bot_config" || tabla === "wa_campanas" || tabla === "encuestas_nps" || tabla === "proyectos_entrega" || tabla === "enlaces_cobro" || tabla === "web_widgets" || tabla === "planes_pago" || tabla === "tickets_soporte" || tabla === "contratos_legales" || tabla === "activos_clientes" || tabla === "team_chat_rooms" || tabla === "team_chat_messages")
-            ? stateRecord
-            : (confirmado || payload);
-
-      setDb((d) => {
-        const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
-        let nueva;
-        if (Array.isArray(registroParaEstado)) {
-          const map = new Map(lista.map(r => [r.id, r]));
-          registroParaEstado.forEach(item => { if (item?.id) map.set(item.id, { ...(map.get(item.id) || {}), ...item }); });
-          nueva = Array.from(map.values());
-        } else {
-          const idx = lista.findIndex((r) => r.id === registroParaEstado.id);
-          nueva = idx >= 0
-            ? lista.map((r) => (r.id === registroParaEstado.id ? { ...r, ...registroParaEstado } : r))
-            : [registroParaEstado, ...lista];
-        }
-        try {
-          const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
-          cache._org_id = activeOrgId;
-          cache._user_id = d.usuario?.id || null;
-          cache[tabla] = nueva;
-          sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-        } catch (e) { }
-        return { ...d, [tabla]: nueva };
-      });
-      // Difundir instantáneamente a los demás usuarios conectados de la misma organización
+      commitLocalUpsert(tabla, res.registroParaEstado, activeOrgId);
       broadcastDbChange({
         action: "upsert",
         table: tabla,
         org_id: activeOrgId,
-        user_id: db.usuario?.id || null,
-        records: Array.isArray(registroParaEstado) ? registroParaEstado : [registroParaEstado]
+        user_id: activeUserId,
+        records: Array.isArray(res.registroParaEstado) ? res.registroParaEstado : [res.registroParaEstado]
       });
-      return { data: confirmado, error: null };
+      return { data: res.confirmado, error: null };
     } catch (e) {
+      if (isNetworkFailure(e)) {
+        return await queueOfflineUpsert();
+      }
       console.error(`❌ Fallo crítico guardarEnSupa (${tabla}):`, e);
-      toast.error("Error de conexión con el servidor. Por favor, revisa tu internet.");
+      toast.error("No se pudo guardar el registro.");
       return { data: null, error: e };
     }
   };
 
+  // ── CRUD helper: eliminar en Supabase (con respaldo 100% offline + auto-sync) ─
   const eliminarDeSupa = async (tabla, id) => {
+    const uOrg = dbRef.current?.usuario?.org_id;
+    const activeOrgId = isUUID(uOrg) ? uOrg : OWNER_ORG_ID;
+    const activeUserId = dbRef.current?.usuario?.id || null;
+
+    const queueOfflineDelete = async () => {
+      commitLocalDelete(tabla, id, activeOrgId);
+      const q = await enqueueOfflineOp({
+        org_id: activeOrgId,
+        user_id: activeUserId,
+        action: "delete",
+        tabla,
+        recordId: String(id)
+      });
+      setPendingSyncCount(q.length);
+      setIsOnline(false);
+      setEstadoSupa("offline");
+      notifyOfflineSaved("Sin internet: eliminación guardada localmente. Se aplicará al reconectar.");
+      return { error: null, offline: true };
+    };
+
     try {
-      let token = await getValidToken(false);
-      let targetTable = tabla === "plantillasEmail"
-        ? "plantillasemail"
-        : (tabla === "formularios_publicos" || tabla === "automatizaciones" || tabla === "finanzas_gastos" || tabla === "whatsapp_plantillas" || tabla === "cotizaciones" || tabla === "scheduled_messages" || tabla === "booking_links" || tabla === "client_portals" || tabla === "cobros_recurrentes" || tabla === "wa_bot_config" || tabla === "wa_campanas" || tabla === "encuestas_nps" || tabla === "proyectos_entrega" || tabla === "enlaces_cobro" || tabla === "web_widgets" || tabla === "planes_pago" || tabla === "tickets_soporte" || tabla === "contratos_legales" || tabla === "activos_clientes")
-          ? "landing_pages"
-          : tabla;
-      const encodedId = encodeURIComponent(String(id));
-
-      const doDelete = (authToken, tbl = targetTable) => fetch(`${SUPA_URL}/rest/v1/${tbl}?id=eq.${encodedId}`, {
-        method: "DELETE",
-        headers: {
-          "apikey": SUPA_KEY,
-          ...(authToken ? { "Authorization": `Bearer ${authToken}` } : {}),
-          "Prefer": "return=representation"
-        }
-      });
-
-      let res = await doDelete(token);
-      if (res.status === 404 && (tabla === "team_chat_rooms" || tabla === "team_chat_messages")) {
-        targetTable = "landing_pages";
-        res = await doDelete(token, "landing_pages");
-      }
-      if (res.status === 401) {
-        const refreshedToken = await getValidToken(true);
-        if (refreshedToken) {
-          token = refreshedToken;
-          res = await doDelete(refreshedToken);
-        }
+      if (isOfflineNow()) {
+        return await queueOfflineDelete();
       }
 
+      const res = await executeRestDelete(tabla, id);
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const errorMsg = errData.message || errData.error || errData.details || "Error al eliminar";
-        console.warn(`Error eliminando de ${tabla}:`, errorMsg);
-        toast.error(`No se pudo eliminar en ${tabla}: ${errorMsg}`);
-        return { error: new Error(errorMsg) };
+        if (res.networkError) {
+          return await queueOfflineDelete();
+        }
+        console.warn(`Error eliminando de ${tabla}:`, res.errorMsg);
+        toast.error(`No se pudo eliminar en ${tabla}: ${res.errorMsg}`);
+        return { error: new Error(res.errorMsg) };
       }
 
-      // Verificar si RLS bloqueó silenciosamente el DELETE (HTTP 200 con [] mientras la fila sigue existiendo)
-      let deletedRows = null;
-      try { deletedRows = await res.json(); } catch (_) {}
-      if (Array.isArray(deletedRows) && deletedRows.length === 0) {
-        try {
-          const checkRes = await fetch(`${SUPA_URL}/rest/v1/${targetTable}?id=eq.${encodedId}&select=id`, {
-            headers: {
-              "apikey": SUPA_KEY,
-              ...(token ? { "Authorization": `Bearer ${token}` } : {})
-            }
-          });
-          if (checkRes.ok) {
-            const stillThere = await checkRes.json().catch(() => []);
-            if (Array.isArray(stillThere) && stillThere.length > 0) {
-              const errMsg = `Supabase bloqueó la eliminación en ${tabla} (política RLS).`;
-              console.error(`🔴 ${errMsg}`);
-              toast.error(errMsg);
-              return { error: new Error(errMsg) };
-            }
-          }
-        } catch (_) {}
-      }
-
-      setDb((d) => {
-        const lista = Array.isArray(d[tabla]) ? d[tabla] : [];
-        const nuevaLista = lista.filter((r) => r.id !== id);
-        // Actualizar el sessionStorage para que F5 no muestre el elemento borrado
-        try {
-          const cache = JSON.parse(sessionStorage.getItem("crm_db_cache") || "{}");
-          cache[tabla] = (cache[tabla] || []).filter(r => r.id !== id);
-          sessionStorage.setItem("crm_db_cache", JSON.stringify(cache));
-        } catch (e) { }
-        return { ...d, [tabla]: nuevaLista };
-      });
-      // Difundir eliminación instantáneamente a los demás usuarios conectados de la misma organización
-      const activeOrgId = isUUID(db.usuario?.org_id) ? db.usuario.org_id : OWNER_ORG_ID;
+      setIsOnline(true);
+      commitLocalDelete(tabla, id, activeOrgId);
       broadcastDbChange({
         action: "delete",
         table: tabla,
         org_id: activeOrgId,
-        user_id: db.usuario?.id || null,
+        user_id: activeUserId,
         id
       });
       return { error: null };
     } catch (e) {
-      console.warn("Supabase no disponible:", e.message);
-      toast.error("Error de conexión al eliminar el registro.");
+      if (isNetworkFailure(e)) {
+        return await queueOfflineDelete();
+      }
+      console.warn("Error eliminando:", e.message);
+      toast.error("Error al eliminar el registro.");
       return { error: e };
     }
   };
 
+  const recargarConSync = useCallback(async (orgIdForzado, userIdForzado, opts = {}) => {
+    if (!isOfflineNow()) {
+      await flushOfflineQueue({ silent: Boolean(opts?.silent) });
+    }
+    return cargarDeSupa(orgIdForzado, userIdForzado, opts);
+  }, [flushOfflineQueue, cargarDeSupa]);
+
   const sendBroadcast = async (event, payload) => {
+    if (isOfflineNow()) return;
     const stamped = { ...(payload || {}), _senderId: clientSessionIdRef.current };
     const tasks = [];
     if (channelRef.current) {
@@ -2072,5 +2508,22 @@ export function useSupaState() {
     }
   };
 
-  return { db, setDb, session, estadoSupa, cargando, cargandoFondo, isAppReady, guardarEnSupa, eliminarDeSupa, sendBroadcast, recargar: cargarDeSupa, isRecoveryMode, setIsRecoveryMode };
+  return {
+    db,
+    setDb,
+    session,
+    estadoSupa,
+    isOnline,
+    pendingSyncCount,
+    sincronizarPendientes: flushOfflineQueue,
+    cargando,
+    cargandoFondo,
+    isAppReady,
+    guardarEnSupa,
+    eliminarDeSupa,
+    sendBroadcast,
+    recargar: recargarConSync,
+    isRecoveryMode,
+    setIsRecoveryMode
+  };
 }

@@ -1,17 +1,20 @@
-// Ensing CRM Service Worker — Network-First seguro + Notificaciones de Recordatorios (Android, iPhone y PC)
-const CACHE_NAME = 'ensing-crm-shell-v3';
+// Ensing CRM Service Worker — Modo Offline Completo + Network-First Seguro + Notificaciones (Android, iPhone y PC)
+const CACHE_NAME = 'ensing-crm-shell-v4';
 const SHELL_ASSETS = [
   '/',
+  '/index.html',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
-  '/icons/apple-touch-icon.png'
+  '/icons/apple-touch-icon.png',
+  '/brand/logo-dark.png',
+  '/brand/logo-light.png'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS).catch(() => {}))
+      .then((cache) => Promise.allSettled(SHELL_ASSETS.map((u) => cache.add(u))))
       .then(() => self.skipWaiting())
   );
 });
@@ -24,13 +27,23 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Helper: fetch con límite de tiempo para que una red "colgada" sin internet no congele el arranque offline
+function fetchWithTimeout(req, ms = 4000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('network_timeout')), ms);
+    fetch(req)
+      .then((res) => { clearTimeout(timer); resolve(res); })
+      .catch((err) => { clearTimeout(timer); reject(err); });
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
 
-  // Nunca cachear APIs, Supabase, WebSockets, webhooks ni orígenes externos
+  // Nunca interceptar APIs, Supabase, WebSockets, webhooks ni orígenes externos
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/api/') ||
@@ -40,22 +53,55 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navegación HTML y estáticos: siempre red primero para recibir actualizaciones al instante
+  // 1. Navegación HTML: Red primero (con timeout de 3.5s) para recibir actualizaciones al instante;
+  //    si no hay internet, sirve instantáneamente la app desde caché para arrancar 100% offline.
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetchWithTimeout(req, 3500)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/', copy)).catch(() => {});
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/', copy)).catch(() => {});
+          }
           return res;
         })
-        .catch(() => caches.match('/'))
+        .catch(async () => {
+          const cached = (await caches.match('/')) || (await caches.match('/index.html'));
+          return cached || new Response('Sin conexión. Recarga cuando vuelva internet.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+        })
     );
     return;
   }
 
+  // 2. Chunks con hash de Vite (/assets/*): Cache-First (inmutables) + guardado automático al descargar
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // 3. Otros recursos estáticos del mismo origen (logos, íconos, manifest, fuentes):
+  //    Red primero con guardado automático en caché + respaldo offline inmediato.
   event.respondWith(
-    fetch(req).catch(() => caches.match(req))
+    fetchWithTimeout(req, 3500)
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });
 

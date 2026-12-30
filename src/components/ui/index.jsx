@@ -524,19 +524,55 @@ export const ControlSegmentado = ({ options, value, onChange }) => (
   </div>
 );
 
-export const IndSupa = ({ estado }) => {
+export const IndSupa = ({ estado, pendingCount = 0, onSync, compact = false }) => {
+  const effectiveState = estado === "sincronizando"
+    ? "sincronizando"
+    : estado === "offline"
+      ? "offline"
+      : (pendingCount > 0 ? "pendiente" : estado);
+
   const cfg = {
     conectando: { color: T.amber, texto: "Conectando..." },
-    conectado: { color: T.green, texto: "Conectado" },
+    conectado: { color: T.green, texto: "En línea" },
+    offline: { color: T.amber, texto: pendingCount > 0 ? `Sin internet · ${pendingCount}` : "Sin internet" },
+    sincronizando: { color: T.teal, texto: pendingCount > 0 ? `Subiendo (${pendingCount})...` : "Sincronizando..." },
+    pendiente: { color: T.amber, texto: `${pendingCount} pendiente${pendingCount === 1 ? "" : "s"}` },
     error: { color: T.red, texto: "Sin conexión" },
     local: { color: T.whiteDim, texto: "Modo local" },
   };
-  const c = cfg[estado] || cfg.local;
+  const c = cfg[effectiveState] || cfg.local;
+  const clickable = Boolean(onSync && pendingCount > 0 && effectiveState !== "offline" && effectiveState !== "sincronizando");
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 6, background: "rgba(255,255,255,0.05)", border: `1px solid ${c.color}`, borderRadius: 6, padding: "4px 10px", fontSize: 11, fontWeight: 600, color: c.color }}>
-      <div style={{ width: 6, height: 6, borderRadius: "50%", background: c.color, animation: estado === "conectando" ? "pulse 1s infinite" : undefined }} />
-      {c.texto}
-    </div>
+    <button
+      type="button"
+      onClick={clickable ? onSync : undefined}
+      title={clickable ? "Clic para sincronizar cambios pendientes ahora" : c.texto}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 6,
+        background: T.bg0,
+        border: `1px solid ${c.color}`,
+        borderRadius: 5,
+        padding: compact ? "3px 7px" : "4px 10px",
+        fontSize: 11,
+        fontWeight: 700,
+        color: c.color,
+        cursor: clickable ? "pointer" : "default",
+        fontFamily: "inherit",
+        whiteSpace: "nowrap"
+      }}
+    >
+      <div style={{
+        width: 6,
+        height: 6,
+        borderRadius: "50%",
+        background: c.color,
+        flexShrink: 0,
+        animation: (effectiveState === "conectando" || effectiveState === "sincronizando") ? "pulse 1s infinite" : undefined
+      }} />
+      <span>{compact && effectiveState === "offline" && pendingCount === 0 ? "Offline" : c.texto}</span>
+    </button>
   );
 };
 

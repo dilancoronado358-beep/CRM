@@ -296,7 +296,7 @@ const DICT = {
 
 
 export default function App() {
-  const { db, setDb, session, estadoSupa, cargando, cargandoFondo, isAppReady, guardarEnSupa, eliminarDeSupa, sendBroadcast, isRecoveryMode, setIsRecoveryMode, recargar } = useSupaState();
+  const { db, setDb, session, estadoSupa, isOnline, pendingSyncCount, sincronizarPendientes, cargando, cargandoFondo, isAppReady, guardarEnSupa, eliminarDeSupa, sendBroadcast, isRecoveryMode, setIsRecoveryMode, recargar } = useSupaState();
   const pwa = usePwaInstall();
   
   const currentThemeId = resolveThemeId(db?.usuario?.tema || localStorage.getItem("crm_theme") || "light");
@@ -1156,7 +1156,7 @@ export default function App() {
     );
   }
 
-  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, sendBroadcast, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
+  const propsModulo = { db, setDb, guardarEnSupa, eliminarDeSupa, sendBroadcast, t, setModulo, cargandoFondo, focusEmailId, setFocusEmailId, focusDealId, setFocusDealId, focusContactoId, setFocusContactoId, estadoSupa, isOnline, pendingSyncCount, sincronizarPendientes, esAdminGlobal: esAdminGlobal || isOwnerAuditing, recargar, applyTheme };
   const teamUnreadCount = countTotalUnreadTeamMessages(db.team_chat_rooms, db.team_chat_messages, db.usuario);
   const pendingSchedCount = (db.scheduled_messages || []).filter(m => m && m.estado === "pendiente").length;
   const urgentCobrosCount = (db.cobros_recurrentes || []).filter(c => {
@@ -1529,7 +1529,15 @@ export default function App() {
                 <kbd style={{ fontSize: 10, fontFamily: "inherit", fontWeight: 600, color: T.whiteDim, background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 4, padding: "1px 5px" }}>Ctrl K</kbd>
               </button>
             )}
-            <Btn variant="secundario" onClick={() => recargar && recargar()} style={{ padding: 6, borderRadius: 6 }}><Ico k="refresh" size={14} /></Btn>
+            {(!isOnline || estadoSupa === "offline" || estadoSupa === "sincronizando" || pendingSyncCount > 0) && (
+              <IndSupa
+                estado={!isOnline ? "offline" : estadoSupa}
+                pendingCount={pendingSyncCount}
+                onSync={() => sincronizarPendientes && sincronizarPendientes({ silent: false })}
+                compact={isMobile}
+              />
+            )}
+            <Btn variant="secundario" onClick={() => recargar && recargar()} style={{ padding: 6, borderRadius: 6 }} title={pendingSyncCount > 0 ? "Sincronizar pendientes y actualizar" : "Actualizar datos"}><Ico k="refresh" size={14} /></Btn>
             {/* PERFIL DE USUARIO Y DROPDOWN */}
             <div ref={userMenuRef} style={{ position: "relative" }}>
               <div 
@@ -1596,6 +1604,54 @@ export default function App() {
           </div>
         </div>
         </div>
+
+        {/* BANNER DE MODO SIN CONEXIÓN / SINCRONIZACIÓN AUTOMÁTICA */}
+        {(!isOnline || estadoSupa === "offline" || estadoSupa === "sincronizando" || pendingSyncCount > 0) && (
+          <div style={{
+            padding: isMobile ? "8px 12px" : "8px 20px",
+            background: (!isOnline || estadoSupa === "offline") ? "#0F172A" : T.bg1,
+            color: (!isOnline || estadoSupa === "offline") ? "#FFFFFF" : T.white,
+            borderBottom: `1px solid ${(!isOnline || estadoSupa === "offline") ? "#1E293B" : T.border}`,
+            borderLeft: `3px solid ${estadoSupa === "sincronizando" ? T.teal : T.amber}`,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            fontSize: 12,
+            flexShrink: 0
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <span style={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                background: estadoSupa === "sincronizando" ? "#10B981" : "#F59E0B",
+                flexShrink: 0,
+                animation: estadoSupa === "sincronizando" ? "pulse 1s infinite" : undefined
+              }} />
+              <span style={{ lineHeight: 1.4 }}>
+                {estadoSupa === "sincronizando" ? (
+                  <><strong>Sincronizando cambios...</strong> Subiendo {pendingSyncCount} cambio{pendingSyncCount === 1 ? "" : "s"} pendiente{pendingSyncCount === 1 ? "" : "s"} a la nube.</>
+                ) : (!isOnline || estadoSupa === "offline") ? (
+                  <>
+                    <strong>Modo sin conexión activo.</strong> Puedes consultar, crear y editar normalmente
+                    {pendingSyncCount > 0
+                      ? ` · ${pendingSyncCount} cambio${pendingSyncCount === 1 ? "" : "s"} guardado${pendingSyncCount === 1 ? "" : "s"} localmente (se subirán automáticamente al volver el internet).`
+                      : " · Tus cambios se guardarán y subirán automáticamente al reconectar."}
+                  </>
+                ) : (
+                  <><strong>{pendingSyncCount} cambio{pendingSyncCount === 1 ? "" : "s"} pendiente{pendingSyncCount === 1 ? "" : "s"}</strong> guardado{pendingSyncCount === 1 ? "" : "s"} sin conexión listo{pendingSyncCount === 1 ? "" : "s"} para subir.</>
+                )}
+              </span>
+            </div>
+            {isOnline && estadoSupa !== "offline" && estadoSupa !== "sincronizando" && pendingSyncCount > 0 && (
+              <Btn size="sm" onClick={() => sincronizarPendientes && sincronizarPendientes({ silent: false })} style={{ height: 26, fontSize: 11 }}>
+                <Ico k="refresh" size={11} /> Sincronizar ahora
+              </Btn>
+            )}
+          </div>
+        )}
 
         {/* BANNER DE PRUEBA / SUSCRIPCIÓN / RENOVACIÓN */}
         {orgActiva && orgAccess && (
