@@ -66,6 +66,7 @@ export const SpotlightSearch = ({ db, open, onClose, onNavigate, onLogout, apply
     { label: "Proyectos & Entregas", mod: "proyectos", icon: "layers" },
     { label: "Órdenes de Trabajo & Actas", mod: "ordenes_trabajo", icon: "wrench" },
     { label: "Portal & Cobros / Morosidad", mod: "portal_clientes", icon: "link" },
+    { label: "Caja y Cuadre Automático", mod: "caja", icon: "wallet" },
     { label: "Contratos & Firmas", mod: "contratos", icon: "note" },
     { label: "Tickets & Soporte", mod: "tickets", icon: "inbox" },
     { label: "Activos & Renovaciones", mod: "activos", icon: "lock" },

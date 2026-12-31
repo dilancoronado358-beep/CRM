@@ -9,11 +9,19 @@ const STORE_QUEUE = "sync_queue";
 const LS_QUEUE_FALLBACK = "ensing_crm_offline_queue_v1";
 
 let dbPromise = null;
+let persistRequested = false;
+
+export function requestPersistentDeviceStorage() {
+  if (persistRequested || typeof navigator === "undefined" || !navigator.storage?.persist) return;
+  persistRequested = true;
+  navigator.storage.persist().catch(() => {});
+}
 
 function openOfflineDb() {
   if (typeof window === "undefined" || !("indexedDB" in window)) {
     return Promise.resolve(null);
   }
+  requestPersistentDeviceStorage();
   if (dbPromise) return dbPromise;
 
   dbPromise = new Promise((resolve) => {
@@ -72,25 +80,29 @@ export async function saveOfflineSnapshot(orgId, userId, dataMap) {
   const db = await openOfflineDb();
   if (!db) return false;
 
-  // Filtrar solo claves serializables (arrays de tablas y objeto usuario)
+  // Guardar TODAS las tablas y configuraciones serializables del CRM en IndexedDB local
   const cleanData = {};
   for (const [k, v] of Object.entries(dataMap)) {
-    if (Array.isArray(v) || k === "usuario" || k === "empresaConfigs") {
+    if (Array.isArray(v) || k === "usuario" || k === "empresaConfigs" || k === "cuentaEmail") {
       cleanData[k] = v;
     }
   }
 
   return new Promise((resolve) => {
     try {
+      const nowTs = Date.now();
       const tx = db.transaction(STORE_SNAPSHOTS, "readwrite");
       tx.objectStore(STORE_SNAPSHOTS).put({
         key: snapshotKey(orgId, userId),
         org_id: String(orgId).toLowerCase(),
         user_id: String(userId || "anon").toLowerCase(),
         data: cleanData,
-        updatedAt: Date.now()
+        updatedAt: nowTs
       });
-      tx.oncomplete = () => resolve(true);
+      tx.oncomplete = () => {
+        try { localStorage.setItem("crm_last_local_snapshot_ts", String(nowTs)); } catch (_) {}
+        resolve(true);
+      };
       tx.onerror = () => resolve(false);
     } catch (_) {
       resolve(false);
@@ -100,17 +112,36 @@ export async function saveOfflineSnapshot(orgId, userId, dataMap) {
 
 /**
  * Carga la última instantánea offline persistida para la organización y usuario activos.
+ * Si la clave exacta no coincide (p. ej. cambio entre auth UID y usuariosApp ID),
+ * recupera automáticamente el respaldo más reciente de la misma organización.
  */
 export async function loadOfflineSnapshot(orgId, userId) {
   if (!orgId) return null;
   const db = await openOfflineDb();
   if (!db) return null;
+  const normOrg = String(orgId).toLowerCase();
 
   return new Promise((resolve) => {
     try {
       const tx = db.transaction(STORE_SNAPSHOTS, "readonly");
-      const req = tx.objectStore(STORE_SNAPSHOTS).get(snapshotKey(orgId, userId));
-      req.onsuccess = () => resolve(req.result || null);
+      const store = tx.objectStore(STORE_SNAPSHOTS);
+      const req = store.get(snapshotKey(orgId, userId));
+      req.onsuccess = () => {
+        if (req.result) return resolve(req.result);
+        // Respaldo por org_id más reciente para no perder nunca la caché local del equipo
+        try {
+          const allReq = store.getAll();
+          allReq.onsuccess = () => {
+            const list = (Array.isArray(allReq.result) ? allReq.result : [])
+              .filter(item => item && String(item.org_id || "").toLowerCase() === normOrg)
+              .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            resolve(list[0] || null);
+          };
+          allReq.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      };
       req.onerror = () => resolve(null);
     } catch (_) {
       resolve(null);
@@ -313,14 +344,17 @@ export async function updateOfflineOpRetry(qid, errorMsg = "") {
  * Aplica los cambios locales pendientes (sin subir aún) encima de un estado proveniente del servidor,
  * garantizando que ninguna recarga en segundo plano sobreescriba trabajo offline.
  */
-export function applyPendingOpsToState(stateSlice, ops) {
+export function applyPendingOpsToState(stateSlice, ops, { createMissingTables = false } = {}) {
   if (!stateSlice || typeof stateSlice !== "object" || !Array.isArray(ops) || ops.length === 0) {
     return stateSlice;
   }
   const out = { ...stateSlice };
   for (const op of ops) {
     if (!op || !op.tabla) continue;
-    if (!(op.tabla in out)) continue;
+    if (!(op.tabla in out)) {
+      if (!createMissingTables) continue;
+      out[op.tabla] = [];
+    }
     const list = Array.isArray(out[op.tabla]) ? out[op.tabla] : [];
     if (op.action === "upsert" && op.record) {
       const idx = list.findIndex(r => String(r?.id) === String(op.recordId));

@@ -7,6 +7,7 @@ import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
 import { downloadAccountStatementPdf } from "../utils/accountStatementPdf";
 import { DEFAULT_BANK_DETAILS, buildCobroLink } from "./CobroPublico";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 export const buildPortalLink = (token) => {
   if (typeof window === "undefined") return `#/portal/${token}`;
@@ -33,6 +34,7 @@ const daysUntil = (ymd) => {
 };
 
 export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
+  const isMobile = useIsMobile(780);
   const [tab, setTab] = useState("portales"); // "portales" | "cobros" | "enlaces" | "planes" | "cobranza"
   const [showPortalModal, setShowPortalModal] = useState(false);
   const [editPortalId, setEditPortalId] = useState(null);
@@ -54,7 +56,45 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
   const [moraBucket, setMoraBucket] = useState("todos");
   const [autoRemModal, setAutoRemModal] = useState(null);
   const [schedulingRem, setSchedulingRem] = useState(false);
+  const [collapsedClients, setCollapsedClients] = useState({});
+  const [cobranzaViewMode, setCobranzaViewMode] = useState("cliente"); // "cliente" | "fecha"
   const savingRef = useRef(false);
+
+  const toggleClientCollapse = (scope, clientKey) => {
+    const k = `${scope}:${clientKey}`;
+    setCollapsedClients(prev => ({ ...prev, [k]: !prev[k] }));
+  };
+
+  const renderConceptBoldCuota = (conceptoText) => {
+    const txt = String(conceptoText || "");
+    if (txt.includes("—")) {
+      const idx = txt.lastIndexOf("—");
+      const base = txt.slice(0, idx).trim();
+      const cuotaPart = txt.slice(idx + 1).trim();
+      return (
+        <>
+          <span style={{ color: T.whiteDim }}>{base} — </span>
+          <strong style={{ color: T.white, fontWeight: 800 }}>{cuotaPart}</strong>
+        </>
+      );
+    }
+    const match = txt.match(/(cuota\s*#?\s*\d+(?:\s*de\s*\d+)?)/i);
+    if (match && match.index !== undefined) {
+      const before = txt.slice(0, match.index);
+      const hit = match[0];
+      const after = txt.slice(match.index + hit.length);
+      return (
+        <>
+          <span style={{ color: T.whiteDim }}>{before}</span>
+          <strong style={{ color: T.white, fontWeight: 800 }}>{hit}</strong>
+          <span style={{ color: T.whiteDim }}>{after}</span>
+        </>
+      );
+    }
+    return <span style={{ color: T.whiteOff, fontWeight: 600 }}>{txt}</span>;
+  };
+
+  const getInitials = (name) => String(name || "C").trim().split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "C";
 
   const planes = useMemo(
     () => (db.planes_pago || []).slice().sort((a, b) => new Date(b.creado || 0) - new Date(a.creado || 0)),
@@ -1274,35 +1314,54 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         }
       />
 
-      {/* TABS */}
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+      {/* TABS CORPORATIVOS UNIFICADOS (scroll horizontal fluido en celular) */}
+      <div style={{
+        display: "flex", gap: 4, flexWrap: isMobile ? "nowrap" : "wrap", alignItems: "center",
+        overflowX: isMobile ? "auto" : "visible", WebkitOverflowScrolling: "touch",
+        borderBottom: `1px solid ${T.border}`, paddingBottom: 0
+      }}>
         {[
-          { id: "portales", label: `Portales de Clientes (${portals.length})`, icon: "link" },
-          { id: "planes", label: `Planes de Pago / Cuotas (${planes.length})`, icon: "layers" },
-          { id: "cobranza", label: `Cobranza & Morosidad (${carteraStats.totalCount})`, icon: "clock", badge: carteraStats.overdueCount, badgeText: "vencidas" },
-          { id: "cobros", label: `Cobros Recurrentes (${cobros.filter(c => c.estado === "activo").length})`, icon: "calendar" },
-          { id: "enlaces", label: `Enlaces de Cobro (${payLinks.length})`, icon: "credit-card", badge: pendingReceiptsCount, badgeText: "por aprobar" }
-        ].map(t => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            style={{
-              display: "inline-flex", alignItems: "center", gap: 7,
-              padding: "8px 14px", borderRadius: 8, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
-              background: tab === t.id ? T.teal : T.bg1,
-              color: tab === t.id ? T.btnText : T.whiteOff,
-              border: `1px solid ${tab === t.id ? T.teal : T.border}`
-            }}
-          >
-            <Ico k={t.icon} size={13} /> {t.label}
-            {t.badge > 0 && (
-              <span style={{ padding: "1px 6px", borderRadius: 99, background: "#DC2626", color: "#FFFFFF", fontSize: 10, fontWeight: 800 }}>
-                {t.badge} {t.badgeText || ""}
+          { id: "portales", label: "Portales", count: portals.length, icon: "link" },
+          { id: "planes", label: isMobile ? "Planes" : "Planes de Pago", count: planes.length, icon: "layers" },
+          { id: "cobranza", label: isMobile ? "Cobranza" : "Cobranza y Morosidad", count: carteraStats.totalCount, icon: "clock", badge: carteraStats.overdueCount, badgeText: "venc." },
+          { id: "enlaces", label: isMobile ? "Enlaces" : "Enlaces de Cobro", count: payLinks.length, icon: "credit-card", badge: pendingReceiptsCount, badgeText: "aprobar" },
+          { id: "cobros", label: "Recurrentes", count: cobros.filter(c => c.estado === "activo").length, icon: "calendar" }
+        ].map(t => {
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, whiteSpace: "nowrap",
+                padding: isMobile ? "9px 11px" : "10px 14px", borderRadius: "8px 8px 0 0", fontSize: isMobile ? 12 : 12.5,
+                fontWeight: active ? 700 : 600, cursor: "pointer", fontFamily: "inherit",
+                background: active ? T.bg1 : "transparent",
+                color: active ? T.white : T.whiteDim,
+                border: "none",
+                borderBottom: active ? `2px solid ${T.teal}` : "2px solid transparent",
+                marginBottom: -1,
+                transition: "color .15s, background .15s"
+              }}
+            >
+              <Ico k={t.icon} size={13} />
+              <span>{t.label}</span>
+              <span style={{
+                padding: "1px 6px", borderRadius: 99, fontSize: 10.5, fontWeight: 700,
+                background: active ? T.teal : T.bg2,
+                color: active ? T.btnText : T.whiteDim
+              }}>
+                {t.count}
               </span>
-            )}
-          </button>
-        ))}
+              {t.badge > 0 && (
+                <span style={{ padding: "1px 6px", borderRadius: 99, background: "#DC2626", color: "#FFFFFF", fontSize: 10, fontWeight: 800 }}>
+                  {t.badge} {t.badgeText || ""}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* TAB 1: PORTALES */}
@@ -1368,7 +1427,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
               <Vacio text={`No se encontraron portales para "${searchQuery}".`} />
             </Tarjeta>
           ) : (
-          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
+          <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 310px), 1fr))", gap: 14 }}>
             {filteredPortals.map(pt => {
               const dl = (db.deals || []).find(d => d.id === pt.deal_id);
               const pl = dl ? (db.pipelines || []).find(p => p.id === dl.pipeline_id) : null;
@@ -1578,24 +1637,66 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         </div>
       )}
 
-      {/* TAB 3: ENLACES DE COBRO + COMPROBANTES */}
-      {tab === "enlaces" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {/* RESUMEN CUENTA BANCARIA CONFIGURADA */}
-          <Tarjeta style={{ padding: "14px 16px", background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-            <div>
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Cuenta Bancaria Activa para Cobros</div>
-              <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white, marginTop: 2 }}>
-                {bankDetails.banco} · {bankDetails.tipo_cuenta} · N° {bankDetails.numero_cuenta}
-              </div>
-              <div style={{ fontSize: 11.5, color: T.whiteDim }}>
-                Titular: <strong>{bankDetails.titular}</strong> · Cédula/RUC: <strong>{bankDetails.cedula}</strong>
-              </div>
+      {/* TAB 3: ENLACES DE COBRO + COMPROBANTES (AGRUPADO POR CLIENTE) */}
+      {tab === "enlaces" && (() => {
+        // Agrupar enlaces filtrados por cliente para una vista ordenada y sin repeticiones
+        const groupsMap = new Map();
+        filteredPayLinks.forEach(pl => {
+          const clientKey = String(pl.cliente_nombre || "Sin cliente").trim().toLowerCase();
+          if (!groupsMap.has(clientKey)) {
+            const meta = getClientMeta(pl);
+            groupsMap.set(clientKey, {
+              key: clientKey,
+              nombre: pl.cliente_nombre || "Sin cliente",
+              cedula: meta.cedula,
+              telefono: pl.cliente_telefono || "",
+              items: [],
+              pagado: 0,
+              pendiente: 0,
+              porAprobar: 0
+            });
+          }
+          const g = groupsMap.get(clientKey);
+          g.items.push(pl);
+          const amt = Number(pl.monto) || 0;
+          if (pl.estado === "aprobado") g.pagado += amt;
+          else g.pendiente += amt;
+          if (pl.estado === "comprobante_subido") g.porAprobar += 1;
+          if (!g.cedula) g.cedula = getClientMeta(pl).cedula;
+          if (!g.telefono && pl.cliente_telefono) g.telefono = pl.cliente_telefono;
+        });
+        const clientGroups = Array.from(groupsMap.values());
+        const allCollapsed = clientGroups.length > 0 && clientGroups.every(g => Boolean(collapsedClients[`enlaces:${g.key}`]));
+        const toggleAllLinkGroups = () => {
+          const next = { ...collapsedClients };
+          clientGroups.forEach(g => { next[`enlaces:${g.key}`] = !allCollapsed; });
+          setCollapsedClients(next);
+        };
+
+        const stMap = {
+          pendiente: { label: "Pendiente", bg: T.bg2, color: T.whiteDim, border: T.border },
+          comprobante_subido: { label: "Por aprobar", bg: T.amberS, color: T.amber, border: T.amber },
+          aprobado: { label: "Aprobado", bg: T.greenS, color: T.green, border: T.green },
+          rechazado: { label: "Rechazado", bg: T.redS, color: T.red, border: T.red }
+        };
+
+        return (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {/* FRANJA COMPACTA DE CUENTA BANCARIA */}
+          <div style={{
+            padding: "9px 14px", borderRadius: 8, background: T.bg1, border: `1px solid ${T.border}`,
+            display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, fontSize: 12
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", color: T.whiteDim }}>
+              <Ico k="credit-card" size={14} style={{ color: T.white }} />
+              <strong style={{ color: T.white }}>{bankDetails.banco}</strong>
+              <span>· {bankDetails.tipo_cuenta} N° <strong style={{ color: T.whiteOff }}>{bankDetails.numero_cuenta}</strong></span>
+              <span>· {bankDetails.titular} (CI/RUC: {bankDetails.cedula})</span>
             </div>
-            <Btn variant="secundario" size="sm" onClick={abrirConfigBanco}>
-              <Ico k="edit" size={12} /> Editar Cuenta
+            <Btn variant="fantasma" size="sm" onClick={abrirConfigBanco} style={{ height: 26, fontSize: 11.5 }}>
+              <Ico k="edit" size={11} /> Cambiar cuenta
             </Btn>
-          </Tarjeta>
+          </div>
 
           {payLinks.length === 0 ? (
             <Tarjeta style={{ padding: 36, textAlign: "center" }}>
@@ -1606,9 +1707,9 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             </Tarjeta>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              {/* BUSCADOR Y FILTROS DE ENLACES DE COBRO */}
-              <Tarjeta style={{ padding: "12px 14px", background: T.bg1, display: "flex", flexDirection: "column", gap: 10 }}>
-                <div className="crm-grid-2-mobile-1" style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 10, alignItems: "center" }}>
+              {/* BUSCADOR Y FILTROS COMPACTOS */}
+              <Tarjeta style={{ padding: "11px 14px", background: T.bg1, display: "flex", flexDirection: "column", gap: 9 }}>
+                <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1.6fr 1fr auto", gap: 8, alignItems: "center" }}>
                   <div style={{ position: "relative" }}>
                     <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
                     <Inp
@@ -1634,10 +1735,15 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                       <option key={name} value={name}>{name}</option>
                     ))}
                   </Sel>
+                  {clientGroups.length > 1 && (
+                    <Btn size="sm" variant="secundario" onClick={toggleAllLinkGroups} style={{ height: 34, whiteSpace: "nowrap" }}>
+                      {allCollapsed ? "Expandir todos" : "Contraer todos"}
+                    </Btn>
+                  )}
                 </div>
 
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
                     {[
                       { id: "todos", label: `Todos (${payLinkCounts.todos})` },
                       { id: "pendiente", label: `Pendientes (${payLinkCounts.pendiente})` },
@@ -1653,8 +1759,8 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                           type="button"
                           onClick={() => setLinkEstadoFilter(f.id)}
                           style={{
-                            padding: "5px 10px",
-                            borderRadius: 5,
+                            padding: "4px 10px",
+                            borderRadius: 6,
                             fontSize: 11.5,
                             fontWeight: 600,
                             cursor: "pointer",
@@ -1673,7 +1779,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   {(searchQuery || linkEstadoFilter !== "todos" || linkClienteFilter !== "todos") && (
                     <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11.5, color: T.whiteDim }}>
                       <span>
-                        Mostrando <strong style={{ color: T.white }}>{filteredPayLinks.length}</strong> de {payLinks.length} · Total:{" "}
+                        <strong style={{ color: T.white }}>{filteredPayLinks.length}</strong> enlaces ·{" "}
                         <strong style={{ color: T.white, fontVariantNumeric: "tabular-nums" }}>
                           {money(filteredPayLinks.reduce((s, x) => s + (Number(x.monto) || 0), 0))}
                         </strong>
@@ -1683,14 +1789,14 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                         onClick={() => { setSearchQuery(""); setLinkEstadoFilter("todos"); setLinkClienteFilter("todos"); }}
                         style={{ background: "none", border: "none", color: T.teal, fontSize: 11.5, fontWeight: 700, cursor: "pointer", padding: 0, fontFamily: "inherit", textDecoration: "underline" }}
                       >
-                        Limpiar filtros
+                        Limpiar
                       </button>
                     </div>
                   )}
                 </div>
               </Tarjeta>
 
-              {filteredPayLinks.length === 0 ? (
+              {clientGroups.length === 0 ? (
                 <Tarjeta style={{ padding: 32, textAlign: "center" }}>
                   <Vacio text="No hay enlaces de cobro que coincidan con tu búsqueda o filtro actual." />
                   <div style={{ marginTop: 10 }}>
@@ -1700,142 +1806,259 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   </div>
                 </Tarjeta>
               ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {filteredPayLinks.map(pl => {
-                const stMap = {
-                  pendiente: { label: "Pendiente", bg: T.bg2, color: T.whiteDim, border: T.border },
-                  comprobante_subido: { label: "Comprobante por Aprobar", bg: T.amberS, color: T.amber, border: T.amber },
-                  aprobado: { label: "Aprobado ✓", bg: T.greenS, color: T.green, border: T.green },
-                  rechazado: { label: "Rechazado", bg: T.redS, color: T.red, border: T.red }
-                };
-                const st = stMap[pl.estado || "pendiente"] || stMap.pendiente;
-                const { cedula: clientCedula } = getClientMeta(pl);
-                return (
-                  <Tarjeta key={pl.id} style={{ padding: 15, background: T.bg1, display: "flex", flexDirection: "column", gap: 10 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, flexWrap: "wrap" }}>
-                      <div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <span style={{ fontSize: 14.5, fontWeight: 700, color: T.white }}>{pl.cliente_nombre}</span>
-                          {clientCedula && (
-                            <span style={{ fontSize: 10.5, fontWeight: 600, color: T.whiteDim, fontFamily: "monospace" }}>
-                              CI/RUC: {clientCedula}
-                            </span>
-                          )}
-                          <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: st.bg, color: st.color, border: `1px solid ${st.border}` }}>
-                            {st.label}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: 12.5, color: T.whiteOff, marginTop: 3 }}>
-                          {(() => {
-                            const txt = String(pl.concepto || "");
-                            if (txt.includes("—")) {
-                              const idx = txt.lastIndexOf("—");
-                              const base = txt.slice(0, idx).trim();
-                              const cuotaPart = txt.slice(idx + 1).trim();
-                              return (
-                                <>
-                                  {base} — <strong style={{ color: T.white, fontWeight: 800 }}>{cuotaPart}</strong>
-                                </>
-                              );
-                            }
-                            const match = txt.match(/(cuota\s*#?\s*\d+(?:\s*de\s*\d+)?)/i);
-                            if (match && match.index !== undefined) {
-                              const before = txt.slice(0, match.index);
-                              const hit = match[0];
-                              const after = txt.slice(match.index + hit.length);
-                              return (
-                                <>
-                                  {before}<strong style={{ color: T.white, fontWeight: 800 }}>{hit}</strong>{after}
-                                </>
-                              );
-                            }
-                            return txt;
-                          })()}
-                        </div>
-                        <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>
-                          {pl.fecha_vencimiento ? `Vence: ${fdate(pl.fecha_vencimiento)}` : ""}
-                          {pl.comprobante_referencia ? ` · Ref bancaria: ${pl.comprobante_referencia}` : ""}
-                          {pl.fecha_aprobacion ? ` · Aprobado: ${fdate(pl.fecha_aprobacion)}` : ""}
-                        </div>
-                      </div>
-                      <div style={{ fontSize: 19, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(pl.monto)}</div>
-                    </div>
-
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                      {pl.estado === "comprobante_subido" && (
-                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(pl); }} style={{ height: 29, fontSize: 11.5 }}>
-                          <Ico k="eye" size={12} /> Revisar y Aprobar Comprobante
-                        </Btn>
-                      )}
-                      {pl.estado === "aprobado" && (
-                        <Btn
-                          size="sm"
-                          variant="secundario"
-                          onClick={() => {
-                            downloadPaymentReceiptPdf({
-                              empresa: pl.empresa_emisora || orgName,
-                              numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
-                              fecha: pl.fecha_aprobacion || new Date().toISOString().slice(0, 10),
-                              clienteNombre: pl.cliente_nombre,
-                              clienteEmail: pl.cliente_email,
-                              clienteTelefono: pl.cliente_telefono,
-                              concepto: pl.concepto,
-                              monto: Number(pl.monto) || 0,
-                              metodoPago: `Transferencia (${pl.datos_bancarios?.banco || bankDetails.banco})`,
-                              notas: pl.comprobante_referencia ? `Ref: ${pl.comprobante_referencia}` : "",
-                              recibidoPor: pl.aprobado_por || db.usuario?.name || ""
-                            });
-                            sileo.success("Recibo PDF descargado");
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {clientGroups.map(group => {
+                    const isCollapsed = Boolean(collapsedClients[`enlaces:${group.key}`]);
+                    const totalClient = group.pagado + group.pendiente;
+                    const pctPaid = totalClient > 0 ? Math.round((group.pagado / totalClient) * 100) : 0;
+                    return (
+                      <Tarjeta key={group.key} style={{ padding: 0, overflow: "hidden", background: T.bg1 }}>
+                        {/* CABECERA DEL CLIENTE */}
+                        <div
+                          onClick={() => toggleClientCollapse("enlaces", group.key)}
+                          style={{
+                            padding: "13px 16px", cursor: "pointer", userSelect: "none",
+                            display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap",
+                            background: T.bg0, borderBottom: isCollapsed ? "none" : `1px solid ${T.border}`
                           }}
-                          style={{ height: 29, fontSize: 11.5 }}
                         >
-                          <Ico k="download" size={12} /> Recibo PDF
-                        </Btn>
-                      )}
-                      {pl.comprobante_data && pl.estado !== "comprobante_subido" && (
-                        <Btn size="sm" variant="secundario" onClick={() => setViewReceiptLink(pl)} style={{ height: 29, fontSize: 11.5 }}>
-                          <Ico k="image" size={12} /> Ver Comprobante
-                        </Btn>
-                      )}
-                      <Btn size="sm" onClick={() => abrirWaPayLink(pl)} style={{ height: 29, fontSize: 11.5 }}>
-                        <Ico k="phone" size={12} />{" "}
-                        {pl.estado === "aprobado"
-                          ? "Enviar Recibo por WhatsApp"
-                          : pl.estado === "comprobante_subido"
-                            ? "Avisar Recepción WA"
-                            : pl.estado === "rechazado"
-                              ? "Notificar Observación WA"
-                              : "Enviar por WhatsApp"}
-                      </Btn>
-                      <Btn
-                        size="sm"
-                        variant="secundario"
-                        onClick={async () => {
-                          const u = buildCobroLink(pl.token || pl.id);
-                          try { await navigator.clipboard.writeText(u); sileo.success("Link de cobro copiado"); } catch (_) { window.prompt("Copia el link:", u); }
-                        }}
-                        style={{ height: 29, fontSize: 11.5 }}
-                      >
-                        <Ico k="copy" size={12} /> Copiar Link
-                      </Btn>
-                      <Btn size="sm" variant="secundario" onClick={() => window.open(buildCobroLink(pl.token || pl.id), "_blank")} style={{ height: 29, fontSize: 11.5 }}>
-                        <Ico k="eye" size={12} /> Abrir
-                      </Btn>
-                      {eliminarDeSupa && (
-                        <Btn size="sm" variant="fantasma" onClick={() => { if (confirm(`¿Eliminar enlace de cobro de ${pl.cliente_nombre}?`)) eliminarDeSupa("enlaces_cobro", pl.id); }} style={{ height: 29, color: T.red, marginLeft: "auto" }}>
-                          <Ico k="trash" size={12} />
-                        </Btn>
-                      )}
-                    </div>
-                  </Tarjeta>
-                );
-              })}
-              </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 200 }}>
+                            <div style={{
+                              width: 34, height: 34, borderRadius: "50%", background: T.bg2, border: `1px solid ${T.borderHi}`,
+                              color: T.white, fontSize: 12, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0
+                            }}>
+                              {getInitials(group.nombre)}
+                            </div>
+                            <div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                <strong style={{ fontSize: 14.5, color: T.white }}>{group.nombre}</strong>
+                                <span style={{ fontSize: 11, fontWeight: 700, padding: "1px 7px", borderRadius: 99, background: T.bg2, color: T.whiteDim }}>
+                                  {group.items.length} {group.items.length === 1 ? "cobro" : "cobros"}
+                                </span>
+                                {group.porAprobar > 0 && (
+                                  <span style={{ fontSize: 10.5, fontWeight: 700, padding: "1px 7px", borderRadius: 99, background: T.amberS, color: T.amber, border: `1px solid ${T.amber}` }}>
+                                    {group.porAprobar} por aprobar
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 1 }}>
+                                {[group.cedula ? `CI/RUC: ${group.cedula}` : null, group.telefono || null, `${pctPaid}% recaudado`].filter(Boolean).join(" · ")}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+                            <div style={{ display: "flex", gap: 14, fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+                              <span>Cobrado: <strong style={{ color: T.green }}>{money(group.pagado)}</strong></span>
+                              <span>Pendiente: <strong style={{ color: group.pendiente > 0 ? T.amber : T.whiteDim }}>{money(group.pendiente)}</strong></span>
+                            </div>
+                            <Ico k={isCollapsed ? "chevron-down" : "chevron-up"} size={15} style={{ color: T.whiteDim }} />
+                          </div>
+                        </div>
+
+                        {/* TABLA EN ESCRITORIO / FILAS COMPACTAS EN CELULAR */}
+                        {!isCollapsed && (
+                          isMobile ? (
+                            <div style={{ display: "flex", flexDirection: "column" }}>
+                              {group.items.map((pl, idx) => {
+                                const st = stMap[pl.estado || "pendiente"] || stMap.pendiente;
+                                const overdue = pl.estado !== "aprobado" && daysUntil(pl.fecha_vencimiento) < 0;
+                                return (
+                                  <div key={pl.id} style={{ padding: "12px 14px", borderBottom: idx < group.items.length - 1 ? `1px solid ${T.border}` : "none", display: "flex", flexDirection: "column", gap: 7 }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                                      <div style={{ fontSize: 12.5, lineHeight: 1.35, flex: 1 }}>{renderConceptBoldCuota(pl.concepto)}</div>
+                                      <div style={{ fontSize: 15, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                        {money(pl.monto)}
+                                      </div>
+                                    </div>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", fontSize: 11.5, color: T.whiteDim }}>
+                                      <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: overdue && pl.estado === "pendiente" ? T.redS : st.bg, color: overdue && pl.estado === "pendiente" ? T.red : st.color, border: `1px solid ${overdue && pl.estado === "pendiente" ? T.red : st.border}` }}>
+                                        {overdue && pl.estado === "pendiente" ? "Vencido" : st.label}
+                                      </span>
+                                      {pl.fecha_vencimiento && <span style={{ color: overdue ? T.red : T.whiteDim }}>Vence: {fdate(pl.fecha_vencimiento)}</span>}
+                                      {pl.comprobante_referencia && <span>Ref: {pl.comprobante_referencia}</span>}
+                                    </div>
+                                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", paddingTop: 2 }}>
+                                      {pl.estado === "comprobante_subido" && (
+                                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(pl); }} style={{ height: 32, fontSize: 11.5 }}>
+                                          <Ico k="eye" size={12} /> Aprobar
+                                        </Btn>
+                                      )}
+                                      <Btn size="sm" onClick={() => abrirWaPayLink(pl)} style={{ height: 32, fontSize: 11.5 }}>
+                                        <Ico k="phone" size={12} /> WhatsApp
+                                      </Btn>
+                                      {pl.estado === "aprobado" && (
+                                        <Btn
+                                          size="sm"
+                                          variant="secundario"
+                                          onClick={() => {
+                                            downloadPaymentReceiptPdf({
+                                              empresa: pl.empresa_emisora || orgName,
+                                              numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
+                                              fecha: pl.fecha_aprobacion || new Date().toISOString().slice(0, 10),
+                                              clienteNombre: pl.cliente_nombre,
+                                              clienteEmail: pl.cliente_email,
+                                              clienteTelefono: pl.cliente_telefono,
+                                              concepto: pl.concepto,
+                                              monto: Number(pl.monto) || 0,
+                                              metodoPago: `Transferencia (${pl.datos_bancarios?.banco || bankDetails.banco})`,
+                                              notas: pl.comprobante_referencia ? `Ref: ${pl.comprobante_referencia}` : "",
+                                              recibidoPor: pl.aprobado_por || db.usuario?.name || ""
+                                            });
+                                            sileo.success("Recibo PDF descargado");
+                                          }}
+                                          style={{ height: 32, fontSize: 11.5 }}
+                                        >
+                                          <Ico k="download" size={12} /> PDF
+                                        </Btn>
+                                      )}
+                                      {pl.comprobante_data && pl.estado !== "comprobante_subido" && (
+                                        <Btn size="sm" variant="secundario" onClick={() => setViewReceiptLink(pl)} style={{ height: 32, padding: "0 9px" }}>
+                                          <Ico k="image" size={13} />
+                                        </Btn>
+                                      )}
+                                      <Btn
+                                        size="sm"
+                                        variant="secundario"
+                                        onClick={async () => {
+                                          const u = buildCobroLink(pl.token || pl.id);
+                                          try { await navigator.clipboard.writeText(u); sileo.success("Link de cobro copiado"); } catch (_) { window.prompt("Copia el link:", u); }
+                                        }}
+                                        style={{ height: 32, padding: "0 9px" }}
+                                      >
+                                        <Ico k="copy" size={13} />
+                                      </Btn>
+                                      <Btn size="sm" variant="secundario" onClick={() => window.open(buildCobroLink(pl.token || pl.id), "_blank")} style={{ height: 32, padding: "0 9px" }}>
+                                        <Ico k="eye" size={13} />
+                                      </Btn>
+                                      {eliminarDeSupa && (
+                                        <Btn size="sm" variant="fantasma" onClick={() => { if (confirm(`¿Eliminar enlace de cobro de ${pl.cliente_nombre}?`)) eliminarDeSupa("enlaces_cobro", pl.id); }} style={{ height: 32, padding: "0 8px", color: T.red, marginLeft: "auto" }}>
+                                          <Ico k="trash" size={13} />
+                                        </Btn>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                          <div style={{ overflowX: "auto" }}>
+                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                              <thead>
+                                <tr style={{ background: T.bg1, borderBottom: `1px solid ${T.border}`, color: T.whiteDim, fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>
+                                  <th style={{ padding: "8px 14px", textAlign: "left" }}>Concepto / Cuota</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "center", whiteSpace: "nowrap" }}>Vencimiento</th>
+                                  <th style={{ padding: "8px 10px", textAlign: "center" }}>Estado</th>
+                                  <th style={{ padding: "8px 12px", textAlign: "right" }}>Monto</th>
+                                  <th style={{ padding: "8px 14px", textAlign: "right" }}>Acciones</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {group.items.map((pl, idx) => {
+                                  const st = stMap[pl.estado || "pendiente"] || stMap.pendiente;
+                                  const overdue = pl.estado !== "aprobado" && daysUntil(pl.fecha_vencimiento) < 0;
+                                  return (
+                                    <tr key={pl.id} style={{ borderBottom: idx < group.items.length - 1 ? `1px solid ${T.border}` : "none" }}>
+                                      <td style={{ padding: "10px 14px", minWidth: 230 }}>
+                                        <div style={{ fontSize: 12.5, lineHeight: 1.35 }}>{renderConceptBoldCuota(pl.concepto)}</div>
+                                        {(pl.comprobante_referencia || pl.fecha_aprobacion) && (
+                                          <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 2 }}>
+                                            {[pl.comprobante_referencia ? `Ref: ${pl.comprobante_referencia}` : null, pl.fecha_aprobacion ? `Aprobado: ${fdate(pl.fecha_aprobacion)}` : null].filter(Boolean).join(" · ")}
+                                          </div>
+                                        )}
+                                      </td>
+                                      <td style={{ padding: "10px 10px", textAlign: "center", whiteSpace: "nowrap", fontSize: 12, color: overdue ? T.red : T.whiteDim, fontWeight: overdue ? 700 : 500 }}>
+                                        {pl.fecha_vencimiento ? fdate(pl.fecha_vencimiento) : "—"}
+                                      </td>
+                                      <td style={{ padding: "10px 10px", textAlign: "center", whiteSpace: "nowrap" }}>
+                                        <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, background: overdue && pl.estado === "pendiente" ? T.redS : st.bg, color: overdue && pl.estado === "pendiente" ? T.red : st.color, border: `1px solid ${overdue && pl.estado === "pendiente" ? T.red : st.border}` }}>
+                                          {overdue && pl.estado === "pendiente" ? "Vencido" : st.label}
+                                        </span>
+                                      </td>
+                                      <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                                        {money(pl.monto)}
+                                      </td>
+                                      <td style={{ padding: "10px 14px", textAlign: "right", whiteSpace: "nowrap" }}>
+                                        <div style={{ display: "inline-flex", gap: 5, alignItems: "center", justifyContent: "flex-end" }}>
+                                          {pl.estado === "comprobante_subido" && (
+                                            <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(pl); }} style={{ height: 27, fontSize: 11 }}>
+                                              <Ico k="eye" size={11} /> Aprobar
+                                            </Btn>
+                                          )}
+                                          {pl.estado === "aprobado" && (
+                                            <Btn
+                                              size="sm"
+                                              variant="secundario"
+                                              title="Descargar Recibo PDF"
+                                              onClick={() => {
+                                                downloadPaymentReceiptPdf({
+                                                  empresa: pl.empresa_emisora || orgName,
+                                                  numero: `REC-${String(pl.token || pl.id).slice(-6).toUpperCase()}`,
+                                                  fecha: pl.fecha_aprobacion || new Date().toISOString().slice(0, 10),
+                                                  clienteNombre: pl.cliente_nombre,
+                                                  clienteEmail: pl.cliente_email,
+                                                  clienteTelefono: pl.cliente_telefono,
+                                                  concepto: pl.concepto,
+                                                  monto: Number(pl.monto) || 0,
+                                                  metodoPago: `Transferencia (${pl.datos_bancarios?.banco || bankDetails.banco})`,
+                                                  notas: pl.comprobante_referencia ? `Ref: ${pl.comprobante_referencia}` : "",
+                                                  recibidoPor: pl.aprobado_por || db.usuario?.name || ""
+                                                });
+                                                sileo.success("Recibo PDF descargado");
+                                              }}
+                                              style={{ height: 27, fontSize: 11 }}
+                                            >
+                                              <Ico k="download" size={11} /> PDF
+                                            </Btn>
+                                          )}
+                                          {pl.comprobante_data && pl.estado !== "comprobante_subido" && (
+                                            <Btn size="sm" variant="secundario" title="Ver comprobante subido" onClick={() => setViewReceiptLink(pl)} style={{ height: 27, padding: "0 7px" }}>
+                                              <Ico k="image" size={12} />
+                                            </Btn>
+                                          )}
+                                          <Btn size="sm" onClick={() => abrirWaPayLink(pl)} title="Enviar por WhatsApp" style={{ height: 27, fontSize: 11 }}>
+                                            <Ico k="phone" size={11} /> WA
+                                          </Btn>
+                                          <Btn
+                                            size="sm"
+                                            variant="secundario"
+                                            title="Copiar enlace de cobro"
+                                            onClick={async () => {
+                                              const u = buildCobroLink(pl.token || pl.id);
+                                              try { await navigator.clipboard.writeText(u); sileo.success("Link de cobro copiado"); } catch (_) { window.prompt("Copia el link:", u); }
+                                            }}
+                                            style={{ height: 27, padding: "0 7px" }}
+                                          >
+                                            <Ico k="copy" size={12} />
+                                          </Btn>
+                                          <Btn size="sm" variant="secundario" title="Abrir enlace público" onClick={() => window.open(buildCobroLink(pl.token || pl.id), "_blank")} style={{ height: 27, padding: "0 7px" }}>
+                                            <Ico k="eye" size={12} />
+                                          </Btn>
+                                          {eliminarDeSupa && (
+                                            <Btn size="sm" variant="fantasma" title="Eliminar enlace" onClick={() => { if (confirm(`¿Eliminar enlace de cobro de ${pl.cliente_nombre}?`)) eliminarDeSupa("enlaces_cobro", pl.id); }} style={{ height: 27, padding: "0 6px", color: T.red }}>
+                                              <Ico k="trash" size={12} />
+                                            </Btn>
+                                          )}
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                          )
+                        )}
+                      </Tarjeta>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 4: PLANES DE PAGO POR CUOTAS Y ANTICIPOS */}
       {tab === "planes" && (() => {
@@ -1945,6 +2168,61 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                         <div style={{ height: "100%", width: `${pct}%`, background: saldo <= 0 ? T.green : T.teal, transition: "width .3s ease" }} />
                       </div>
 
+                      {isMobile ? (
+                        <div style={{ display: "flex", flexDirection: "column", border: `1px solid ${T.border}`, borderRadius: 7, overflow: "hidden" }}>
+                          {cuotas.map((c, idx) => {
+                            const linkedPay = c.enlace_cobro_id ? payLinks.find(l => l.id === c.enlace_cobro_id) : null;
+                            const isPaid = c.estado === "pagada" || linkedPay?.estado === "aprobado";
+                            const inReview = !isPaid && linkedPay?.estado === "comprobante_subido";
+                            const overdue = !isPaid && daysUntil(c.fecha_vencimiento) < 0;
+                            return (
+                              <div key={c.id || idx} style={{ padding: "11px 12px", borderBottom: idx < cuotas.length - 1 ? `1px solid ${T.border}` : "none", background: T.bg0, display: "flex", flexDirection: "column", gap: 6 }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                                  <strong style={{ fontSize: 13, color: T.white }}>{c.descripcion}</strong>
+                                  <strong style={{ fontSize: 14, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(c.monto)}</strong>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 11.5 }}>
+                                  <span style={{
+                                    fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 4,
+                                    background: isPaid ? T.greenS : inReview ? T.amberS : overdue ? T.redS : T.bg2,
+                                    color: isPaid ? T.green : inReview ? T.amber : overdue ? T.red : T.whiteDim
+                                  }}>
+                                    {isPaid ? "PAGADA" : inReview ? "COMPROBANTE SUBIDO" : overdue ? "VENCIDA" : "PENDIENTE"}
+                                  </span>
+                                  <span style={{ color: overdue ? T.red : T.whiteDim }}>Vence: {c.fecha_vencimiento ? fdate(c.fecha_vencimiento) : "—"}</span>
+                                </div>
+                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 2 }}>
+                                  {inReview && linkedPay && (
+                                    <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(linkedPay); }} style={{ height: 30, fontSize: 11.5 }}>
+                                      Revisar
+                                    </Btn>
+                                  )}
+                                  {!isPaid && (
+                                    <Btn size="sm" variant="secundario" onClick={() => marcarCuotaPagada(plan, c)} style={{ height: 30, fontSize: 11.5 }}>
+                                      Marcar Pagada
+                                    </Btn>
+                                  )}
+                                  <Btn size="sm" onClick={() => abrirWaCuota(plan, { ...c, estado: isPaid ? "pagada" : c.estado })} style={{ height: 30, fontSize: 11.5 }}>
+                                    <Ico k="phone" size={11} /> WA
+                                  </Btn>
+                                  <Btn
+                                    size="sm"
+                                    variant="secundario"
+                                    onClick={async () => {
+                                      const tok = await asegurarLinkParaCuota(plan, c);
+                                      const u = buildCobroLink(tok);
+                                      try { await navigator.clipboard.writeText(u); sileo.success("Enlace de cuota copiado"); } catch (_) { window.prompt("Copia el enlace:", u); }
+                                    }}
+                                    style={{ height: 30, padding: "0 9px" }}
+                                  >
+                                    <Ico k="copy" size={12} />
+                                  </Btn>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
                       <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: 6 }}>
                         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
                           <thead>
@@ -2012,6 +2290,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                           </tbody>
                         </table>
                       </div>
+                      )}
                     </Tarjeta>
                   );
                 })}
@@ -2021,17 +2300,81 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
         );
       })()}
 
-      {/* TAB 5: CENTRO DE COBRANZA AUTOMÁTICA Y CONTROL DE MOROSIDAD */}
-      {tab === "cobranza" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))", gap: 10 }}>
+      {/* TAB 5: CENTRO DE COBRANZA AUTOMÁTICA Y CONTROL DE MOROSIDAD (AGRUPADO POR CLIENTE) */}
+      {tab === "cobranza" && (() => {
+        const cobGroupsMap = new Map();
+        filteredCartera.forEach(item => {
+          const ck = String(item.cliente_nombre || "Sin cliente").trim().toLowerCase();
+          if (!cobGroupsMap.has(ck)) {
+            cobGroupsMap.set(ck, {
+              key: ck,
+              nombre: item.cliente_nombre || "Sin cliente",
+              cedula: item.cliente_cedula || "",
+              telefono: item.cliente_telefono || "",
+              items: [],
+              totalMonto: 0,
+              minDias: 99999,
+              hasReview: false,
+              overdueCount: 0,
+              primaryPlan: item.plan || null
+            });
+          }
+          const g = cobGroupsMap.get(ck);
+          g.items.push(item);
+          g.totalMonto += Number(item.monto) || 0;
+          if (item.dias < g.minDias) g.minDias = item.dias;
+          if (item.estado === "comprobante_subido") g.hasReview = true;
+          if (item.dias < 0 && item.estado !== "comprobante_subido") g.overdueCount += 1;
+          if (!g.primaryPlan && item.plan) g.primaryPlan = item.plan;
+          if (!g.cedula && item.cliente_cedula) g.cedula = item.cliente_cedula;
+          if (!g.telefono && item.cliente_telefono) g.telefono = item.cliente_telefono;
+        });
+
+        // Ordenar clientes por urgencia (más vencido primero) y cuotas dentro de cada cliente por vencimiento ascendente
+        const cobClientGroups = Array.from(cobGroupsMap.values())
+          .map(g => ({ ...g, items: g.items.slice().sort((a, b) => a.dias - b.dias) }))
+          .sort((a, b) => a.minDias - b.minDias);
+
+        const allCobCollapsed = cobClientGroups.length > 0 && cobClientGroups.every(g => Boolean(collapsedClients[`cobranza:${g.key}`]));
+        const toggleAllCobGroups = () => {
+          const next = { ...collapsedClients };
+          cobClientGroups.forEach(g => { next[`cobranza:${g.key}`] = !allCobCollapsed; });
+          setCollapsedClients(next);
+        };
+
+        const getUrgBadge = (item) => {
+          const isReview = item.estado === "comprobante_subido";
+          const label = isReview
+            ? "Por aprobar"
+            : item.dias < 0
+              ? `Vencida ${Math.abs(item.dias)}d`
+              : item.dias === 0
+                ? "Vence hoy"
+                : item.dias <= 3
+                  ? `Vence en ${item.dias}d`
+                  : `Al día (${item.dias}d)`;
+          const color = isReview
+            ? T.amber
+            : item.dias < -15
+              ? "#991B1B"
+              : item.dias < 0
+                ? T.red
+                : item.dias <= 3
+                  ? T.amber
+                  : T.green;
+          return { isReview, label, color };
+        };
+
+        return (
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(auto-fit, minmax(165px, 1fr))", gap: 8 }}>
             {[
-              { id: "todos", label: "Cartera Pendiente", val: money(carteraStats.totalMonto), sub: `${carteraStats.totalCount} cobros`, color: T.white },
+              { id: "todos", label: "Cartera Pendiente", val: money(carteraStats.totalMonto), sub: `${carteraStats.totalCount} cobros · ${cobClientGroups.length} clientes`, color: T.white },
               { id: "por_vencer", label: "Por Vencer (0–3 días)", val: money(carteraStats.porVencer.monto), sub: `${carteraStats.porVencer.count} cobros`, color: T.amber },
               { id: "mora_1_15", label: "Vencidas 1–15 días", val: money(carteraStats.mora1_15.monto), sub: `${carteraStats.mora1_15.count} cobros`, color: "#EA580C" },
               { id: "mora_16_30", label: "Vencidas 16–30 días", val: money(carteraStats.mora16_30.monto), sub: `${carteraStats.mora16_30.count} cobros`, color: T.red },
               { id: "mora_30_plus", label: "Morosidad +30 días", val: money(carteraStats.mora30.monto), sub: `${carteraStats.mora30.count} cobros`, color: "#991B1B" }
-            ].map(card => {
+            ].map((card, cardIdx) => {
               const active = moraBucket === card.id;
               return (
                 <button
@@ -2039,13 +2382,14 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                   type="button"
                   onClick={() => setMoraBucket(card.id)}
                   style={{
-                    textAlign: "left", padding: "14px 15px", borderRadius: 10, cursor: "pointer", fontFamily: "inherit",
+                    textAlign: "left", padding: isMobile ? "11px 12px" : "12px 14px", borderRadius: 9, cursor: "pointer", fontFamily: "inherit",
+                    gridColumn: isMobile && cardIdx === 0 ? "1 / -1" : undefined,
                     background: active ? T.bg2 : T.bg1,
                     border: `1.5px solid ${active ? T.teal : T.border}`
                   }}
                 >
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".03em" }}>{card.label}</div>
-                  <div style={{ fontSize: 20, fontWeight: 800, color: card.color, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>{card.val}</div>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".03em" }}>{card.label}</div>
+                  <div style={{ fontSize: isMobile ? 17 : 19, fontWeight: 800, color: card.color, marginTop: 3, fontVariantNumeric: "tabular-nums" }}>{card.val}</div>
                   <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 2 }}>{card.sub}</div>
                 </button>
               );
@@ -2053,7 +2397,7 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
           </div>
 
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
-            <div style={{ flex: 1, minWidth: 230, position: "relative" }}>
+            <div style={{ flex: 1, minWidth: 220, position: "relative" }}>
               <Ico k="search" size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: T.whiteDim, pointerEvents: "none" }} />
               <Inp
                 value={searchQuery}
@@ -2062,13 +2406,38 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
                 style={{ paddingLeft: 32 }}
               />
             </div>
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span style={{ fontSize: 12, color: T.whiteDim, padding: "6px 10px", borderRadius: 7, background: T.bg1, border: `1px solid ${T.border}` }}>
-                Recordatorios automáticos activos: <strong style={{ color: T.white }}>{pendingScheduledReminders.length}</strong>
+
+            <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              <div style={{ display: "inline-flex", background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 7, padding: 2 }}>
+                {[
+                  { id: "cliente", label: "Por Cliente" },
+                  { id: "fecha", label: "Por Fecha" }
+                ].map(v => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setCobranzaViewMode(v.id)}
+                    style={{
+                      padding: "4px 10px", borderRadius: 5, border: "none", fontSize: 11.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit",
+                      background: cobranzaViewMode === v.id ? T.teal : "transparent",
+                      color: cobranzaViewMode === v.id ? T.btnText : T.whiteDim
+                    }}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+              {cobranzaViewMode === "cliente" && cobClientGroups.length > 1 && (
+                <Btn size="sm" variant="secundario" onClick={toggleAllCobGroups} style={{ height: 32 }}>
+                  {allCobCollapsed ? "Expandir todos" : "Contraer todos"}
+                </Btn>
+              )}
+              <span style={{ fontSize: 11.5, color: T.whiteDim, padding: "5px 10px", borderRadius: 7, background: T.bg1, border: `1px solid ${T.border}` }}>
+                Avisos activos: <strong style={{ color: T.white }}>{pendingScheduledReminders.length}</strong>
               </span>
               {(moraBucket !== "todos" || searchQuery) && (
-                <Btn size="sm" variant="secundario" onClick={() => { setMoraBucket("todos"); setSearchQuery(""); }}>
-                  Limpiar filtros
+                <Btn size="sm" variant="secundario" onClick={() => { setMoraBucket("todos"); setSearchQuery(""); }} style={{ height: 32 }}>
+                  Limpiar
                 </Btn>
               )}
             </div>
@@ -2078,100 +2447,327 @@ export const PortalClientes = ({ db, guardarEnSupa, eliminarDeSupa }) => {
             <Tarjeta style={{ padding: 36, textAlign: "center" }}>
               <Vacio text={carteraItems.length === 0 ? "Excelente: no tienes cobros ni cuotas pendientes en cartera." : "No hay registros en esta categoría de vencimiento."} />
             </Tarjeta>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {filteredCartera.map(item => {
-                const isReview = item.estado === "comprobante_subido";
-                const urgLabel = isReview
-                  ? "Comprobante por aprobar"
-                  : item.dias < 0
-                    ? `Vencida hace ${Math.abs(item.dias)} día${Math.abs(item.dias) === 1 ? "" : "s"}`
-                    : item.dias === 0
-                      ? "Vence hoy"
-                      : item.dias <= 3
-                        ? `Vence en ${item.dias} día${item.dias === 1 ? "" : "s"}`
-                        : `Al día (${item.dias} días)`;
-                const urgColor = isReview
-                  ? T.amber
-                  : item.dias < -15
-                    ? "#991B1B"
-                    : item.dias < 0
-                      ? T.red
-                      : item.dias <= 3
-                        ? T.amber
-                        : T.green;
+          ) : cobranzaViewMode === "cliente" ? (
+            /* VISTA AGRUPADA POR CLIENTE */
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {cobClientGroups.map(group => {
+                const isCollapsed = Boolean(collapsedClients[`cobranza:${group.key}`]);
+                const nextDueItem = group.items[0];
+                const groupBadge = group.hasReview
+                  ? { label: "Comprobante por aprobar", color: T.amber }
+                  : group.overdueCount > 0
+                    ? { label: `${group.overdueCount} vencida${group.overdueCount === 1 ? "" : "s"}`, color: T.red }
+                    : group.minDias <= 3
+                      ? { label: `Próximo en ${Math.max(0, group.minDias)}d`, color: T.amber }
+                      : { label: "Al día", color: T.green };
 
                 return (
-                  <Tarjeta key={item.key} style={{ padding: 15, background: T.bg1, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 240, flex: 1 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <strong style={{ fontSize: 14.5, color: T.white }}>{item.cliente_nombre}</strong>
-                        {item.cliente_cedula && (
-                          <span style={{ fontSize: 11, color: T.whiteDim }}>C.I./RUC: {item.cliente_cedula}</span>
-                        )}
-                        <span style={{
-                          fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99,
-                          color: urgColor, background: T.bg0, border: `1px solid ${urgColor}`
+                  <Tarjeta key={group.key} style={{ padding: 0, overflow: "hidden", background: T.bg1 }}>
+                    {/* CABECERA EJECUTIVA DEL CLIENTE */}
+                    <div
+                      onClick={() => toggleClientCollapse("cobranza", group.key)}
+                      style={{
+                        padding: "13px 16px", cursor: "pointer", userSelect: "none",
+                        display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap",
+                        background: T.bg0, borderBottom: isCollapsed ? "none" : `1px solid ${T.border}`
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 210 }}>
+                        <div style={{
+                          width: 34, height: 34, borderRadius: "50%", background: T.bg2, border: `1px solid ${T.borderHi}`,
+                          color: T.white, fontSize: 12, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0
                         }}>
-                          {urgLabel}
-                        </span>
-                        {item.schedCount > 0 && (
-                          <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 7px", borderRadius: 99, background: T.bg2, color: T.whiteOff }}>
-                            {item.schedCount} aviso{item.schedCount === 1 ? "" : "s"} programado{item.schedCount === 1 ? "" : "s"}
-                          </span>
-                        )}
+                          {getInitials(group.nombre)}
+                        </div>
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <strong style={{ fontSize: 14.5, color: T.white }}>{group.nombre}</strong>
+                            <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, color: groupBadge.color, background: T.bg1, border: `1px solid ${groupBadge.color}` }}>
+                              {groupBadge.label}
+                            </span>
+                            <span style={{ fontSize: 11, color: T.whiteDim, fontWeight: 600 }}>
+                              {group.items.length} {group.items.length === 1 ? "cuota pendiente" : "cuotas pendientes"}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 1 }}>
+                            {[
+                              group.cedula ? `CI/RUC: ${group.cedula}` : null,
+                              group.telefono || null,
+                              nextDueItem?.fecha_vencimiento ? `Próx. vencimiento: ${fdate(nextDueItem.fecha_vencimiento)}` : null
+                            ].filter(Boolean).join(" · ")}
+                          </div>
+                        </div>
                       </div>
-                      <div style={{ fontSize: 12.5, color: T.whiteOff }}>{item.concepto}</div>
-                      <div style={{ fontSize: 11.5, color: T.whiteDim }}>
-                        Vencimiento: <strong>{item.fecha_vencimiento ? fdate(item.fecha_vencimiento) : "Sin fecha"}</strong>
-                        {item.cliente_telefono ? ` · ${item.cliente_telefono}` : ""}
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }} onClick={e => e.stopPropagation()}>
+                        <div style={{ textAlign: "right", marginRight: 6 }}>
+                          <div style={{ fontSize: 10, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase" }}>Saldo pendiente</div>
+                          <div style={{ fontSize: 16, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>{money(group.totalMonto)}</div>
+                        </div>
+                        {group.primaryPlan && (
+                          <>
+                            <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "plan", plan: group.primaryPlan })} style={{ height: 28, fontSize: 11.5 }}>
+                              <Ico k="bell" size={11} /> Programar plan
+                            </Btn>
+                            <Btn
+                              size="sm"
+                              variant="secundario"
+                              onClick={() => {
+                                downloadAccountStatementPdf({ plan: group.primaryPlan, empresa: orgName, bank: bankDetails, emitidoPor: db.usuario?.name || "" });
+                                sileo.success("Estado de Cuenta PDF generado");
+                              }}
+                              style={{ height: 28, fontSize: 11.5 }}
+                            >
+                              <Ico k="download" size={11} /> Estado PDF
+                            </Btn>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => toggleClientCollapse("cobranza", group.key)}
+                          style={{ background: "none", border: "none", color: T.whiteDim, cursor: "pointer", padding: 4, display: "flex" }}
+                        >
+                          <Ico k={isCollapsed ? "chevron-down" : "chevron-up"} size={15} />
+                        </button>
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                      <div style={{ fontSize: 17, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums", marginRight: 4 }}>
-                        {money(item.monto)}
+                    {/* TABLA EN ESCRITORIO / FILAS COMPACTAS EN CELULAR */}
+                    {!isCollapsed && (
+                      isMobile ? (
+                        <div style={{ display: "flex", flexDirection: "column" }}>
+                          {group.items.map((item, idx) => {
+                            const ub = getUrgBadge(item);
+                            return (
+                              <div key={item.key} style={{ padding: "12px 14px", borderBottom: idx < group.items.length - 1 ? `1px solid ${T.border}` : "none", display: "flex", flexDirection: "column", gap: 6 }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                                  <div style={{ fontSize: 12.5, lineHeight: 1.35, flex: 1 }}>{renderConceptBoldCuota(item.concepto)}</div>
+                                  <div style={{ fontSize: 15, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                                    {money(item.monto)}
+                                  </div>
+                                </div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", fontSize: 11.5 }}>
+                                  <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, color: ub.color, background: T.bg0, border: `1px solid ${ub.color}` }}>
+                                    {ub.label}
+                                  </span>
+                                  <span style={{ color: item.dias < 0 ? T.red : T.whiteDim }}>
+                                    Vence: {item.fecha_vencimiento ? fdate(item.fecha_vencimiento) : "—"}
+                                  </span>
+                                  {item.schedCount > 0 && (
+                                    <span style={{ color: T.whiteDim }}>· {item.schedCount} aviso{item.schedCount === 1 ? "" : "s"}</span>
+                                  )}
+                                </div>
+                                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 2 }}>
+                                  {ub.isReview && item.enlace && (
+                                    <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(item.enlace); }} style={{ height: 32, fontSize: 11.5 }}>
+                                      Revisar
+                                    </Btn>
+                                  )}
+                                  {item.enlace ? (
+                                    <Btn size="sm" onClick={() => abrirWaPayLink(item.enlace)} style={{ height: 32, fontSize: 11.5 }}>
+                                      <Ico k="phone" size={12} /> Cobrar WA
+                                    </Btn>
+                                  ) : item.plan && item.cuota ? (
+                                    <Btn size="sm" onClick={() => abrirWaCuota(item.plan, item.cuota)} style={{ height: 32, fontSize: 11.5 }}>
+                                      <Ico k="phone" size={12} /> Cobrar WA
+                                    </Btn>
+                                  ) : null}
+                                  {!ub.isReview && (
+                                    <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "item", item })} style={{ height: 32, fontSize: 11.5 }}>
+                                      <Ico k="bell" size={12} /> Avisos
+                                    </Btn>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                      <div style={{ overflowX: "auto" }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                          <thead>
+                            <tr style={{ background: T.bg1, borderBottom: `1px solid ${T.border}`, color: T.whiteDim, fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>
+                              <th style={{ padding: "8px 14px", textAlign: "left" }}>Concepto / Cuota</th>
+                              <th style={{ padding: "8px 10px", textAlign: "center" }}>Vencimiento</th>
+                              <th style={{ padding: "8px 10px", textAlign: "center" }}>Situación</th>
+                              <th style={{ padding: "8px 12px", textAlign: "right" }}>Monto</th>
+                              <th style={{ padding: "8px 14px", textAlign: "right" }}>Acciones</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {group.items.map((item, idx) => {
+                              const ub = getUrgBadge(item);
+                              return (
+                                <tr key={item.key} style={{ borderBottom: idx < group.items.length - 1 ? `1px solid ${T.border}` : "none" }}>
+                                  <td style={{ padding: "10px 14px", minWidth: 230 }}>
+                                    <div style={{ fontSize: 12.5 }}>{renderConceptBoldCuota(item.concepto)}</div>
+                                    {item.schedCount > 0 && (
+                                      <div style={{ fontSize: 10.5, color: T.whiteDim, marginTop: 2 }}>
+                                        {item.schedCount} recordatorio{item.schedCount === 1 ? "" : "s"} programado{item.schedCount === 1 ? "" : "s"}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td style={{ padding: "10px 10px", textAlign: "center", whiteSpace: "nowrap", fontSize: 12, color: item.dias < 0 ? T.red : T.whiteDim, fontWeight: item.dias < 0 ? 700 : 500 }}>
+                                    {item.fecha_vencimiento ? fdate(item.fecha_vencimiento) : "—"}
+                                  </td>
+                                  <td style={{ padding: "10px 10px", textAlign: "center", whiteSpace: "nowrap" }}>
+                                    <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, color: ub.color, background: T.bg0, border: `1px solid ${ub.color}` }}>
+                                      {ub.label}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap", fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                                    {money(item.monto)}
+                                  </td>
+                                  <td style={{ padding: "10px 14px", textAlign: "right", whiteSpace: "nowrap" }}>
+                                    <div style={{ display: "inline-flex", gap: 5, alignItems: "center" }}>
+                                      {ub.isReview && item.enlace && (
+                                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(item.enlace); }} style={{ height: 27, fontSize: 11 }}>
+                                          Revisar
+                                        </Btn>
+                                      )}
+                                      {item.enlace ? (
+                                        <Btn size="sm" onClick={() => abrirWaPayLink(item.enlace)} style={{ height: 27, fontSize: 11 }}>
+                                          <Ico k="phone" size={11} /> Cobrar WA
+                                        </Btn>
+                                      ) : item.plan && item.cuota ? (
+                                        <Btn size="sm" onClick={() => abrirWaCuota(item.plan, item.cuota)} style={{ height: 27, fontSize: 11 }}>
+                                          <Ico k="phone" size={11} /> Cobrar WA
+                                        </Btn>
+                                      ) : null}
+                                      {!ub.isReview && (
+                                        <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "item", item })} style={{ height: 27, fontSize: 11 }}>
+                                          <Ico k="bell" size={11} /> Avisos
+                                        </Btn>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
-                      {isReview && item.enlace && (
-                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(item.enlace); }}>
-                          Revisar Pago
-                        </Btn>
-                      )}
-                      {item.enlace ? (
-                        <Btn size="sm" onClick={() => abrirWaPayLink(item.enlace)}>
-                          <Ico k="phone" size={12} /> Cobrar WA
-                        </Btn>
-                      ) : item.plan && item.cuota ? (
-                        <Btn size="sm" onClick={() => abrirWaCuota(item.plan, item.cuota)}>
-                          <Ico k="phone" size={12} /> Cobrar WA
-                        </Btn>
-                      ) : null}
-                      {!isReview && (
-                        <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "item", item })}>
-                          <Ico k="bell" size={12} /> Programar avisos
-                        </Btn>
-                      )}
-                      {item.plan && (
-                        <Btn
-                          size="sm"
-                          variant="secundario"
-                          onClick={() => {
-                            downloadAccountStatementPdf({ plan: item.plan, empresa: orgName, bank: bankDetails, emitidoPor: db.usuario?.name || "" });
-                            sileo.success("Estado de Cuenta PDF generado");
-                          }}
-                          title="Descargar Estado de Cuenta PDF"
-                        >
-                          <Ico k="download" size={12} /> PDF
-                        </Btn>
-                      )}
-                    </div>
+                      )
+                    )}
                   </Tarjeta>
                 );
               })}
             </div>
+          ) : isMobile ? (
+            /* VISTA CRONOLÓGICA COMPACTA EN CELULAR */
+            <Tarjeta style={{ padding: 0, overflow: "hidden", background: T.bg1 }}>
+              {filteredCartera.map((item, idx) => {
+                const ub = getUrgBadge(item);
+                return (
+                  <div key={item.key} style={{ padding: "12px 14px", borderBottom: idx < filteredCartera.length - 1 ? `1px solid ${T.border}` : "none", display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                      <div style={{ flex: 1 }}>
+                        <strong style={{ fontSize: 13.5, color: T.white }}>{item.cliente_nombre}</strong>
+                        <div style={{ fontSize: 12, marginTop: 2 }}>{renderConceptBoldCuota(item.concepto)}</div>
+                      </div>
+                      <strong style={{ fontSize: 15, color: T.white, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{money(item.monto)}</strong>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", fontSize: 11.5 }}>
+                      <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, color: ub.color, background: T.bg0, border: `1px solid ${ub.color}` }}>
+                        {ub.label}
+                      </span>
+                      <span style={{ color: item.dias < 0 ? T.red : T.whiteDim }}>Vence: {item.fecha_vencimiento ? fdate(item.fecha_vencimiento) : "—"}</span>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 2 }}>
+                      {ub.isReview && item.enlace && (
+                        <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(item.enlace); }} style={{ height: 32, fontSize: 11.5 }}>
+                          Revisar
+                        </Btn>
+                      )}
+                      {item.enlace ? (
+                        <Btn size="sm" onClick={() => abrirWaPayLink(item.enlace)} style={{ height: 32, fontSize: 11.5 }}>
+                          <Ico k="phone" size={12} /> Cobrar WA
+                        </Btn>
+                      ) : item.plan && item.cuota ? (
+                        <Btn size="sm" onClick={() => abrirWaCuota(item.plan, item.cuota)} style={{ height: 32, fontSize: 11.5 }}>
+                          <Ico k="phone" size={12} /> Cobrar WA
+                        </Btn>
+                      ) : null}
+                      {!ub.isReview && (
+                        <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "item", item })} style={{ height: 32, fontSize: 11.5 }}>
+                          <Ico k="bell" size={12} /> Avisos
+                        </Btn>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </Tarjeta>
+          ) : (
+            /* VISTA CRONOLÓGICA EN TABLA LIMPIA */
+            <Tarjeta style={{ padding: 0, overflow: "hidden", background: T.bg1 }}>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                  <thead>
+                    <tr style={{ background: T.bg0, borderBottom: `1px solid ${T.border}`, color: T.whiteDim, fontSize: 10.5, textTransform: "uppercase", letterSpacing: ".04em" }}>
+                      <th style={{ padding: "9px 14px", textAlign: "left" }}>Cliente</th>
+                      <th style={{ padding: "9px 12px", textAlign: "left" }}>Concepto / Cuota</th>
+                      <th style={{ padding: "9px 10px", textAlign: "center" }}>Vencimiento</th>
+                      <th style={{ padding: "9px 10px", textAlign: "center" }}>Situación</th>
+                      <th style={{ padding: "9px 12px", textAlign: "right" }}>Monto</th>
+                      <th style={{ padding: "9px 14px", textAlign: "right" }}>Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredCartera.map((item, idx) => {
+                      const ub = getUrgBadge(item);
+                      return (
+                        <tr key={item.key} style={{ borderBottom: idx < filteredCartera.length - 1 ? `1px solid ${T.border}` : "none" }}>
+                          <td style={{ padding: "10px 14px", whiteSpace: "nowrap" }}>
+                            <strong style={{ color: T.white }}>{item.cliente_nombre}</strong>
+                            {item.cliente_cedula && <div style={{ fontSize: 10.5, color: T.whiteDim }}>CI: {item.cliente_cedula}</div>}
+                          </td>
+                          <td style={{ padding: "10px 12px" }}>{renderConceptBoldCuota(item.concepto)}</td>
+                          <td style={{ padding: "10px 10px", textAlign: "center", whiteSpace: "nowrap", color: item.dias < 0 ? T.red : T.whiteDim }}>
+                            {item.fecha_vencimiento ? fdate(item.fecha_vencimiento) : "—"}
+                          </td>
+                          <td style={{ padding: "10px 10px", textAlign: "center", whiteSpace: "nowrap" }}>
+                            <span style={{ fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 99, color: ub.color, background: T.bg0, border: `1px solid ${ub.color}` }}>
+                              {ub.label}
+                            </span>
+                          </td>
+                          <td style={{ padding: "10px 12px", textAlign: "right", fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                            {money(item.monto)}
+                          </td>
+                          <td style={{ padding: "10px 14px", textAlign: "right", whiteSpace: "nowrap" }}>
+                            <div style={{ display: "inline-flex", gap: 5 }}>
+                              {ub.isReview && item.enlace && (
+                                <Btn size="sm" variant="exito" onClick={() => { setRejectReason(""); setViewReceiptLink(item.enlace); }} style={{ height: 27, fontSize: 11 }}>
+                                  Revisar
+                                </Btn>
+                              )}
+                              {item.enlace ? (
+                                <Btn size="sm" onClick={() => abrirWaPayLink(item.enlace)} style={{ height: 27, fontSize: 11 }}>
+                                  <Ico k="phone" size={11} /> WA
+                                </Btn>
+                              ) : item.plan && item.cuota ? (
+                                <Btn size="sm" onClick={() => abrirWaCuota(item.plan, item.cuota)} style={{ height: 27, fontSize: 11 }}>
+                                  <Ico k="phone" size={11} /> WA
+                                </Btn>
+                              ) : null}
+                              {!ub.isReview && (
+                                <Btn size="sm" variant="secundario" onClick={() => abrirProgramarRecordatorios({ tipo: "item", item })} style={{ height: 27, fontSize: 11 }}>
+                                  <Ico k="bell" size={11} />
+                                </Btn>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </Tarjeta>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL CREAR PLAN DE PAGOS */}
       <Modal open={showPlanModal} onClose={() => setShowPlanModal(false)} title="Nuevo Plan de Pagos / Cuotas" width={660}>

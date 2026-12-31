@@ -35,6 +35,7 @@ import { Websites } from "./features/Websites";
 import { Playbook } from "./features/Playbook";
 import { EmailSequences } from "./features/EmailSequences";
 import { Finanzas } from "./features/Finanzas";
+import { Caja } from "./features/Caja";
 import { Cotizaciones } from "./features/Cotizaciones";
 import { MensajesProgramados } from "./features/MensajesProgramados";
 import { MiDia } from "./features/MiDia";
@@ -132,6 +133,7 @@ const DICT = {
   "Mi Día de Ventas": { en: "My Sales Day", ru: "Мой день продаж", fr: "Ma Journée" },
   "Agenda de Citas": { en: "Appointment Booking", ru: "Онлайн-запись", fr: "Prise de RDV" },
   "Portal & Cobros": { en: "Client Portal & Billing", ru: "Портал и подписки", fr: "Portail & Abonnements" },
+  "Caja": { en: "Cash Register", ru: "Касса", fr: "Caisse" },
   "Encuestas & Reseñas": { en: "Surveys & Reviews", ru: "Опросы и отзывы", fr: "Avis & Sondages" },
   "Proyectos & Entregas": { en: "Delivery Projects", ru: "Проекты и задачи", fr: "Projets & Livraisons" },
   "Contratos & Firmas": { en: "Contracts & Signatures", ru: "Договоры и подписи", fr: "Contrats & Signatures" },
@@ -1134,6 +1136,7 @@ export default function App() {
     { id: "cotizaciones", label: t("Propuestas & Cotizaciones"), role: t("Facturación"), comp: Cotizaciones },
     { id: "contratos", label: t("Contratos & Firmas"), role: t("Facturación"), comp: ContratosLegales },
     { id: "portal_clientes", label: t("Portal & Cobros"), role: t("Facturación"), comp: PortalClientes },
+    { id: "caja", label: t("Caja"), role: t("Facturación"), comp: Caja },
     { id: "tienda", label: t("Tienda"), role: t("Facturación"), comp: Tienda },
     { id: "facturacion", label: t("Facturación"), role: t("Facturación"), comp: Facturacion },
     { id: "finanzas", label: t("Finanzas & Comisiones"), role: t("Facturación"), comp: Finanzas, adminOnly: true },
@@ -1284,6 +1287,7 @@ export default function App() {
     return acc + overdue;
   }, 0);
   const pendingWorkOrdersCount = (db.ordenes_trabajo || []).filter(o => o && (o.estado === "programada" || o.estado === "en_sitio" || o.estado === "pendiente_firma")).length;
+  const openCajaCount = (db.caja_sesiones || []).filter(s => s && s.estado === "abierta").length;
   const openTicketsCount = (db.tickets_soporte || []).filter(tk => tk && (tk.estado === "abierto" || tk.estado === "en_progreso")).length;
   const expiringAssetsCount = (db.activos_clientes || []).filter(a => {
     if (!a || a.estado === "cancelado" || !a.fecha_vencimiento) return false;
@@ -1361,9 +1365,10 @@ export default function App() {
                     telegram: "paper-plane", instagram: "camera", facebook: "users", programados: "clock", plantillas: "template", 
                     calendario: "calendar", tickets: "inbox", activos: "lock", documentos: "note", workflows: "var", notas: "note", reportes: "chart", encuestas: "star", 
                     auditoria: "shield", config: "cog", formularios: "template", tarjetas_digitales: "qr", catalogo_publico: "store", widget_web: "chat", websites: "link", playbook: "book", email_sequences: "mail",
-                    hygiene: "hygiene", finanzas: "credit-card",
+                    hygiene: "hygiene", finanzas: "credit-card", caja: "wallet",
                     tienda: "grid", facturacion: "note", soporte: "mail"
                   };
+                  const showCajaOpenDot = m.id === "caja" && openCajaCount > 0;
                   const showTeamBadge = m.id === "chat_equipo" && teamUnreadCount > 0;
                   const showSchedBadge = m.id === "programados" && pendingSchedCount > 0;
                   const showCobrosBadge = m.id === "portal_clientes" && urgentCobrosCount > 0;
@@ -1401,6 +1406,18 @@ export default function App() {
                       }}>
                       <Ico k={icons[m.id] || "grid"} size={isMobile ? 16 : 14} style={{ color: act ? T.white : T.whiteDim, flexShrink: 0 }} />
                       {showLabel && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "left" }}>{m.label}</span>}
+                      {showCajaOpenDot && (
+                        <span title="Turno de caja abierto" style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: "50%",
+                          background: T.green,
+                          flexShrink: 0,
+                          position: showLabel ? "static" : "absolute",
+                          top: showLabel ? undefined : 6,
+                          right: showLabel ? undefined : 6
+                        }} />
+                      )}
                       {showWorkOrdersBadge && (
                         <span style={{
                           minWidth: 18,

@@ -135,6 +135,7 @@ export const ChatEquipo = ({
   const recordCancelRef = useRef(false);
   const lastTypingEmitRef = useRef(0);
   const lastReadReceiptRef = useRef({});
+  const lastActiveRoomRef = useRef(null);
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
   const textareaRef = useRef(null);
@@ -235,10 +236,32 @@ export const ChatEquipo = ({
     });
   }, [teammates, searchTerm]);
 
-  const activeRoom = useMemo(
-    () => accessibleRooms.find(r => r.id === selectedRoomId) || null,
-    [accessibleRooms, selectedRoomId]
-  );
+  const activeRoom = useMemo(() => {
+    if (!selectedRoomId) return null;
+    const found = accessibleRooms.find(r => r.id === selectedRoomId);
+    if (found) {
+      lastActiveRoomRef.current = found;
+      return found;
+    }
+    // Blindaje anti-desaparición: nunca dejar activeRoom en null si la sala ya estaba abierta
+    if (lastActiveRoomRef.current && lastActiveRoomRef.current.id === selectedRoomId) {
+      return lastActiveRoomRef.current;
+    }
+    if (String(selectedRoomId).startsWith("tdm_") && myId) {
+      const peer = teammates.find(u => getDirectRoomId(myOrgId, myId, u.id) === selectedRoomId);
+      if (peer) {
+        return {
+          id: selectedRoomId,
+          tipo: "direct",
+          nombre: peer.name || "Compañero",
+          miembros: [myId, String(peer.id)],
+          org_id: myOrgId,
+          creado: new Date().toISOString()
+        };
+      }
+    }
+    return null;
+  }, [accessibleRooms, selectedRoomId, myId, myOrgId, teammates]);
 
   const activeRoomInfo = useMemo(
     () => getRoomDisplayInfo(activeRoom, usuario, db.usuariosApp),
@@ -496,14 +519,19 @@ export const ChatEquipo = ({
         setUploadingFile(true);
         try {
           let audioUrl = null;
-          try {
-            const path = `${myOrgId || "general"}/team_chat/voice_${uid()}.${ext}`;
-            const { error: upErr } = await sb.storage.from("crm-documentos").upload(path, blob, { contentType: mime });
-            if (!upErr) {
-              const { data: pub } = sb.storage.from("crm-documentos").getPublicUrl(path);
-              audioUrl = pub?.publicUrl || null;
-            }
-          } catch (_) {}
+          if (typeof navigator === "undefined" || navigator.onLine !== false) {
+            try {
+              const path = `${myOrgId || "general"}/team_chat/voice_${uid()}.${ext}`;
+              const upRes = await Promise.race([
+                sb.storage.from("crm-documentos").upload(path, blob, { contentType: mime }),
+                new Promise((resolve) => setTimeout(() => resolve({ error: new Error("storage_timeout") }), 8000))
+              ]);
+              if (upRes && !upRes.error) {
+                const { data: pub } = sb.storage.from("crm-documentos").getPublicUrl(path);
+                audioUrl = pub?.publicUrl || null;
+              }
+            } catch (_) {}
+          }
 
           if (!audioUrl && blob.size <= 2 * 1024 * 1024) {
             audioUrl = await new Promise(resolve => {
@@ -624,7 +652,7 @@ export const ChatEquipo = ({
     ]).catch(() => {});
   };
 
-  // Subir archivo o imagen al chat
+  // Subir archivo o imagen al chat (con timeout estricto de 8s para no bloquear jamás el botón de envío)
   const handleUploadAttachment = async (file) => {
     if (!file || !activeRoom) return;
     if (file.size > 10 * 1024 * 1024) {
@@ -634,15 +662,20 @@ export const ChatEquipo = ({
     try {
       let fileUrl = null;
       const isImg = file.type.startsWith("image/");
-      try {
-        const ext = file.name.split(".").pop()?.toLowerCase() || (isImg ? "png" : "bin");
-        const path = `${myOrgId || "general"}/team_chat/${uid()}.${ext}`;
-        const { error: upErr } = await sb.storage.from("crm-documentos").upload(path, file);
-        if (!upErr) {
-          const { data: pub } = sb.storage.from("crm-documentos").getPublicUrl(path);
-          fileUrl = pub?.publicUrl || null;
-        }
-      } catch (_) {}
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          const ext = file.name.split(".").pop()?.toLowerCase() || (isImg ? "png" : "bin");
+          const path = `${myOrgId || "general"}/team_chat/${uid()}.${ext}`;
+          const upRes = await Promise.race([
+            sb.storage.from("crm-documentos").upload(path, file),
+            new Promise((resolve) => setTimeout(() => resolve({ error: new Error("storage_timeout") }), 8000))
+          ]);
+          if (upRes && !upRes.error) {
+            const { data: pub } = sb.storage.from("crm-documentos").getPublicUrl(path);
+            fileUrl = pub?.publicUrl || null;
+          }
+        } catch (_) {}
+      }
 
       if (!fileUrl && isImg) {
         // Comprimir imágenes antes del respaldo base64 para que el historial de chat cargue rápido sin timeouts

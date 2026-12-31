@@ -98,7 +98,8 @@ const PATHS = {
   archive: "M21 8v13H3V8 M1 3h22v5H1z M10 12h4",
   qr: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h3v3h-3z M18 18h3v3h-3z M18 14h3 M14 18v3",
   store: "M3 9l1-5h16l1 5 M4 9v11h16V9 M9 20v-7h6v7",
-  idcard: "M3 5h18v14H3z M7 10a2 2 0 104 0 2 2 0 10-4 0 M6 15c0-1.5 1.5-2.5 3-2.5s3 1 3 2.5 M14 10h4 M14 14h3"
+  idcard: "M3 5h18v14H3z M7 10a2 2 0 104 0 2 2 0 10-4 0 M6 15c0-1.5 1.5-2.5 3-2.5s3 1 3 2.5 M14 10h4 M14 14h3",
+  wallet: "M21 7H5a2 2 0 010-4h14v4 M3 5v14a2 2 0 002 2h16v-5 M18 12a2 2 0 000 4h4v-4h-4z"
 };
 
 export const Ico = ({ k, size = 16, style = {} }) => (

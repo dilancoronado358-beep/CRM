@@ -58,6 +58,8 @@ export const SEMILLA = {
   ordenes_trabajo: [],
   tarjetas_digitales: [],
   catalogos_publicos: [],
+  caja_sesiones: [],
+  caja_movimientos: [],
   audit_logs: [],
   papelera: [],
   team_chat_rooms: [],

@@ -230,7 +230,7 @@ export function downloadOrganizationBackupJson(db, orgName = "Ensing") {
     "actividades", "tareas", "productos", "cotizaciones", "planes_pago",
     "enlaces_cobro", "cobros_recurrentes", "client_portals", "proyectos_entrega",
     "ordenes_trabajo", "contratos_legales", "tickets_soporte", "activos_clientes",
-    "finanzas_gastos", "notas", "documentos", "booking_links", "encuestas_nps",
+    "finanzas_gastos", "caja_sesiones", "caja_movimientos", "notas", "documentos", "booking_links", "encuestas_nps",
     "scheduled_messages", "automatizaciones", "formularios_publicos", "landing_pages",
     "whatsapp_plantillas", "plantillasEmail", "audit_logs", "papelera"
   ];

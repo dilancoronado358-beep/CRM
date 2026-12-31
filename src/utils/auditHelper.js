@@ -23,6 +23,8 @@ export const AUDIT_TABLE_META = {
   tickets_soporte: { label: "Tickets & Soporte", recoverable: true },
   activos_clientes: { label: "Activos & Renovaciones", recoverable: true },
   finanzas_gastos: { label: "Finanzas / Gastos", recoverable: true },
+  caja_sesiones: { label: "Caja (Cierres)", recoverable: true },
+  caja_movimientos: { label: "Caja (Movimientos)", recoverable: true },
   notas: { label: "Notas Internas", recoverable: true },
   booking_links: { label: "Agenda de Citas", recoverable: true },
   encuestas_nps: { label: "Encuestas & Reseñas", recoverable: true },
