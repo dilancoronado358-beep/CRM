@@ -5,6 +5,7 @@ import { Btn, Inp, Modal, Ico } from "../components/ui";
 import { sileo } from "../utils/sileo";
 import { sb } from "../hooks/useSupaState";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { renderClickableText } from "../utils/linkifyText";
 import {
   GROUP_COLORS,
   GROUP_ICONS,
@@ -1595,7 +1596,7 @@ export const ChatEquipo = ({
                                           );
                                         }
                                       }
-                                      return part;
+                                      return renderClickableText(part, { isMe: isMine, formatWhatsApp: false });
                                     })}
                                   </div>
                                 )}

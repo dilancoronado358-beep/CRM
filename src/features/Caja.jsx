@@ -1,10 +1,11 @@
 import { useState, useMemo } from "react";
 import * as XLSX from "xlsx";
 import { T } from "../theme";
-import { money, uid } from "../utils";
+import { money, uid, getApiUrl } from "../utils";
 import { Btn, Inp, Sel, Campo, Modal, EncabezadoSeccion, Ico } from "../components/ui";
 import { sileo } from "../utils/sileo";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import {
   USD_DENOMINATIONS,
   METHOD_META,
@@ -14,9 +15,11 @@ import {
   toLocalYmd,
   buildAutomaticCashReconciliation,
   buildPortfolioAndEarningsSummary,
-  evaluateCashVariance
+  evaluateCashVariance,
+  evaluateMonthlyBreakEven,
+  buildWhatsAppCloseReportText
 } from "../utils/cajaEngine";
-import { downloadCajaClosePdf } from "../utils/cajaPdf";
+import { downloadCajaClosePdf, downloadCajaVoucherPdf } from "../utils/cajaPdf";
 import { downloadPaymentReceiptPdf } from "../utils/paymentReceiptPdf";
 
 const CAT_INGRESO = [
@@ -44,6 +47,17 @@ const CAT_DEPOSITO = [
   "Retiro a bóveda / seguridad"
 ];
 
+const CAT_FIJO = [
+  "Arriendo / Oficina",
+  "Sueldos / Nómina",
+  "Internet / Telefonía",
+  "Servicios Básicos",
+  "Hosting / Software / Dominios",
+  "Publicidad / Marketing",
+  "Contabilidad / Impuestos",
+  "Otro gasto fijo"
+];
+
 const FREQ_MONTHS = { mensual: 1, trimestral: 3, semestral: 6, anual: 12 };
 
 const addMonthsToYmd = (ymd, months) => {
@@ -51,6 +65,12 @@ const addMonthsToYmd = (ymd, months) => {
   if (Number.isNaN(base.getTime())) return toLocalYmd(new Date());
   base.setMonth(base.getMonth() + (Number(months) || 1));
   return toLocalYmd(base);
+};
+
+const shiftYm = (ym, deltaMonths) => {
+  const [yStr, mStr] = String(ym || "").split("-");
+  const d = new Date(Number(yStr) || new Date().getFullYear(), (Number(mStr) || 1) - 1 + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 };
 
 const fmtUsd = (n) => {
@@ -128,6 +148,48 @@ const buildSessionCode = () => {
 const getInitials = (name) =>
   String(name || "C").trim().split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase() || "C";
 
+/**
+ * Comprime la foto de factura/comprobante en el navegador (JPEG ligero, 100% offline-friendly).
+ */
+const compressVoucherFile = (file) => new Promise((resolve, reject) => {
+  if (!file) return reject(new Error("Archivo no válido"));
+  if (!file.type.startsWith("image/")) return reject(new Error("Selecciona una imagen (JPG, PNG o WebP)"));
+  const reader = new FileReader();
+  reader.onerror = () => reject(new Error("No se pudo leer la imagen"));
+  reader.onload = () => {
+    const img = new Image();
+    img.onerror = () => reject(new Error("Imagen no válida"));
+    img.onload = () => {
+      const maxDim = 1100;
+      let w = img.naturalWidth || img.width;
+      let h = img.naturalHeight || img.height;
+      if (w > maxDim || h > maxDim) {
+        if (w >= h) {
+          h = Math.round((h * maxDim) / w);
+          w = maxDim;
+        } else {
+          w = Math.round((w * maxDim) / h);
+          h = maxDim;
+        }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      let dataUrl = canvas.toDataURL("image/jpeg", 0.72);
+      if (dataUrl.length > 260000) {
+        dataUrl = canvas.toDataURL("image/jpeg", 0.55);
+      }
+      resolve(dataUrl);
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+});
+
 const renderConceptBoldCuota = (conceptoText) => {
   const txt = String(conceptoText || "");
   if (txt.includes("—")) {
@@ -191,10 +253,11 @@ const EmptyBox = ({ ico = "wallet", title, sub, action }) => (
 
 export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
   const isMobile = useIsMobile(780);
-  const [tab, setTab] = useState("cuadre"); // "cuadre" | "cuotas" | "movimientos" | "historial"
+  const [tab, setTab] = useState("cuadre"); // "cuadre" | "cuotas" | "fijos" | "movimientos" | "historial"
   const [periodMode, setPeriodMode] = useState("todo"); // "turno" | "todo" | "hoy" | "ayer" | "semana" | "mes" | "rango"
   const [customDesde, setCustomDesde] = useState(() => toLocalYmd(new Date()));
   const [customHasta, setCustomHasta] = useState(() => toLocalYmd(new Date()));
+  const [breakEvenYm, setBreakEvenYm] = useState(() => toLocalYmd(new Date()).slice(0, 7));
 
   // Estado del Arqueo en Vivo
   const [cashMode, setCashMode] = useState("denominaciones"); // "denominaciones" | "directo"
@@ -207,12 +270,12 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
   });
   const [cierreNotas, setCierreNotas] = useState("");
 
-  // Filtros de la pestaña Cuotas & Abonos (Portal & Cobros)
+  // Filtros de Cuotas & Abonos
   const [cuotaSearch, setCuotaSearch] = useState("");
-  const [cuotaFilter, setCuotaFilter] = useState("todos"); // "todos" | "pendientes" | "pagados" | "por_aprobar" | "vencidos"
+  const [cuotaFilter, setCuotaFilter] = useState("todos");
   const [collapsedClients, setCollapsedClients] = useState({});
 
-  // Filtros de la pestaña Movimientos
+  // Filtros de Movimientos
   const [movSearch, setMovSearch] = useState("");
   const [movTipoFilter, setMovTipoFilter] = useState("todos");
   const [movOrigenFilter, setMovOrigenFilter] = useState("todos");
@@ -223,16 +286,44 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
   const [showMovModal, setShowMovModal] = useState(false);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [autoPdfOnClose, setAutoPdfOnClose] = useState(true);
+  const [openWaAfterClose, setOpenWaAfterClose] = useState(false);
   const [viewSession, setViewSession] = useState(null);
-  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [viewPhotoMov, setViewPhotoMov] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null); // { kind: "mov" | "sesion" | "fijo", item }
   const [quickPayItem, setQuickPayItem] = useState(null);
   const [quickPayMetodo, setQuickPayMetodo] = useState("transferencia");
   const [quickPayRef, setQuickPayRef] = useState("");
   const [quickPayReceiptPdf, setQuickPayReceiptPdf] = useState(true);
+
+  // Modal WhatsApp Reporte de Gerencia (Opción 4)
+  const [waModal, setWaModal] = useState(null); // { title, phone, accountId, texto }
+  const [sendingWa, setSendingWa] = useState(false);
+
+  // Modales de Gastos Fijos (Opción 5)
+  const [showFixedModal, setShowFixedModal] = useState(false);
+  const [editFixedId, setEditFixedId] = useState(null);
+  const [fixedForm, setFixedForm] = useState({
+    nombre: "",
+    categoria: CAT_FIJO[0],
+    monto: "",
+    dia_vencimiento: "5",
+    metodo: "transferencia",
+    proveedor: "",
+    notas: ""
+  });
+  const [payFixedItem, setPayFixedItem] = useState(null);
+  const [payFixedForm, setPayFixedForm] = useState({
+    monto: "",
+    metodo: "transferencia",
+    referencia: "",
+    comprobante_img: "",
+    descargar_vale: true
+  });
+
   const [saving, setSaving] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
 
-  // Formularios
+  // Formularios Apertura y Movimiento Manual (Opción 3: foto + Vale PDF)
   const [openForm, setOpenForm] = useState({
     caja_nombre: "Caja Principal",
     saldo_inicial_efectivo: "0",
@@ -248,11 +339,18 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     tercero: "",
     referencia: "",
     monto: "",
-    fecha: nowLocalInput()
+    fecha: nowLocalInput(),
+    comprobante_img: "",
+    descargar_vale: false
   });
 
   const isAdmin = db.usuario?.role === "admin";
   const empresaNombre = db.empresaConfigs?.nombre || db.usuario?.empresa || "Ensing";
+
+  const waAccs = useMemo(
+    () => getAccessibleWhatsAppAccounts(db.whatsapp_accounts, db.usuario),
+    [db.whatsapp_accounts, db.usuario]
+  );
 
   // Sesiones ordenadas de más reciente a más antigua
   const sessions = useMemo(
@@ -273,10 +371,13 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
   const lastClosedSession = closedSessions[0] || null;
   const effectiveMode = (periodMode === "turno" && !openSession) ? "todo" : periodMode;
 
-  // Resumen Global Conectado con Portal & Cobros (Todas las cuotas, abonos, pagos y ganancias)
+  // Resumen Global Conectado con Portal & Cobros
   const portfolio = useMemo(() => buildPortfolioAndEarningsSummary(db), [db]);
 
-  // Parámetros de ventana y etiqueta legible para el cuadre de caja
+  // Punto de Equilibrio y Gastos Fijos del Mes (Opción 5)
+  const breakEven = useMemo(() => evaluateMonthlyBreakEven(db, breakEvenYm), [db, breakEvenYm]);
+
+  // Parámetros de ventana y etiqueta legible para el cuadre
   const { windowOptions, periodoLabel } = useMemo(() => {
     const today = toLocalYmd(new Date());
     if (effectiveMode === "turno" && openSession) {
@@ -319,7 +420,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     [db, windowOptions]
   );
 
-  // Desglose por origen (para trazabilidad transparente)
+  // Desglose por origen
   const originSummary = useMemo(() => {
     const map = {};
     for (const m of reconciliation.movimientos) {
@@ -365,7 +466,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     contadoOtro
   }), [reconciliation.byMethod, contadoEfectivo, contadoTransferencia, contadoTarjeta, contadoOtro]);
 
-  // Filtrado de clientes en la pestaña Cuotas & Abonos
+  // Filtrado de clientes en Cuotas & Abonos
   const filteredPortfolioClients = useMemo(() => {
     const q = cuotaSearch.trim().toLowerCase();
     return portfolio.porCliente.filter(grp => {
@@ -400,6 +501,12 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     });
   }, [reconciliation.movimientos, movSearch, movTipoFilter, movOrigenFilter, movMetodoFilter]);
 
+  // Contactos rápidos de gerencia/equipo con teléfono para WhatsApp
+  const teamPhoneShortcuts = useMemo(
+    () => (db.usuariosApp || []).filter(u => u && String(u.telefono || "").trim()),
+    [db.usuariosApp]
+  );
+
   // Helpers del Arqueo
   const updateDenom = (key, nextVal) => {
     const n = Math.max(0, Math.min(99999, Math.floor(Number(nextVal) || 0)));
@@ -430,7 +537,116 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     setManualChannels({ transferencia: null, tarjeta: null, otro: null });
   };
 
-  // Cobro directo / Aprobación desde Caja -> sincronizado instantáneamente con Portal & Cobros
+  // --- OPCIÓN 4: ENVIAR REPORTE DE CAJA POR WHATSAPP ---
+  const openWaReportModal = ({
+    sesion = null,
+    rec = reconciliation,
+    varObj = { ...variance, contadoEfectivo, contadoTransferencia, contadoTarjeta, contadoOtro },
+    port = portfolio,
+    be = breakEven,
+    periodo = periodoLabel,
+    obs = cierreNotas
+  } = {}) => {
+    const savedPhone = (() => {
+      try { return localStorage.getItem("crm_caja_wa_phone") || ""; } catch { return ""; }
+    })();
+    const fallbackPhone = savedPhone || db.usuario?.telefono || teamPhoneShortcuts[0]?.telefono || "";
+    const activeWa = waAccs.find(a => a.estado === "conectado" || a.ready) || waAccs[0];
+    const texto = buildWhatsAppCloseReportText({
+      empresa: empresaNombre,
+      codigo: sesion?.codigo || "",
+      periodoLabel: periodo,
+      responsable: sesion?.cerrado_por || sesion?.abierto_por || db.usuario?.name || "Responsable",
+      reconciliation: rec,
+      variance: varObj,
+      portfolio: port,
+      breakEven: be,
+      observaciones: obs
+    });
+    setWaModal({
+      title: sesion?.codigo ? `Enviar Reporte de Cierre · ${sesion.codigo}` : "Enviar Reporte de Caja por WhatsApp",
+      phone: fallbackPhone,
+      accountId: activeWa?.id || "",
+      texto
+    });
+  };
+
+  const openHistoryWaReport = (ses) => {
+    if (!ses) return;
+    const snap = ses.resumen_snapshot;
+    const rec = snap?.byMethod ? snap : buildAutomaticCashReconciliation(db, {
+      startIso: ses.fecha_apertura,
+      endIso: ses.fecha_cierre,
+      sesionId: ses.id,
+      saldoInicialEfectivo: Number(ses.saldo_inicial_efectivo) || 0,
+      saldoInicialBanco: Number(ses.saldo_inicial_banco) || 0
+    });
+    openWaReportModal({
+      sesion: ses,
+      rec,
+      varObj: {
+        esperadoTotal: ses.esperado_total,
+        contadoTotal: ses.contado_total,
+        difTotal: ses.diferencia_total,
+        contadoEfectivo: ses.contado_efectivo,
+        contadoTransferencia: ses.contado_transferencia,
+        contadoTarjeta: ses.contado_tarjeta,
+        contadoOtro: ses.contado_otro
+      },
+      port: ses.portfolio_snapshot || null,
+      be: null,
+      periodo: ses.periodo_label || `${fmtDateTime(ses.fecha_apertura)} — ${fmtDateTime(ses.fecha_cierre)}`,
+      obs: ses.observaciones || ""
+    });
+  };
+
+  const handleSendWaReport = async () => {
+    if (!waModal || sendingWa) return;
+    const cleanPhone = String(waModal.phone || "").trim();
+    const cleanText = String(waModal.texto || "").trim();
+    if (!cleanText) return sileo.error("El mensaje está vacío.");
+
+    if (cleanPhone) {
+      try { localStorage.setItem("crm_caja_wa_phone", cleanPhone); } catch { /* ignore */ }
+    }
+
+    const chosenAcc = waAccs.find(a => String(a.id) === String(waModal.accountId)) || waAccs[0];
+    if (chosenAcc && cleanPhone) {
+      setSendingWa(true);
+      try {
+        const r = await fetch(`${getApiUrl(db)}/api/whatsapp/send`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            accountId: chosenAcc.id,
+            phone: cleanPhone,
+            text: cleanText,
+            org_id: db.usuario?.org_id
+          })
+        });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.ok) {
+          sileo.success("Reporte de caja enviado por WhatsApp");
+          setWaModal(null);
+          return;
+        }
+      } catch {
+        // Fallback automático a WhatsApp Web / App si el servidor local no está conectado
+      } finally {
+        setSendingWa(false);
+      }
+    }
+
+    const digits = cleanPhone.replace(/\D/g, "");
+    const url = digits
+      ? `https://wa.me/${digits}?text=${encodeURIComponent(cleanText)}`
+      : `https://wa.me/?text=${encodeURIComponent(cleanText)}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+    sileo.info("Abriendo WhatsApp con el reporte listo para enviar");
+    setWaModal(null);
+  };
+
+  // --- COBRO DIRECTO DESDE CAJA -> SINCRONIZADO CON PORTAL & COBROS ---
   const openQuickPayDialog = (item) => {
     setQuickPayItem(item);
     setQuickPayMetodo(item.estado === "por_aprobar" ? "transferencia" : (item.metodo || "transferencia"));
@@ -446,7 +662,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       const who = db.usuario?.name || db.usuario?.email || "Administrador";
       const refClean = quickPayRef.trim();
 
-      // 1. Si tiene Enlace de Cobro vinculado -> aprobarlo en Portal & Cobros
       if (quickPayItem.rawEnlace) {
         const pl = quickPayItem.rawEnlace;
         const updatedLink = {
@@ -461,7 +676,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         const res = await guardarEnSupa("enlaces_cobro", updatedLink);
         if (res?.error) throw new Error(res.error.message || "Error al aprobar enlace");
 
-        // Sincronizar Plan de Pago vinculado
         if (pl.plan_pago_id && pl.cuota_id) {
           const targetPlan = quickPayItem.rawPlan || (db.planes_pago || []).find(p => p.id === pl.plan_pago_id);
           if (targetPlan) {
@@ -474,7 +688,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
           }
         }
 
-        // Sincronizar Cobro Recurrente vinculado
         if (pl.cobro_recurrente_id) {
           const cb = (db.cobros_recurrentes || []).find(x => x.id === pl.cobro_recurrente_id);
           if (cb) {
@@ -491,7 +704,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
           }
         }
       } else if (quickPayItem.rawPlan && quickPayItem.rawCuota) {
-        // 2. Cuota de Plan de Pagos sin enlace o independiente
         const targetPlan = quickPayItem.rawPlan;
         const targetCuota = quickPayItem.rawCuota;
         const nextCuotas = (targetPlan.cuotas || []).map(c =>
@@ -516,7 +728,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
           }
         }
       } else if (quickPayItem.rawCobro) {
-        // 3. Cobro recurrente directo
         const cb = quickPayItem.rawCobro;
         const nextDate = addMonthsToYmd(cb.proximo_cobro, FREQ_MONTHS[cb.frecuencia] || 1);
         const res = await guardarEnSupa("cobros_recurrentes", {
@@ -530,7 +741,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         });
         if (res?.error) throw new Error(res.error.message || "Error al registrar mensualidad");
       } else if (quickPayItem.rawFactura) {
-        // 4. Factura pendiente
         const fac = quickPayItem.rawFactura;
         const res = await guardarEnSupa("facturas", {
           ...fac,
@@ -566,7 +776,160 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     }
   };
 
-  // Abrir Modal de Apertura
+  // --- OPCIÓN 5: CRUD Y PAGO DE GASTOS FIJOS MENSUALES ---
+  const openCreateFixed = () => {
+    setEditFixedId(null);
+    setFixedForm({
+      nombre: "",
+      categoria: CAT_FIJO[0],
+      monto: "",
+      dia_vencimiento: "5",
+      metodo: "transferencia",
+      proveedor: "",
+      notas: ""
+    });
+    setShowFixedModal(true);
+  };
+
+  const openEditFixed = (gf) => {
+    setEditFixedId(gf.id);
+    setFixedForm({
+      nombre: gf.nombre || "",
+      categoria: gf.categoria || CAT_FIJO[0],
+      monto: String(gf.monto || ""),
+      dia_vencimiento: String(gf.dia_vencimiento || 5),
+      metodo: gf.metodo || "transferencia",
+      proveedor: gf.proveedor || "",
+      notas: gf.notas || ""
+    });
+    setShowFixedModal(true);
+  };
+
+  const handleSaveFixed = async () => {
+    if (saving) return;
+    const nombre = (fixedForm.nombre || "").trim();
+    const monto = round2(Number(fixedForm.monto));
+    if (!nombre) return sileo.error("Indica el nombre del gasto fijo (ej. Arriendo, Internet, Sueldos)");
+    if (!monto || monto <= 0) return sileo.error("Ingresa un monto mensual mayor a 0");
+    setSaving(true);
+    try {
+      const existing = (db.caja_gastos_fijos || []).find(g => g.id === editFixedId);
+      const rec = {
+        ...(existing || {}),
+        id: editFixedId || ("cgf_" + uid()),
+        nombre,
+        categoria: fixedForm.categoria || CAT_FIJO[0],
+        monto,
+        dia_vencimiento: Math.max(1, Math.min(31, Math.floor(Number(fixedForm.dia_vencimiento) || 1))),
+        metodo: fixedForm.metodo || "transferencia",
+        proveedor: (fixedForm.proveedor || "").trim(),
+        notas: (fixedForm.notas || "").trim(),
+        activo: true,
+        pagos_meses: existing?.pagos_meses || {},
+        creado: existing?.creado || new Date().toISOString()
+      };
+      const res = await guardarEnSupa("caja_gastos_fijos", rec);
+      if (res?.error) throw new Error(res.error.message || "Error al guardar gasto fijo");
+      setShowFixedModal(false);
+      sileo.success(editFixedId ? "Gasto fijo actualizado" : "Gasto fijo mensual agregado");
+    } catch (e) {
+      sileo.error(e?.message || "No se pudo guardar el gasto fijo");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openPayFixedModal = (gf) => {
+    setPayFixedItem(gf);
+    setPayFixedForm({
+      monto: round2(gf.monto).toFixed(2),
+      metodo: gf.metodo || "transferencia",
+      referencia: "",
+      comprobante_img: "",
+      descargar_vale: true
+    });
+  };
+
+  const handleConfirmPayFixed = async () => {
+    if (!payFixedItem || saving) return;
+    const monto = round2(Number(payFixedForm.monto));
+    if (!monto || monto <= 0) return sileo.error("Ingresa un monto válido");
+    setSaving(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const who = db.usuario?.name || db.usuario?.email || "Responsable";
+      const movId = "cjm_" + uid();
+      const movRow = {
+        id: movId,
+        sesion_id: openSession?.id || null,
+        gasto_fijo_id: payFixedItem.id,
+        gasto_fijo_ym: breakEven.ym,
+        tipo: "egreso",
+        metodo: payFixedForm.metodo || "transferencia",
+        categoria: payFixedItem.categoria || "Gasto fijo",
+        concepto: `Gasto Fijo (${breakEven.mesLabel}): ${payFixedItem.nombre}`,
+        tercero: payFixedItem.proveedor || payFixedItem.categoria || "Proveedor",
+        referencia: (payFixedForm.referencia || "").trim(),
+        comprobante_img: payFixedForm.comprobante_img || "",
+        monto,
+        fecha: nowIso,
+        usuario_nombre: who,
+        usuario_id: db.usuario?.id || "",
+        creado: nowIso
+      };
+
+      const resMov = await guardarEnSupa("caja_movimientos", movRow);
+      if (resMov?.error) throw new Error(resMov.error.message || "No se pudo registrar el egreso");
+
+      const nextPagos = {
+        ...(payFixedItem.pagos_meses || {}),
+        [breakEven.ym]: {
+          pagado: true,
+          fecha: nowIso,
+          monto,
+          metodo: payFixedForm.metodo,
+          referencia: (payFixedForm.referencia || "").trim(),
+          mov_id: movId,
+          pagado_por: who
+        }
+      };
+      const rawExisting = (db.caja_gastos_fijos || []).find(g => g.id === payFixedItem.id) || payFixedItem;
+      await guardarEnSupa("caja_gastos_fijos", { ...rawExisting, pagos_meses: nextPagos });
+
+      if (payFixedForm.descargar_vale) {
+        await downloadCajaVoucherPdf({ mov: movRow, empresa: empresaNombre });
+      }
+
+      setPayFixedItem(null);
+      sileo.success(`Gasto fijo "${payFixedItem.nombre}" pagado y descontado en Caja`);
+    } catch (e) {
+      sileo.error(e?.message || "Error al registrar el pago del gasto fijo");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUnmarkPayFixed = async (gf) => {
+    if (!gf || saving) return;
+    setSaving(true);
+    try {
+      const pagoInfo = gf.pagos_meses?.[breakEven.ym];
+      const nextPagos = { ...(gf.pagos_meses || {}) };
+      delete nextPagos[breakEven.ym];
+      const rawExisting = (db.caja_gastos_fijos || []).find(g => g.id === gf.id) || gf;
+      await guardarEnSupa("caja_gastos_fijos", { ...rawExisting, pagos_meses: nextPagos });
+      if (pagoInfo?.mov_id) {
+        await eliminarDeSupa("caja_movimientos", pagoInfo.mov_id);
+      }
+      sileo.info(`Pago de "${gf.nombre}" revertido para ${breakEven.mesLabel}`);
+    } catch {
+      sileo.error("No se pudo revertir el pago");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- APERTURA DE TURNO ---
   const openShiftDialog = () => {
     const suggestedCash = lastClosedSession ? round2(lastClosedSession.contado_efectivo || 0) : 0;
     setOpenForm({
@@ -609,7 +972,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     }
   };
 
-  // Abrir Modal de Movimiento Manual
+  // --- OPCIÓN 3: REGISTRAR MOVIMIENTO CON FOTO Y VALE PDF ---
   const openMovDialog = (defaultTipo = "ingreso") => {
     const cats = defaultTipo === "egreso" ? CAT_EGRESO : defaultTipo === "retiro_banco" ? CAT_DEPOSITO : CAT_INGRESO;
     setMovForm({
@@ -620,9 +983,26 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       tercero: "",
       referencia: "",
       monto: "",
-      fecha: nowLocalInput()
+      fecha: nowLocalInput(),
+      comprobante_img: "",
+      descargar_vale: defaultTipo === "egreso" || defaultTipo === "retiro_banco"
     });
     setShowMovModal(true);
+  };
+
+  const handlePickVoucherPhoto = async (file, target = "mov") => {
+    if (!file) return;
+    try {
+      const dataUrl = await compressVoucherFile(file);
+      if (target === "fixed") {
+        setPayFixedForm(p => ({ ...p, comprobante_img: dataUrl }));
+      } else {
+        setMovForm(p => ({ ...p, comprobante_img: dataUrl }));
+      }
+      sileo.success("Comprobante fotográfico adjuntado");
+    } catch (e) {
+      sileo.error(e?.message || "No se pudo procesar la foto");
+    }
   };
 
   const handleSaveMovimiento = async () => {
@@ -645,6 +1025,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         concepto,
         tercero: (movForm.tercero || "").trim(),
         referencia: (movForm.referencia || "").trim(),
+        comprobante_img: movForm.comprobante_img || "",
         monto,
         fecha: fechaIso,
         usuario_nombre: db.usuario?.name || db.usuario?.email || "Cajero",
@@ -654,6 +1035,11 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       const res = await guardarEnSupa("caja_movimientos", row);
       if (res?.error) throw new Error(res.error.message || "Error al guardar movimiento");
       setShowMovModal(false);
+
+      if (movForm.descargar_vale) {
+        await downloadCajaVoucherPdf({ mov: row, empresa: empresaNombre });
+      }
+
       sileo.success(
         row.tipo === "retiro_banco"
           ? `Depósito a banco registrado (${fmtUsd(monto)})`
@@ -668,7 +1054,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     }
   };
 
-  // Cerrar Turno o Guardar Corte Oficial
+  // --- CERRAR TURNO O GUARDAR CORTE OFICIAL ---
   const handleConfirmCloseOrSnapshot = async () => {
     if (saving) return;
     setSaving(true);
@@ -701,6 +1087,12 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         cuotasTotalesCount: portfolio.cuotasTotalesCount
       };
 
+      const varianceSnap = { ...variance, contadoEfectivo, contadoTransferencia, contadoTarjeta, contadoOtro };
+      const obsSnap = cierreNotas.trim();
+      const recSnap = reconciliation;
+      const periodSnap = periodoLabel;
+      const denomsSnap = cashMode === "denominaciones" ? denoms : {};
+
       const savedSession = {
         ...(isClosingOpen ? openSession : {
           id: "cjs_" + uid(),
@@ -714,7 +1106,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
           creado: nowIso
         }),
         estado: "cerrada",
-        periodo_label: periodoLabel,
+        periodo_label: periodSnap,
         fecha_cierre: nowIso,
         cerrado_por: db.usuario?.name || db.usuario?.email || "Responsable",
         cerrado_por_id: db.usuario?.id || "",
@@ -738,8 +1130,8 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         total_egresos: reconciliation.totalEgresos,
         total_traspasos_banco: reconciliation.totalTraspasosBanco,
         movimientos_count: reconciliation.movimientos.length,
-        denominaciones: cashMode === "denominaciones" ? denoms : {},
-        observaciones: cierreNotas.trim(),
+        denominaciones: denomsSnap,
+        observaciones: obsSnap,
         portfolio_snapshot: portfolioSnap,
         resumen_snapshot: {
           byMethod: reconciliation.byMethod,
@@ -754,6 +1146,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       const res = await guardarEnSupa("caja_sesiones", savedSession);
       if (res?.error) throw new Error(res.error.message || "Error al guardar el cierre");
 
+      const shouldOpenWa = openWaAfterClose;
       setShowCloseConfirm(false);
       setCierreNotas("");
       handleResetArqueo();
@@ -768,12 +1161,24 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       if (autoPdfOnClose) {
         await downloadCajaClosePdf({
           sesion: savedSession,
-          reconciliation,
-          variance: { ...variance, contadoEfectivo, contadoTransferencia, contadoTarjeta, contadoOtro },
+          reconciliation: recSnap,
+          variance: varianceSnap,
           portfolio: portfolioSnap,
-          denominations: cashMode === "denominaciones" ? denoms : {},
+          denominations: denomsSnap,
           empresa: empresaNombre,
-          periodoLabel
+          periodoLabel: periodSnap
+        });
+      }
+
+      if (shouldOpenWa) {
+        openWaReportModal({
+          sesion: savedSession,
+          rec: recSnap,
+          varObj: varianceSnap,
+          port: portfolioSnap,
+          be: breakEven,
+          periodo: periodSnap,
+          obs: obsSnap
         });
       }
     } catch (e) {
@@ -805,7 +1210,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     }
   };
 
-  // Exportar Acta PDF de una sesión cerrada del Historial
+  // Exportar Acta PDF histórica
   const handleDownloadHistoryPdf = async (ses) => {
     if (!ses) return;
     try {
@@ -838,7 +1243,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     }
   };
 
-  // Exportar Excel (.xlsx) completo del cuadre + cartera de cuotas Portal & Cobros
+  // Exportar Excel (.xlsx) completo
   const handleExportExcel = () => {
     try {
       const wb = XLSX.utils.book_new();
@@ -876,10 +1281,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       });
 
       const ws1 = XLSX.utils.json_to_sheet(summaryRows);
-      ws1["!cols"] = [
-        { wch: 24 }, { wch: 18 }, { wch: 16 }, { wch: 16 },
-        { wch: 20 }, { wch: 20 }, { wch: 18 }, { wch: 16 }
-      ];
+      ws1["!cols"] = [{ wch: 24 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 20 }, { wch: 20 }, { wch: 18 }, { wch: 16 }];
       XLSX.utils.book_append_sheet(wb, ws1, "Cuadre por Canal");
 
       const gananciaRows = [
@@ -890,11 +1292,12 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         { Indicador: "Cuotas Vencidas", Cantidad: `${portfolio.vencidoCount} vencidas`, "Monto (USD)": portfolio.vencidoMonto },
         { Indicador: "Gastos y Egresos Totales", Cantidad: "Finanzas + Comisiones + Caja", "Monto (USD)": portfolio.totalEgresos },
         { Indicador: "Ganancia Neta Actual (Con Cuotas Canceladas)", Cantidad: "Cobrado - Egresos", "Monto (USD)": portfolio.gananciaNetaActual },
-        { Indicador: "Ganancia Neta Proyectada (Todas las Cuotas)", Cantidad: "Total cuotas - Egresos", "Monto (USD)": portfolio.gananciaNetaProyectada }
+        { Indicador: "Ganancia Neta Proyectada (Todas las Cuotas)", Cantidad: "Total cuotas - Egresos", "Monto (USD)": portfolio.gananciaNetaProyectada },
+        { Indicador: `Punto de Equilibrio (${breakEven.mesLabel})`, Cantidad: `${breakEven.pctEquilibrioReal}% cubierto`, "Monto (USD)": breakEven.puntoEquilibrioMes }
       ];
       const wsGan = XLSX.utils.json_to_sheet(gananciaRows);
       wsGan["!cols"] = [{ wch: 42 }, { wch: 28 }, { wch: 16 }];
-      XLSX.utils.book_append_sheet(wb, wsGan, "Ganancias y Cuotas");
+      XLSX.utils.book_append_sheet(wb, wsGan, "Ganancias y Equilibrio");
 
       const cuotaRows = portfolio.items.map(it => ({
         Cliente: it.clienteNombre,
@@ -908,11 +1311,22 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         Referencia: it.referencia || ""
       }));
       const wsCuotas = XLSX.utils.json_to_sheet(cuotaRows.length > 0 ? cuotaRows : [{ Estado: "Sin cuotas registradas" }]);
-      wsCuotas["!cols"] = [
-        { wch: 24 }, { wch: 16 }, { wch: 38 }, { wch: 22 },
-        { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 20 }, { wch: 16 }
-      ];
+      wsCuotas["!cols"] = [{ wch: 24 }, { wch: 16 }, { wch: 38 }, { wch: 22 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 20 }, { wch: 16 }];
       XLSX.utils.book_append_sheet(wb, wsCuotas, "Detalle Cuotas Portal");
+
+      if (breakEven.fixedItems.length > 0) {
+        const fixedRows = breakEven.fixedItems.map(f => ({
+          Gasto: f.nombre,
+          Categoría: f.categoria || "",
+          Proveedor: f.proveedor || "",
+          "Día Vencimiento": f.dia_vencimiento,
+          "Monto Mensual (USD)": f.monto,
+          [`Estado (${breakEven.mesLabel})`]: f.pagadoMes ? "Pagado" : f.estadoMes === "vencido" ? "Vencido" : "Pendiente"
+        }));
+        const wsF = XLSX.utils.json_to_sheet(fixedRows);
+        wsF["!cols"] = [{ wch: 28 }, { wch: 22 }, { wch: 22 }, { wch: 16 }, { wch: 18 }, { wch: 22 }];
+        XLSX.utils.book_append_sheet(wb, wsF, "Gastos Fijos Mes");
+      }
 
       const denomRows = USD_DENOMINATIONS
         .map(d => ({
@@ -938,25 +1352,23 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         Concepto: m.concepto,
         "Cliente / Tercero": m.tercero || "",
         Referencia: m.referencia || "",
+        "Foto Adjunta": m.comprobante_img ? "Sí" : "No",
         Responsable: m.usuario || "",
         "Importe (USD)": m.tipo === "egreso" ? -m.monto : m.monto
       }));
       const ws3 = XLSX.utils.json_to_sheet(movRows.length > 0 ? movRows : [{ Estado: "Sin movimientos en el período" }]);
-      ws3["!cols"] = [
-        { wch: 20 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 22 },
-        { wch: 36 }, { wch: 22 }, { wch: 16 }, { wch: 18 }, { wch: 15 }
-      ];
+      ws3["!cols"] = [{ wch: 20 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 22 }, { wch: 36 }, { wch: 22 }, { wch: 16 }, { wch: 12 }, { wch: 18 }, { wch: 15 }];
       XLSX.utils.book_append_sheet(wb, ws3, "Movimientos");
 
       const code = (effectiveMode === "turno" && openSession?.codigo) ? openSession.codigo : toLocalYmd(new Date());
       XLSX.writeFile(wb, `Cuadre_Caja_${code}.xlsx`);
-      sileo.success("Excel de cuadre de caja y cuotas descargado");
+      sileo.success("Excel de cuadre de caja, cuotas y equilibrio descargado");
     } catch {
       sileo.error("No se pudo exportar el archivo Excel");
     }
   };
 
-  // Eliminar movimiento manual o sesión cerrada (admin)
+  // Eliminar movimiento manual, sesión cerrada o gasto fijo
   const handleConfirmDelete = async () => {
     if (!deleteTarget || saving) return;
     setSaving(true);
@@ -968,6 +1380,9 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         await eliminarDeSupa("caja_sesiones", deleteTarget.item.id);
         if (viewSession?.id === deleteTarget.item.id) setViewSession(null);
         sileo.success("Registro de cierre eliminado");
+      } else if (deleteTarget.kind === "fijo") {
+        await eliminarDeSupa("caja_gastos_fijos", deleteTarget.item.id);
+        sileo.success("Gasto fijo eliminado");
       }
       setDeleteTarget(null);
     } catch {
@@ -1000,9 +1415,17 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
     return { label: "Pendiente", color: T.whiteDim, bg: T.bg2 };
   };
 
+  const fixedStatusUi = (f) => {
+    if (f.pagadoMes) return { label: "Pagado este mes", color: T.green, bg: T.greenS };
+    if (f.estadoMes === "vencido") return { label: `Vencido (${Math.abs(f.diasRestantes)}d)`, color: T.red, bg: T.redS };
+    if (f.estadoMes === "por_vencer") return { label: f.diasRestantes === 0 ? "Vence hoy" : `Vence en ${f.diasRestantes}d`, color: T.amber, bg: T.amberS };
+    return { label: `Día ${f.dia_vencimiento}`, color: T.whiteDim, bg: T.bg2 };
+  };
+
   const tabItems = [
     { id: "cuadre", label: "Cuadre Automático", icon: "wallet", count: null },
     { id: "cuotas", label: "Cuotas & Abonos", icon: "layers", count: portfolio.cuotasTotalesCount },
+    { id: "fijos", label: "Gastos Fijos", icon: "calendar", count: breakEven.fixedItems.length, alertCount: breakEven.alertasVencimiento.length },
     { id: "movimientos", label: "Movimientos", icon: "list", count: reconciliation.movimientos.length },
     { id: "historial", label: "Historial de Cierres", icon: "history", count: closedSessions.length }
   ];
@@ -1027,7 +1450,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
         sub={
           openSession
             ? `Caja abierta (${openSession.codigo}) · ${openSession.caja_nombre} · Responsable: ${openSession.abierto_por}`
-            : "Unida en tiempo real con Portal & Cobros: todos los pagos, abonos, cuotas canceladas y ganancias proyectadas"
+            : "Unida en vivo con Portal & Cobros: cuotas canceladas, ganancias, punto de equilibrio, vales PDF y reporte por WhatsApp"
         }
         actions={
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", width: isMobile ? "100%" : "auto" }}>
@@ -1043,10 +1466,13 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                 <Ico k="check-circle" size={14} /> Cerrar Caja
               </Btn>
             )}
+            <Btn variant="secundario" size="sm" onClick={() => openWaReportModal()} style={{ flex: isMobile ? "1 1 46%" : undefined, justifyContent: "center" }}>
+              <Ico k="phone" size={14} /> WhatsApp
+            </Btn>
             <Btn variant="secundario" size="sm" onClick={handleDownloadLivePdf} disabled={exportingPdf} style={{ flex: isMobile ? "1 1 46%" : undefined, justifyContent: "center" }}>
               <Ico k="download" size={14} /> {exportingPdf ? "PDF..." : "Acta PDF"}
             </Btn>
-            <Btn variant="secundario" size="sm" onClick={handleExportExcel} style={{ flex: isMobile ? "1 1 46%" : undefined, justifyContent: "center" }}>
+            <Btn variant="secundario" size="sm" onClick={handleExportExcel} style={{ flex: isMobile ? "1 1 100%" : undefined, justifyContent: "center" }}>
               <Ico k="file" size={14} /> Excel
             </Btn>
           </div>
@@ -1096,8 +1522,8 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                   fontWeight: 700,
                   padding: "1px 6px",
                   borderRadius: 99,
-                  background: active ? T.teal : T.bg2,
-                  color: active ? T.btnText : T.whiteDim
+                  background: it.alertCount > 0 ? T.amberS : (active ? T.teal : T.bg2),
+                  color: it.alertCount > 0 ? T.amber : (active ? T.btnText : T.whiteDim)
                 }}>
                   {it.count}
                 </span>
@@ -1109,7 +1535,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
 
       {/* ====================================================================
           BLOQUE MAESTRO CONECTADO CON PORTAL & COBROS (GANANCIAS Y CUOTAS)
-          Visible en Cuadre Automático y Cuotas & Abonos
       ==================================================================== */}
       {(tab === "cuadre" || tab === "cuotas") && (
         <div style={{
@@ -1168,7 +1593,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
             </div>
           </div>
 
-          {/* 4 TARJETAS DE GANANCIA REAL VS. PROYECTADA */}
           <div style={{
             display: "grid",
             gridTemplateColumns: isMobile ? "repeat(2, minmax(0, 1fr))" : "repeat(4, minmax(0, 1fr))",
@@ -1231,7 +1655,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
             </div>
           </div>
 
-          {/* BARRA DE PROGRESO DE RECAUDACIÓN */}
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12, marginBottom: 6 }}>
               <span style={{ fontWeight: 700, color: T.white }}>
@@ -1252,6 +1675,85 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
               }} />
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TIRA EJECUTIVA DE PUNTO DE EQUILIBRIO EN VIVO (OPCIÓN 5, visible en Cuadre Automático) */}
+      {tab === "cuadre" && (
+        <div style={{
+          background: T.bg1,
+          border: `1px solid ${T.border}`,
+          borderLeft: `3.5px solid ${breakEven.puntoEquilibrioMes === 0 ? T.borderHi : breakEven.cubierto ? T.green : T.amber}`,
+          borderRadius: 10,
+          padding: isMobile ? "12px 13px" : "13px 16px",
+          marginBottom: 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 10
+        }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: isMobile ? "flex-start" : "center", flexDirection: isMobile ? "column" : "row", gap: 8 }}>
+            <div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span style={{ fontSize: 13.5, fontWeight: 800, color: T.white }}>
+                  Punto de Equilibrio · {breakEven.mesLabel}
+                </span>
+                {breakEven.puntoEquilibrioMes > 0 && (
+                  <span style={{
+                    padding: "2px 8px",
+                    borderRadius: 99,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    background: breakEven.cubierto ? T.greenS : T.amberS,
+                    color: breakEven.cubierto ? T.green : T.amber
+                  }}>
+                    {breakEven.cubierto
+                      ? `Superado (${breakEven.pctEquilibrioReal}%) · Utilidad limpia: ${fmtSignedUsd(breakEven.utilidadLimpiaMes)}`
+                      : `${breakEven.pctEquilibrioReal}% cubierto · Faltan ${fmtUsd(breakEven.faltanteEquilibrio)}`}
+                  </span>
+                )}
+                {breakEven.alertasVencimiento.length > 0 && (
+                  <span style={{
+                    padding: "2px 8px",
+                    borderRadius: 99,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    background: T.redS,
+                    color: T.red
+                  }}>
+                    {breakEven.alertasVencimiento.length} gasto{breakEven.alertasVencimiento.length === 1 ? "" : "s"} fijo{breakEven.alertasVencimiento.length === 1 ? "" : "s"} por vencer / vencido
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 2 }}>
+                {breakEven.puntoEquilibrioMes > 0
+                  ? `Costos del mes: ${fmtUsd(breakEven.totalGastosFijosMes)} fijos + ${fmtUsd(breakEven.gastosVariablesMes)} variables = ${fmtUsd(breakEven.puntoEquilibrioMes)} · Cobrado del mes: ${fmtUsd(breakEven.ingresosMesActual)}`
+                  : "Registra tus gastos fijos mensuales (arriendo, internet, sueldos, servicios) para calcular tu punto de equilibrio en vivo."}
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 6, flexShrink: 0, width: isMobile ? "100%" : "auto" }}>
+              <Btn variant="secundario" size="sm" onClick={() => setTab("fijos")} style={{ flex: isMobile ? 1 : undefined, justifyContent: "center" }}>
+                <Ico k="calendar" size={13} /> Gastos Fijos ({breakEven.fixedItems.length})
+              </Btn>
+              {breakEven.fixedItems.length === 0 && (
+                <Btn size="sm" onClick={openCreateFixed} style={{ flex: isMobile ? 1 : undefined, justifyContent: "center" }}>
+                  <Ico k="plus" size={13} /> Agregar
+                </Btn>
+              )}
+            </div>
+          </div>
+
+          {breakEven.puntoEquilibrioMes > 0 && (
+            <div style={{ height: 6, borderRadius: 99, background: T.bg3, overflow: "hidden", width: "100%" }}>
+              <div style={{
+                height: "100%",
+                width: `${breakEven.pctEquilibrio}%`,
+                background: breakEven.cubierto ? T.green : T.amber,
+                borderRadius: 99,
+                transition: "width .3s ease"
+              }} />
+            </div>
+          )}
         </div>
       )}
 
@@ -1397,7 +1899,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
             ))}
           </div>
 
-          {/* TIRA DE ORÍGENES SINCRONIZADOS AUTOMÁTICAMENTE */}
+          {/* TIRA DE ORÍGENES SINCRONIZADOS */}
           {originSummary.length > 0 && (
             <div style={{
               background: T.bg1,
@@ -1588,7 +2090,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
             gap: 16,
             alignItems: "start"
           }}>
-            {/* IZQUIERDA: CONTADOR DE EFECTIVO + CONCILIACIÓN BANCARIA */}
             <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: isMobile ? 14 : 18 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
                 <div>
@@ -1747,7 +2248,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                 </div>
               )}
 
-              {/* CONCILIACIÓN DE BANCO, TARJETAS Y OTROS */}
               <div style={{ marginTop: 18, paddingTop: 16, borderTop: `1px solid ${T.border}` }}>
                 <div style={{ fontSize: 13, fontWeight: 700, color: T.white, marginBottom: 4 }}>
                   Verificación de Banco, Tarjetas y Otros Canales
@@ -1810,7 +2310,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
               </div>
             </div>
 
-            {/* DERECHA: SEMÁFORO DE CUADRE AUTOMÁTICO Y CIERRE */}
+            {/* SEMÁFORO DE CUADRE AUTOMÁTICO Y CIERRE */}
             <div style={{
               background: T.bg1,
               border: `1px solid ${T.borderHi}`,
@@ -1907,6 +2407,9 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                     ? "Confirmar y Cerrar Turno de Caja"
                     : "Guardar Corte Oficial de Caja"}
                 </Btn>
+                <Btn variant="secundario" size="sm" onClick={() => openWaReportModal()} style={{ width: "100%", justifyContent: "center" }}>
+                  <Ico k="phone" size={13} /> Enviar Reporte por WhatsApp
+                </Btn>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                   <Btn variant="secundario" size="sm" onClick={handleDownloadLivePdf} disabled={exportingPdf} style={{ justifyContent: "center" }}>
                     <Ico k="download" size={13} /> Acta PDF
@@ -1926,7 +2429,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       ==================================================================== */}
       {tab === "cuotas" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {/* BUSCADOR Y FILTROS */}
           <div style={{
             background: T.bg1,
             border: `1px solid ${T.border}`,
@@ -2005,7 +2507,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                     overflow: "hidden"
                   }}
                 >
-                  {/* CABECERA DEL CLIENTE */}
                   <div
                     onClick={() => setCollapsedClients(prev => ({ ...prev, [grp.clienteKey]: !prev[grp.clienteKey] }))}
                     style={{
@@ -2059,7 +2560,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                             </span>
                           )}
                         </div>
-                        {/* Barra de avance individual del cliente */}
                         <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, maxWidth: 260 }}>
                           <div style={{ flex: 1, height: 5, borderRadius: 99, background: T.bg3, overflow: "hidden" }}>
                             <div style={{ width: `${grp.pctCobrado}%`, height: "100%", background: T.green, borderRadius: 99 }} />
@@ -2095,7 +2595,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                     </div>
                   </div>
 
-                  {/* LISTADO DETALLADO DE CUOTAS Y ABONOS DEL CLIENTE */}
                   {!isCollapsed && (
                     !isMobile ? (
                       <div style={{ overflowX: "auto" }}>
@@ -2105,7 +2604,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                               {["Concepto / Cuota", "Origen", "Estado", "Fecha", "Importe", "Acción"].map((h, i) => (
                                 <th key={h} style={{
                                   padding: "8px 14px",
-                                  textAlign: i === 4 ? "right" : i === 5 ? "right" : "left",
+                                  textAlign: i >= 4 ? "right" : "left",
                                   fontSize: 10.5,
                                   fontWeight: 700,
                                   color: T.whiteDim,
@@ -2177,7 +2676,6 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                         </table>
                       </div>
                     ) : (
-                      /* FILAS MÓVILES APILADAS SIN SCROLL HORIZONTAL */
                       <div style={{ display: "flex", flexDirection: "column" }}>
                         {grp.items.map(it => {
                           const st = cuotaStatusUi(it.estado);
@@ -2227,7 +2725,250 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       )}
 
       {/* ====================================================================
-          PESTAÑA 3: LIBRO DE MOVIMIENTOS CONSOLIDADOS
+          PESTAÑA 3: GASTOS FIJOS MENSUALES Y PUNTO DE EQUILIBRIO (OPCIÓN 5)
+      ==================================================================== */}
+      {tab === "fijos" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* NAVEGADOR DE MES + ACCIÓN */}
+          <div style={{
+            background: T.bg1,
+            border: `1px solid ${T.border}`,
+            borderRadius: 10,
+            padding: isMobile ? "11px 12px" : "12px 16px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 10,
+            flexWrap: "wrap"
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Btn variant="secundario" size="sm" onClick={() => setBreakEvenYm(prev => shiftYm(prev, -1))} title="Mes anterior">
+                &lt;
+              </Btn>
+              <div style={{ fontSize: 14, fontWeight: 800, color: T.white, minWidth: 130, textAlign: "center" }}>
+                {breakEven.mesLabel}
+              </div>
+              <Btn variant="secundario" size="sm" onClick={() => setBreakEvenYm(prev => shiftYm(prev, 1))} title="Mes siguiente">
+                &gt;
+              </Btn>
+            </div>
+            <Btn size="sm" onClick={openCreateFixed} style={{ width: isMobile ? "100%" : "auto", justifyContent: "center" }}>
+              <Ico k="plus" size={14} /> Nuevo Gasto Fijo Mensual
+            </Btn>
+          </div>
+
+          {/* 4 KPI CARDS DE PUNTO DE EQUILIBRIO */}
+          <div style={{
+            display: "grid",
+            gridTemplateColumns: isMobile ? "repeat(2, minmax(0, 1fr))" : "repeat(4, minmax(0, 1fr))",
+            gap: isMobile ? 10 : 12
+          }}>
+            <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: isMobile ? 12 : 14 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Gastos Fijos del Mes</div>
+              <div style={{ fontSize: isMobile ? 17 : 21, fontWeight: 800, color: T.white, marginTop: 5, fontVariantNumeric: "tabular-nums" }}>
+                {fmtUsd(breakEven.totalGastosFijosMes)}
+              </div>
+              <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 4 }}>
+                Pagados: {money(breakEven.fijosPagadosMes)} · Pend.: {money(breakEven.fijosPendientesMes)}
+              </div>
+            </div>
+
+            <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: isMobile ? 12 : 14 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Punto de Equilibrio</div>
+              <div style={{ fontSize: isMobile ? 17 : 21, fontWeight: 800, color: T.white, marginTop: 5, fontVariantNumeric: "tabular-nums" }}>
+                {fmtUsd(breakEven.puntoEquilibrioMes)}
+              </div>
+              <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 4 }}>
+                Fijos ({money(breakEven.totalGastosFijosMes)}) + Variables ({money(breakEven.gastosVariablesMes)})
+              </div>
+            </div>
+
+            <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: isMobile ? 12 : 14 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: T.whiteDim, textTransform: "uppercase", letterSpacing: ".05em" }}>Recaudado en el Mes</div>
+              <div style={{ fontSize: isMobile ? 17 : 21, fontWeight: 800, color: T.green, marginTop: 5, fontVariantNumeric: "tabular-nums" }}>
+                {fmtUsd(breakEven.ingresosMesActual)}
+              </div>
+              <div style={{ fontSize: 11, color: T.whiteDim, marginTop: 4 }}>
+                {breakEven.pctEquilibrioReal}% de tu punto de equilibrio
+              </div>
+            </div>
+
+            <div style={{
+              background: breakEven.cubierto ? T.greenS : T.amberS,
+              border: `1px solid ${T.border}`,
+              borderLeft: `3.5px solid ${breakEven.cubierto ? T.green : T.amber}`,
+              borderRadius: 10,
+              padding: isMobile ? 12 : 14
+            }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: breakEven.cubierto ? T.green : T.amber, textTransform: "uppercase", letterSpacing: ".05em" }}>
+                {breakEven.cubierto ? "Utilidad Limpia Mes" : "Falta para Equilibrio"}
+              </div>
+              <div style={{
+                fontSize: isMobile ? 17 : 21,
+                fontWeight: 800,
+                color: breakEven.cubierto ? T.green : T.amber,
+                marginTop: 5,
+                fontVariantNumeric: "tabular-nums"
+              }}>
+                {breakEven.cubierto ? fmtSignedUsd(breakEven.utilidadLimpiaMes) : fmtUsd(breakEven.faltanteEquilibrio)}
+              </div>
+              <div style={{ fontSize: 11, color: T.whiteOff, marginTop: 4 }}>
+                {breakEven.cubierto ? "Costos 100% cubiertos este mes" : "Por cobrar para empatar el mes"}
+              </div>
+            </div>
+          </div>
+
+          {/* BARRA EXPLICATIVA DE PUNTO DE EQUILIBRIO */}
+          {breakEven.puntoEquilibrioMes > 0 && (
+            <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: isMobile ? 13 : 16 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, marginBottom: 8 }}>
+                <span style={{ fontWeight: 700, color: T.white }}>
+                  {breakEven.cubierto
+                    ? `Equilibrio superado en ${breakEven.mesLabel}: todo cobro adicional es utilidad limpia.`
+                    : `Necesitas ${fmtUsd(breakEven.faltanteEquilibrio)} adicionales este mes para cubrir todos tus gastos fijos y variables.`}
+                </span>
+                <strong style={{ color: breakEven.cubierto ? T.green : T.amber, fontVariantNumeric: "tabular-nums" }}>
+                  {breakEven.pctEquilibrioReal}%
+                </strong>
+              </div>
+              <div style={{ height: 10, borderRadius: 99, background: T.bg3, overflow: "hidden", width: "100%" }}>
+                <div style={{
+                  height: "100%",
+                  width: `${breakEven.pctEquilibrio}%`,
+                  background: breakEven.cubierto ? T.green : T.amber,
+                  borderRadius: 99,
+                  transition: "width .3s ease"
+                }} />
+              </div>
+            </div>
+          )}
+
+          {/* LISTADO DE GASTOS FIJOS */}
+          {breakEven.fixedItems.length === 0 ? (
+            <EmptyBox
+              ico="calendar"
+              title="Aún no has configurado tus gastos fijos mensuales"
+              sub="Registra arriendo, sueldos, internet, hosting, publicidad o servicios básicos para controlar vencimientos y ver tu Punto de Equilibrio en vivo."
+              action={<Btn size="sm" onClick={openCreateFixed}><Ico k="plus" size={14} /> Agregar Primer Gasto Fijo</Btn>}
+            />
+          ) : !isMobile ? (
+            <div style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, overflow: "hidden" }}>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
+                  <thead>
+                    <tr style={{ background: T.bg2, borderBottom: `1px solid ${T.border}` }}>
+                      {["Gasto Fijo", "Categoría", "Vencimiento", `Estado (${breakEven.mesLabel})`, "Monto Mensual", "Acciones"].map((h, i) => (
+                        <th key={h} style={{
+                          padding: "9px 14px",
+                          textAlign: i >= 4 ? "right" : "left",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: T.whiteDim,
+                          textTransform: "uppercase",
+                          letterSpacing: ".04em",
+                          whiteSpace: "nowrap"
+                        }}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {breakEven.fixedItems.map(f => {
+                      const st = fixedStatusUi(f);
+                      return (
+                        <tr key={f.id} style={{ borderBottom: `1px solid ${T.border}` }}>
+                          <td style={{ padding: "11px 14px" }}>
+                            <div style={{ fontWeight: 700, color: T.white }}>{f.nombre}</div>
+                            <div style={{ fontSize: 11.5, color: T.whiteDim }}>
+                              {f.proveedor ? `${f.proveedor} · ` : ""}{METHOD_META[f.metodo]?.short || f.metodo}
+                            </div>
+                          </td>
+                          <td style={{ padding: "11px 14px", color: T.whiteOff }}>{f.categoria}</td>
+                          <td style={{ padding: "11px 14px", color: T.whiteDim, whiteSpace: "nowrap" }}>Día {f.dia_vencimiento} ({fmtDateShort(f.dueYmd)})</td>
+                          <td style={{ padding: "11px 14px", whiteSpace: "nowrap" }}>
+                            <span style={{ padding: "2px 8px", borderRadius: 99, fontSize: 11, fontWeight: 700, background: st.bg, color: st.color }}>
+                              {st.label}
+                            </span>
+                          </td>
+                          <td style={{ padding: "11px 14px", textAlign: "right", fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                            {fmtUsd(f.monto)}
+                          </td>
+                          <td style={{ padding: "11px 14px", textAlign: "right", whiteSpace: "nowrap" }}>
+                            <div style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                              {f.pagadoMes ? (
+                                <Btn variant="secundario" size="sm" onClick={() => handleUnmarkPayFixed(f)} disabled={saving}>
+                                  Desmarcar
+                                </Btn>
+                              ) : (
+                                <Btn size="sm" onClick={() => openPayFixedModal(f)}>
+                                  <Ico k="check" size={12} /> Pagar Mes
+                                </Btn>
+                              )}
+                              <button
+                                type="button"
+                                title="Editar gasto fijo"
+                                onClick={() => openEditFixed(f)}
+                                style={{ background: "transparent", border: "none", color: T.whiteDim, cursor: "pointer", padding: 4 }}
+                              >
+                                <Ico k="edit" size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                title="Eliminar gasto fijo"
+                                onClick={() => setDeleteTarget({ kind: "fijo", item: f })}
+                                style={{ background: "transparent", border: "none", color: T.whiteDim, cursor: "pointer", padding: 4 }}
+                              >
+                                <Ico k="trash" size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {breakEven.fixedItems.map(f => {
+                const st = fixedStatusUi(f);
+                return (
+                  <div key={f.id} style={{ background: T.bg1, border: `1px solid ${T.border}`, borderRadius: 10, padding: 13, display: "flex", flexDirection: "column", gap: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: T.white }}>{f.nombre}</div>
+                        <div style={{ fontSize: 11.5, color: T.whiteDim }}>
+                          {f.categoria} · Día {f.dia_vencimiento}
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 14.5, fontWeight: 800, color: T.white, fontVariantNumeric: "tabular-nums" }}>
+                        {fmtUsd(f.monto)}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ padding: "2px 8px", borderRadius: 99, fontSize: 11, fontWeight: 700, background: st.bg, color: st.color }}>
+                        {st.label}
+                      </span>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        {f.pagadoMes ? (
+                          <Btn variant="secundario" size="sm" onClick={() => handleUnmarkPayFixed(f)} disabled={saving}>Desmarcar</Btn>
+                        ) : (
+                          <Btn size="sm" onClick={() => openPayFixedModal(f)}><Ico k="check" size={12} /> Pagar</Btn>
+                        )}
+                        <Btn variant="secundario" size="sm" onClick={() => openEditFixed(f)}><Ico k="edit" size={12} /></Btn>
+                        <Btn variant="secundario" size="sm" onClick={() => setDeleteTarget({ kind: "fijo", item: f })}><Ico k="trash" size={12} style={{ color: T.red }} /></Btn>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ====================================================================
+          PESTAÑA 4: LIBRO DE MOVIMIENTOS CONSOLIDADOS (CON FOTO Y VALE PDF)
       ==================================================================== */}
       {tab === "movimientos" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -2291,10 +3032,10 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                 <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5 }}>
                   <thead>
                     <tr style={{ background: T.bg2, borderBottom: `1px solid ${T.border}` }}>
-                      {["Fecha", "Origen", "Concepto / Cliente", "Canal", "Tipo", "Importe", ""].map((h, i) => (
+                      {["Fecha", "Origen", "Concepto / Cliente", "Canal", "Tipo", "Importe", "Respaldo"].map((h, i) => (
                         <th key={i} style={{
                           padding: "9px 14px",
-                          textAlign: i === 5 ? "right" : "left",
+                          textAlign: i >= 5 ? "right" : "left",
                           fontSize: 11,
                           fontWeight: 700,
                           color: T.whiteDim,
@@ -2356,17 +3097,47 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                         }}>
                           {m.tipo === "egreso" ? `-${fmtUsd(m.monto)}` : m.tipo === "retiro_banco" ? fmtUsd(m.monto) : `+${fmtUsd(m.monto)}`}
                         </td>
-                        <td style={{ padding: "10px 10px", textAlign: "right", width: 38 }}>
-                          {!m.automatico && (
-                            <button
-                              type="button"
-                              title="Eliminar movimiento manual"
-                              onClick={() => setDeleteTarget({ kind: "mov", item: m })}
-                              style={{ background: "transparent", border: "none", color: T.whiteDim, cursor: "pointer", padding: 4 }}
-                            >
-                              <Ico k="trash" size={14} />
-                            </button>
-                          )}
+                        <td style={{ padding: "10px 12px", textAlign: "right", whiteSpace: "nowrap" }}>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {m.comprobante_img && (
+                              <button
+                                type="button"
+                                title="Ver foto del comprobante"
+                                onClick={() => setViewPhotoMov(m)}
+                                style={{
+                                  display: "inline-flex", alignItems: "center", gap: 4, padding: "4px 7px",
+                                  borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg2,
+                                  color: T.white, fontSize: 11, fontWeight: 600, cursor: "pointer"
+                                }}
+                              >
+                                <Ico k="image" size={12} /> Foto
+                              </button>
+                            )}
+                            {!m.automatico && (
+                              <>
+                                <button
+                                  type="button"
+                                  title="Descargar Vale / Comprobante PDF"
+                                  onClick={() => downloadCajaVoucherPdf({ mov: m, empresa: empresaNombre })}
+                                  style={{
+                                    display: "inline-flex", alignItems: "center", gap: 4, padding: "4px 7px",
+                                    borderRadius: 6, border: `1px solid ${T.border}`, background: T.bg1,
+                                    color: T.whiteOff, fontSize: 11, fontWeight: 600, cursor: "pointer"
+                                  }}
+                                >
+                                  <Ico k="download" size={12} /> Vale PDF
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Eliminar movimiento manual"
+                                  onClick={() => setDeleteTarget({ kind: "mov", item: m })}
+                                  style={{ background: "transparent", border: "none", color: T.whiteDim, cursor: "pointer", padding: 4 }}
+                                >
+                                  <Ico k="trash" size={14} />
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -2384,7 +3155,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                   padding: "12px 13px",
                   display: "flex",
                   flexDirection: "column",
-                  gap: 6
+                  gap: 7
                 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                     <div style={{ minWidth: 0, flex: 1 }}>
@@ -2411,16 +3182,26 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                       <span>{METHOD_META[m.metodo]?.short || m.metodo}</span>
                       <span>· {fmtDateTime(m.fecha)}</span>
                     </div>
-                    {!m.automatico && (
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget({ kind: "mov", item: m })}
-                        style={{ background: "transparent", border: "none", color: T.red, fontSize: 11, fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}
-                      >
-                        Eliminar
-                      </button>
-                    )}
                   </div>
+                  {(m.comprobante_img || !m.automatico) && (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", paddingTop: 4, borderTop: `1px solid ${T.border}` }}>
+                      {m.comprobante_img && (
+                        <Btn variant="secundario" size="sm" onClick={() => setViewPhotoMov(m)}>
+                          <Ico k="image" size={12} /> Ver Foto
+                        </Btn>
+                      )}
+                      {!m.automatico && (
+                        <>
+                          <Btn variant="secundario" size="sm" onClick={() => downloadCajaVoucherPdf({ mov: m, empresa: empresaNombre })}>
+                            <Ico k="download" size={12} /> Vale PDF
+                          </Btn>
+                          <Btn variant="secundario" size="sm" onClick={() => setDeleteTarget({ kind: "mov", item: m })}>
+                            <Ico k="trash" size={12} style={{ color: T.red }} />
+                          </Btn>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -2429,7 +3210,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       )}
 
       {/* ====================================================================
-          PESTAÑA 4: HISTORIAL DE CIERRES Y CORTES DE CAJA
+          PESTAÑA 5: HISTORIAL DE CIERRES Y CORTES DE CAJA
       ==================================================================== */}
       {tab === "historial" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -2437,7 +3218,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
             <EmptyBox
               ico="history"
               title="Aún no hay cierres registrados"
-              sub="Cuando cierres un turno o guardes un corte de caja, quedará archivado aquí con su Acta PDF auditable."
+              sub="Cuando cierres un turno o guardes un corte de caja, quedará archivado aquí con su Acta PDF auditable y envío por WhatsApp."
               action={<Btn size="sm" onClick={() => setTab("cuadre")}>Ir al Cuadre Automático</Btn>}
             />
           ) : (
@@ -2481,6 +3262,9 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap", width: isMobile ? "100%" : "auto" }}>
                       <Btn variant="secundario" size="sm" onClick={() => setViewSession(s)} style={{ flex: isMobile ? 1 : undefined, justifyContent: "center" }}>
                         <Ico k="eye" size={13} /> Detalle
+                      </Btn>
+                      <Btn variant="secundario" size="sm" onClick={() => openHistoryWaReport(s)} style={{ flex: isMobile ? 1 : undefined, justifyContent: "center" }}>
+                        <Ico k="phone" size={13} /> WhatsApp
                       </Btn>
                       <Btn variant="secundario" size="sm" onClick={() => handleDownloadHistoryPdf(s)} style={{ flex: isMobile ? 1 : undefined, justifyContent: "center" }}>
                         <Ico k="download" size={13} /> Acta PDF
@@ -2534,7 +3318,266 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       )}
 
       {/* ====================================================================
-          MODAL: REGISTRAR COBRO / APROBAR PAGO DIRECTO (SINCRONIZADO PORTAL & COBROS)
+          MODAL: ENVIAR REPORTE DE CAJA POR WHATSAPP (OPCIÓN 4)
+      ==================================================================== */}
+      <Modal open={Boolean(waModal)} onClose={() => setWaModal(null)} title={waModal?.title || "Enviar Reporte por WhatsApp"}>
+        {waModal && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : (waAccs.length > 0 ? "1fr 1fr" : "1fr"), gap: 12 }}>
+              <Campo label="WhatsApp de Gerencia / Destinatario">
+                <Inp
+                  value={waModal.phone}
+                  onChange={e => setWaModal(p => ({ ...p, phone: e.target.value }))}
+                  placeholder="Ej. +593 99 123 4567"
+                />
+              </Campo>
+              {waAccs.length > 0 && (
+                <Campo label="Cuenta WhatsApp emisora">
+                  <Sel value={waModal.accountId} onChange={e => setWaModal(p => ({ ...p, accountId: e.target.value }))}>
+                    {waAccs.map(a => (
+                      <option key={a.id} value={a.id}>{a.nombre || a.phone || a.id}</option>
+                    ))}
+                  </Sel>
+                </Campo>
+              )}
+            </div>
+
+            {teamPhoneShortcuts.length > 0 && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                <span style={{ fontSize: 11, color: T.whiteDim, fontWeight: 600 }}>Equipo:</span>
+                {teamPhoneShortcuts.map(u => (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => setWaModal(p => ({ ...p, phone: u.telefono }))}
+                    style={{
+                      padding: "3px 9px",
+                      borderRadius: 99,
+                      border: `1px solid ${T.border}`,
+                      background: waModal.phone === u.telefono ? T.teal : T.bg2,
+                      color: waModal.phone === u.telefono ? T.btnText : T.whiteOff,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      fontFamily: "inherit"
+                    }}
+                  >
+                    {u.name || u.email}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <Campo label="Mensaje del Reporte (editable)">
+              <textarea
+                rows={12}
+                value={waModal.texto}
+                onChange={e => setWaModal(p => ({ ...p, texto: e.target.value }))}
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  border: `1px solid ${T.border}`,
+                  background: T.bg0,
+                  color: T.white,
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  fontFamily: "inherit",
+                  resize: "vertical"
+                }}
+              />
+            </Campo>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <Btn variant="secundario" onClick={() => setWaModal(null)}>Cancelar</Btn>
+              <Btn onClick={handleSendWaReport} disabled={sendingWa}>
+                <Ico k="send" size={14} /> {sendingWa ? "Enviando..." : "Enviar Reporte por WhatsApp"}
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ====================================================================
+          MODAL: VER FOTO DE COMPROBANTE (OPCIÓN 3)
+      ==================================================================== */}
+      <Modal open={Boolean(viewPhotoMov)} onClose={() => setViewPhotoMov(null)} title={viewPhotoMov ? `Comprobante · ${viewPhotoMov.concepto}` : ""}>
+        {viewPhotoMov && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, color: T.whiteDim }}>
+              <span>{viewPhotoMov.tercero || "Caja"} · {fmtDateTime(viewPhotoMov.fecha)}</span>
+              <strong style={{ fontSize: 15, color: T.white }}>{fmtUsd(viewPhotoMov.monto)}</strong>
+            </div>
+            <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 9, padding: 10, textAlign: "center" }}>
+              <img
+                src={viewPhotoMov.comprobante_img}
+                alt="Comprobante de caja"
+                style={{ maxWidth: "100%", maxHeight: "62vh", borderRadius: 6, objectFit: "contain" }}
+              />
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <Btn variant="secundario" onClick={() => setViewPhotoMov(null)}>Cerrar</Btn>
+              <Btn onClick={() => downloadCajaVoucherPdf({ mov: viewPhotoMov, empresa: empresaNombre })}>
+                <Ico k="download" size={14} /> Descargar Vale PDF
+              </Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ====================================================================
+          MODAL: NUEVO / EDITAR GASTO FIJO MENSUAL (OPCIÓN 5)
+      ==================================================================== */}
+      <Modal open={showFixedModal} onClose={() => setShowFixedModal(false)} title={editFixedId ? "Editar Gasto Fijo Mensual" : "Nuevo Gasto Fijo Mensual"}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <Campo label="Nombre del gasto fijo *">
+            <Inp
+              value={fixedForm.nombre}
+              onChange={e => setFixedForm(p => ({ ...p, nombre: e.target.value }))}
+              placeholder="Ej. Arriendo oficina, Internet fibra, Sueldos equipo..."
+              autoFocus
+            />
+          </Campo>
+
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: 12 }}>
+            <Campo label="Monto mensual (USD) *">
+              <Inp
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={fixedForm.monto}
+                onChange={e => setFixedForm(p => ({ ...p, monto: e.target.value }))}
+                placeholder="0.00"
+              />
+            </Campo>
+            <Campo label="Día de pago cada mes (1 - 31)">
+              <Inp
+                type="number"
+                min="1"
+                max="31"
+                value={fixedForm.dia_vencimiento}
+                onChange={e => setFixedForm(p => ({ ...p, dia_vencimiento: e.target.value }))}
+              />
+            </Campo>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: 12 }}>
+            <Campo label="Categoría">
+              <Sel value={fixedForm.categoria} onChange={e => setFixedForm(p => ({ ...p, categoria: e.target.value }))}>
+                {CAT_FIJO.map(c => <option key={c} value={c}>{c}</option>)}
+              </Sel>
+            </Campo>
+            <Campo label="Canal habitual de pago">
+              <Sel value={fixedForm.metodo} onChange={e => setFixedForm(p => ({ ...p, metodo: e.target.value }))}>
+                <option value="transferencia">Banco / Transferencia</option>
+                <option value="efectivo">Efectivo</option>
+                <option value="tarjeta">Tarjeta</option>
+                <option value="otro">Cheque / Otro</option>
+              </Sel>
+            </Campo>
+          </div>
+
+          <Campo label="Proveedor / Beneficiario (opcional)">
+            <Inp
+              value={fixedForm.proveedor}
+              onChange={e => setFixedForm(p => ({ ...p, proveedor: e.target.value }))}
+              placeholder="Ej. Netlife, Propietario local, Nómina..."
+            />
+          </Campo>
+
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <Btn variant="secundario" onClick={() => setShowFixedModal(false)}>Cancelar</Btn>
+            <Btn onClick={handleSaveFixed} disabled={saving}>{saving ? "Guardando..." : "Guardar Gasto Fijo"}</Btn>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ====================================================================
+          MODAL: PAGAR GASTO FIJO DEL MES (CON FOTO + VALE PDF)
+      ==================================================================== */}
+      <Modal open={Boolean(payFixedItem)} onClose={() => setPayFixedItem(null)} title={payFixedItem ? `Pagar Gasto Fijo · ${breakEven.mesLabel}` : ""}>
+        {payFixedItem && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div style={{ background: T.bg0, border: `1px solid ${T.border}`, borderRadius: 9, padding: 12 }}>
+              <div style={{ fontSize: 14, fontWeight: 800, color: T.white }}>{payFixedItem.nombre}</div>
+              <div style={{ fontSize: 12, color: T.whiteDim, marginTop: 2 }}>
+                {payFixedItem.categoria}{payFixedItem.proveedor ? ` · ${payFixedItem.proveedor}` : ""} · Vence día {payFixedItem.dia_vencimiento}
+              </div>
+              <div style={{ fontSize: 11.5, color: T.whiteDim, marginTop: 6 }}>
+                Se registrará automáticamente como egreso en Caja y quedará marcado como pagado en <strong>{breakEven.mesLabel}</strong>.
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: 12 }}>
+              <Campo label="Monto pagado (USD)">
+                <Inp
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={payFixedForm.monto}
+                  onChange={e => setPayFixedForm(p => ({ ...p, monto: e.target.value }))}
+                />
+              </Campo>
+              <Campo label="Canal de pago">
+                <Sel value={payFixedForm.metodo} onChange={e => setPayFixedForm(p => ({ ...p, metodo: e.target.value }))}>
+                  <option value="transferencia">Banco / Transferencia</option>
+                  <option value="efectivo">Efectivo</option>
+                  <option value="tarjeta">Tarjeta</option>
+                  <option value="otro">Cheque / Otro</option>
+                </Sel>
+              </Campo>
+            </div>
+
+            <Campo label="N.º Factura / Referencia (opcional)">
+              <Inp
+                value={payFixedForm.referencia}
+                onChange={e => setPayFixedForm(p => ({ ...p, referencia: e.target.value }))}
+                placeholder="Ej. FAC-001-002-000482"
+              />
+            </Campo>
+
+            <Campo label="Foto de factura / comprobante (opcional)">
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <label style={{
+                  display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
+                  padding: "9px 12px", borderRadius: 8, border: `1px dashed ${T.borderHi}`,
+                  background: T.bg0, color: T.whiteOff, fontSize: 12.5, fontWeight: 600, cursor: "pointer"
+                }}>
+                  <Ico k="camera" size={15} />
+                  <span>{payFixedForm.comprobante_img ? "Cambiar foto del comprobante" : "Subir o tomar foto del comprobante"}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: "none" }}
+                    onChange={e => { handlePickVoucherPhoto(e.target.files?.[0], "fixed"); e.target.value = ""; }}
+                  />
+                </label>
+                {payFixedForm.comprobante_img && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.bg2, padding: 8, borderRadius: 8 }}>
+                    <img src={payFixedForm.comprobante_img} alt="Vista previa" style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 6 }} />
+                    <span style={{ fontSize: 12, color: T.green, fontWeight: 600, flex: 1 }}>Comprobante adjunto listo</span>
+                    <Btn variant="secundario" size="sm" onClick={() => setPayFixedForm(p => ({ ...p, comprobante_img: "" }))}>Quitar</Btn>
+                  </div>
+                )}
+              </div>
+            </Campo>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>
+              <input type="checkbox" checked={payFixedForm.descargar_vale} onChange={e => setPayFixedForm(p => ({ ...p, descargar_vale: e.target.checked }))} />
+              Descargar Vale de Egreso en PDF A4 al confirmar
+            </label>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <Btn variant="secundario" onClick={() => setPayFixedItem(null)}>Cancelar</Btn>
+              <Btn onClick={handleConfirmPayFixed} disabled={saving}>{saving ? "Registrando..." : "Confirmar Pago"}</Btn>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* ====================================================================
+          MODAL: REGISTRAR COBRO / APROBAR PAGO DIRECTO (PORTAL & COBROS)
       ==================================================================== */}
       <Modal
         open={Boolean(quickPayItem)}
@@ -2643,7 +3686,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
       </Modal>
 
       {/* ====================================================================
-          MODAL: REGISTRAR MOVIMIENTO MANUAL DE CAJA
+          MODAL: REGISTRAR MOVIMIENTO MANUAL DE CAJA (OPCIÓN 3: FOTO + VALE PDF)
       ==================================================================== */}
       <Modal open={showMovModal} onClose={() => setShowMovModal(false)} title="Registrar Movimiento de Caja">
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -2662,7 +3705,8 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
                     ...p,
                     tipo: opt.id,
                     categoria: opt.cats[0],
-                    metodo: opt.id === "retiro_banco" ? "efectivo" : p.metodo
+                    metodo: opt.id === "retiro_banco" ? "efectivo" : p.metodo,
+                    descargar_vale: opt.id === "egreso" || opt.id === "retiro_banco"
                   }))}
                   style={{
                     padding: "9px 8px",
@@ -2757,7 +3801,7 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
           </Campo>
 
           <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: 12 }}>
-            <Campo label="Cliente / Beneficiario">
+            <Campo label={movForm.tipo === "egreso" ? "Beneficiario / Quien recibe" : "Cliente / Entregado por"}>
               <Inp
                 value={movForm.tercero}
                 onChange={e => setMovForm(p => ({ ...p, tercero: e.target.value }))}
@@ -2772,6 +3816,38 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
               />
             </Campo>
           </div>
+
+          {/* ADJUNTAR FOTO DE COMPROBANTE / FACTURA / PAPELETA */}
+          <Campo label="Foto de factura, voucher o papeleta (opcional)">
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <label style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
+                padding: "9px 12px", borderRadius: 8, border: `1px dashed ${T.borderHi}`,
+                background: T.bg0, color: T.whiteOff, fontSize: 12.5, fontWeight: 600, cursor: "pointer"
+              }}>
+                <Ico k="camera" size={15} />
+                <span>{movForm.comprobante_img ? "Cambiar foto adjunta" : "Subir o tomar foto del comprobante"}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: "none" }}
+                  onChange={e => { handlePickVoucherPhoto(e.target.files?.[0], "mov"); e.target.value = ""; }}
+                />
+              </label>
+              {movForm.comprobante_img && (
+                <div style={{ display: "flex", alignItems: "center", gap: 10, background: T.bg2, padding: 8, borderRadius: 8 }}>
+                  <img src={movForm.comprobante_img} alt="Comprobante" style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 6 }} />
+                  <span style={{ fontSize: 12, color: T.green, fontWeight: 600, flex: 1 }}>Foto guardada para auditoría y Vale PDF</span>
+                  <Btn variant="secundario" size="sm" onClick={() => setMovForm(p => ({ ...p, comprobante_img: "" }))}>Quitar</Btn>
+                </div>
+              )}
+            </div>
+          </Campo>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>
+            <input type="checkbox" checked={movForm.descargar_vale} onChange={e => setMovForm(p => ({ ...p, descargar_vale: e.target.checked }))} />
+            Descargar Vale / Comprobante de Caja en PDF A4 (con firmas y foto)
+          </label>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
             <Btn variant="secundario" onClick={() => setShowMovModal(false)}>Cancelar</Btn>
@@ -2830,10 +3906,16 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
             </div>
           </div>
 
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>
-            <input type="checkbox" checked={autoPdfOnClose} onChange={e => setAutoPdfOnClose(e.target.checked)} />
-            Descargar automáticamente el Acta de Cierre en PDF (A4)
-          </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>
+              <input type="checkbox" checked={autoPdfOnClose} onChange={e => setAutoPdfOnClose(e.target.checked)} />
+              Descargar automáticamente el Acta de Cierre en PDF (A4)
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: T.whiteOff, cursor: "pointer" }}>
+              <input type="checkbox" checked={openWaAfterClose} onChange={e => setOpenWaAfterClose(e.target.checked)} />
+              Enviar resumen de cierre por WhatsApp a Gerencia al confirmar
+            </label>
+          </div>
 
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
             <Btn variant="secundario" onClick={() => setShowCloseConfirm(false)}>Cancelar</Btn>
@@ -2898,8 +3980,11 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
               </div>
             )}
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
               <Btn variant="secundario" onClick={() => setViewSession(null)}>Cerrar</Btn>
+              <Btn variant="secundario" onClick={() => openHistoryWaReport(viewSession)}>
+                <Ico k="phone" size={14} /> WhatsApp
+              </Btn>
               <Btn onClick={() => handleDownloadHistoryPdf(viewSession)}>
                 <Ico k="download" size={14} /> Descargar Acta PDF
               </Btn>
@@ -2916,6 +4001,8 @@ export const Caja = ({ db, guardarEnSupa, eliminarDeSupa, setModulo }) => {
           <div style={{ fontSize: 13, color: T.whiteOff }}>
             {deleteTarget?.kind === "mov"
               ? `¿Deseas eliminar el movimiento "${deleteTarget.item?.concepto}" (${fmtUsd(deleteTarget.item?.monto || 0)})?`
+              : deleteTarget?.kind === "fijo"
+              ? `¿Deseas eliminar el gasto fijo mensual "${deleteTarget.item?.nombre}" (${fmtUsd(deleteTarget.item?.monto || 0)})?`
               : `¿Deseas eliminar permanentemente el registro de cierre ${deleteTarget?.item?.codigo || ""}?`}
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>

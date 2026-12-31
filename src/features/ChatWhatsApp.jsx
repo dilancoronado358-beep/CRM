@@ -10,6 +10,7 @@ import { useIsMobile } from "../hooks/useIsMobile";
 import { DEFAULT_WA_TEMPLATES, renderWaTemplate } from "../utils/waTemplates";
 import { WhatsAppTemplatesManager, WhatsAppTemplatePickerModal, WhatsAppSlashBar } from "../components/WhatsAppTemplatesUI";
 import { WA_CHAT_TAGS, WhatsAppMenuBotPanel, WhatsAppCampaignsPanel } from "./BotCampanasWA";
+import { renderClickableText } from "../utils/linkifyText";
 
 export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setModulo, recargar, cargandoFondo }) {
   const isMobile = useIsMobile(820);
@@ -1794,7 +1795,9 @@ export function ChatWhatsApp({ db, setDb, guardarEnSupa, eliminarDeSupa, t, setM
                                       ) : null}
                                     </div>
                                   )}
-                                  <div style={{ whiteSpace: "pre-wrap" }}>{typeof m.body === 'object' ? JSON.stringify(m.body) : String(m.body || m.text || "")}</div>
+                                  <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                                    {renderClickableText(m.body || m.text || "", { isMe, formatWhatsApp: true })}
+                                  </div>
                                   <div style={{ fontSize: 10, color: isMe ? "rgba(255,255,255,0.68)" : T.whiteDim, display: "flex", justifyContent: "flex-end", marginTop: 4, alignItems: "center", gap: 4 }}>
                                     {(() => {
                                       try {

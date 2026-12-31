@@ -26,6 +26,8 @@ export const T = {
   amberS:     cssVar("amberS"),
   red:        cssVar("red"),
   redS:       cssVar("redS"),
+  link:       cssVar("link"),
+  linkOnMe:   cssVar("linkOnMe"),
   grad:       cssVar("grad"),
 };
 
@@ -46,6 +48,7 @@ export const THEMES = {
     green:"#15803D",greenS:"rgba(21,128,61,.08)",
     amber:"#B45309",amberS:"rgba(180,83,9,.08)",
     red:"#B91C1C",redS:"rgba(185,28,28,.08)",
+    link:"#2563EB",linkOnMe:"#7DD3FC",
     grad:"linear-gradient(135deg,#09090B,#27272A)",
   },
   matte: {
@@ -58,6 +61,7 @@ export const THEMES = {
     green:"#10B981",greenS:"rgba(16,185,129,.12)",
     amber:"#F59E0B",amberS:"rgba(245,158,11,.12)",
     red:"#EF4444",redS:"rgba(239,68,68,.12)",
+    link:"#60A5FA",linkOnMe:"#1D4ED8",
     grad:"linear-gradient(135deg,#737373,#E5E5E5)",
   },
 };
@@ -73,7 +77,7 @@ export function applyTheme(themeId) {
   const resolved = resolveThemeId(themeId);
   const th = THEMES[resolved] || THEMES.light;
   const root = document.documentElement;
-  const keys = ["bg0","bg1","bg2","bg3","bg4","border","borderHi","teal","tealDark","tealSoft","tealGlow","btnText","white","whiteOff","whiteDim","whiteFade","green","greenS","amber","amberS","red","redS","grad"];
+  const keys = ["bg0","bg1","bg2","bg3","bg4","border","borderHi","teal","tealDark","tealSoft","tealGlow","btnText","white","whiteOff","whiteDim","whiteFade","green","greenS","amber","amberS","red","redS","link","linkOnMe","grad"];
   keys.forEach(k => root.style.setProperty(`--${k}`, th[k]));
   root.style.colorScheme = resolved === "matte" ? "dark" : "light";
 }

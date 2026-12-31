@@ -361,3 +361,218 @@ export async function downloadCajaClosePdf({
 
   doc.save(`Cuadre_Caja_${codigo}.pdf`);
 }
+
+const getImageDimensions = (dataUrl) => new Promise((resolve) => {
+  if (!dataUrl || typeof Image === "undefined") return resolve(null);
+  const img = new Image();
+  img.onload = () => resolve({ w: img.naturalWidth || 800, h: img.naturalHeight || 600 });
+  img.onerror = () => resolve(null);
+  img.src = dataUrl;
+});
+
+/**
+ * Genera y descarga el Vale de Egreso / Comprobante Formal de Caja en PDF A4
+ * (incluye foto del comprobante adjunto si existe y líneas de firma).
+ */
+export async function downloadCajaVoucherPdf({ mov, empresa = "Ensing" } = {}) {
+  if (!mov) return;
+  const logo = await loadCorporateLogo();
+
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginX = 16;
+  const contentW = pageW - marginX * 2;
+
+  const emp = cleanText(empresa || "Ensing");
+  const tipo = mov.tipo || "egreso";
+  const docTitle = tipo === "egreso"
+    ? "VALE DE EGRESO DE CAJA"
+    : tipo === "retiro_banco"
+    ? "COMPROBANTE DE DEPÓSITO BANCARIO"
+    : "COMPROBANTE DE INGRESO EN CAJA";
+  const prefix = tipo === "egreso" ? "VE" : tipo === "retiro_banco" ? "DB" : "CI";
+  const code = `${prefix}-${String(mov.rawId || mov.id || "000000").replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase()}`;
+
+  // Banda superior
+  doc.setFillColor(...P.ink);
+  doc.rect(0, 0, pageW, 3.2, "F");
+
+  // Membrete
+  const topY = 13;
+  if (logo?.dataUrl) {
+    const logoH = 11;
+    const logoW = Math.min(42, logoH * (logo.ratio || 3));
+    try { doc.addImage(logo.dataUrl, "PNG", marginX, topY, logoW, logoH, undefined, "FAST"); } catch { /* ignore */ }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...P.ink);
+    doc.text(emp.toUpperCase(), marginX, topY + logoH + 5);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(...P.muted);
+    doc.text("Tesorería y Control de Caja", marginX, topY + logoH + 9);
+  } else {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(16);
+    doc.setTextColor(...P.ink);
+    doc.text(emp.toUpperCase(), marginX, topY + 8);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.2);
+    doc.setTextColor(...P.muted);
+    doc.text("Tesorería y Control de Caja", marginX, topY + 13);
+  }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12.5);
+  doc.setTextColor(...P.ink);
+  doc.text(docTitle, pageW - marginX, topY + 5, { align: "right" });
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...P.inkSoft);
+  doc.text(`N.º ${code}`, pageW - marginX, topY + 10.5, { align: "right" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.2);
+  doc.setTextColor(...P.muted);
+  doc.text(`Fecha: ${cleanText(fmtDateTime(mov.fecha || mov.creado))}`, pageW - marginX, topY + 15.5, { align: "right" });
+
+  let y = 41;
+  doc.setDrawColor(...P.ink);
+  doc.setLineWidth(0.5);
+  doc.line(marginX, y, pageW - marginX, y);
+
+  // Caja de Importe Principal
+  y += 6;
+  doc.setFillColor(...P.surface);
+  doc.setDrawColor(...P.border);
+  doc.setLineWidth(0.35);
+  doc.rect(marginX, y, contentW, 24, "FD");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.6);
+  doc.setTextColor(...P.muted);
+  doc.text(tipo === "egreso" ? "IMPORTE ENTREGADO" : tipo === "retiro_banco" ? "IMPORTE DEPOSITADO AL BANCO" : "IMPORTE RECIBIDO", marginX + 5, y + 6.5);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.setTextColor(...P.ink);
+  doc.text(money(round2(mov.monto)), marginX + 5, y + 17.5);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(7.6);
+  doc.setTextColor(...P.muted);
+  doc.text("CANAL / MÉTODO", pageW - marginX - 5, y + 6.5, { align: "right" });
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10.5);
+  doc.setTextColor(...P.inkSoft);
+  doc.text(
+    tipo === "retiro_banco" ? "Efectivo -> Banco" : (METHOD_META[mov.metodo]?.label || cleanText(mov.metodo || "Efectivo")),
+    pageW - marginX - 5,
+    y + 15.5,
+    { align: "right" }
+  );
+
+  y += 30;
+
+  // Tabla de Detalles del Movimiento
+  autoTable(doc, {
+    startY: y,
+    margin: { left: marginX, right: marginX },
+    head: [["Campo", "Detalle"]],
+    body: [
+      [tipo === "egreso" ? "Beneficiario / Recibe" : tipo === "retiro_banco" ? "Destino / Banco" : "Cliente / Entregado por", cleanText(mov.tercero || "—")],
+      ["Concepto / Motivo", cleanText(mov.concepto || "—")],
+      ["Categoría", cleanText(mov.categoria || mov.origen || "Caja Manual")],
+      ["N.º Referencia / Factura", cleanText(mov.referencia || "Sin referencia")],
+      ["Registrado por", cleanText(mov.usuario || mov.usuario_nombre || "Responsable de Caja")],
+      ["Fecha y hora", cleanText(fmtDateTime(mov.fecha || mov.creado))]
+    ],
+    styles: { font: "helvetica", fontSize: 8.6, cellPadding: 3, textColor: P.inkSoft, lineColor: P.borderSoft, lineWidth: 0.2 },
+    headStyles: { fillColor: P.ink, textColor: [255, 255, 255], fontStyle: "bold", fontSize: 8 },
+    columnStyles: { 0: { cellWidth: 54, fontStyle: "bold", textColor: P.ink } }
+  });
+  y = (doc.lastAutoTable?.finalY || y + 48) + 8;
+
+  // Foto / Comprobante adjunto (si existe)
+  if (mov.comprobante_img && String(mov.comprobante_img).startsWith("data:image/")) {
+    const dims = await getImageDimensions(mov.comprobante_img);
+    const maxW = contentW - 10;
+    const maxH = 82;
+    let drawW = maxW;
+    let drawH = 60;
+    if (dims && dims.w > 0 && dims.h > 0) {
+      const ratio = dims.w / dims.h;
+      drawW = Math.min(maxW, maxH * ratio);
+      drawH = drawW / ratio;
+      if (drawH > maxH) {
+        drawH = maxH;
+        drawW = drawH * ratio;
+      }
+    }
+
+    if (y + drawH + 20 > pageH - 44) {
+      doc.addPage();
+      doc.setFillColor(...P.ink);
+      doc.rect(0, 0, pageW, 2.2, "F");
+      y = 16;
+    }
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.2);
+    doc.setTextColor(...P.ink);
+    doc.text("RESPALDO FOTOGRÁFICO DEL COMPROBANTE", marginX, y);
+    y += 3.5;
+
+    doc.setFillColor(...P.surface);
+    doc.setDrawColor(...P.borderSoft);
+    doc.rect(marginX, y, contentW, drawH + 8, "FD");
+    const fmt = String(mov.comprobante_img).includes("image/png") ? "PNG" : "JPEG";
+    const imgX = marginX + (contentW - drawW) / 2;
+    try {
+      doc.addImage(mov.comprobante_img, fmt, imgX, y + 4, drawW, drawH, undefined, "FAST");
+    } catch { /* ignore bad image */ }
+    y += drawH + 14;
+  }
+
+  // Firmas formales
+  if (y + 38 > pageH - 18) {
+    doc.addPage();
+    doc.setFillColor(...P.ink);
+    doc.rect(0, 0, pageW, 2.2, "F");
+    y = 20;
+  }
+
+  const boxW = (contentW - 12) / 2;
+  doc.setDrawColor(...P.muted);
+  doc.setLineWidth(0.35);
+  doc.line(marginX + 6, y + 20, marginX + boxW - 6, y + 20);
+  doc.line(marginX + boxW + 18, y + 20, marginX + contentW - 6, y + 20);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(...P.ink);
+  doc.text(tipo === "egreso" ? "ENTREGADO POR (CAJA)" : "RESPONSABLE DE CAJA", marginX + boxW / 2, y + 25, { align: "center" });
+  doc.text(tipo === "egreso" ? "RECIBIDO CONFORME (FIRMA / C.I.)" : "VERIFICACIÓN / SUPERVISIÓN", marginX + boxW + 12 + boxW / 2, y + 25, { align: "center" });
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(7.6);
+  doc.setTextColor(...P.muted);
+  doc.text(cleanText(mov.usuario || mov.usuario_nombre || emp), marginX + boxW / 2, y + 29.5, { align: "center" });
+  doc.text(cleanText(mov.tercero || emp.toUpperCase()), marginX + boxW + 12 + boxW / 2, y + 29.5, { align: "center" });
+
+  // Pie de página
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(...P.borderSoft);
+    doc.setLineWidth(0.25);
+    doc.line(marginX, pageH - 13, pageW - marginX, pageH - 13);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(...P.muted);
+    doc.text(`${emp} · ${docTitle} ${code}`, marginX, pageH - 8.5);
+    doc.text(`Página ${p} de ${totalPages}`, pageW - marginX, pageH - 8.5, { align: "right" });
+  }
+
+  doc.save(`Vale_Caja_${code}.pdf`);
+}

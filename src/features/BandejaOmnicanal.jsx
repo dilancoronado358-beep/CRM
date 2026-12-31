@@ -7,6 +7,7 @@ import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { sendCrmEmail } from "../utils/emailSender";
 import { DEFAULT_BANK_DETAILS, buildCobroLink } from "./CobroPublico";
 import { useIsMobile } from "../hooks/useIsMobile";
+import { renderClickableText } from "../utils/linkifyText";
 
 const normPhone = (p) => String(p || "").replace(/@.*/, "").replace(/\D/g, "").slice(-9);
 const normEmail = (e) => {
@@ -640,7 +641,9 @@ export const BandejaOmnicanal = ({ db, setDb, guardarEnSupa, setModulo, setFocus
                       {m.subject && (
                         <div style={{ fontSize: 11, fontWeight: 800, opacity: 0.8, marginBottom: 3 }}>{m.subject}</div>
                       )}
-                      <div style={{ fontSize: 12.5, lineHeight: 1.45, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{m.text}</div>
+                      <div style={{ fontSize: 12.5, lineHeight: 1.45, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                        {renderClickableText(m.text, { isMe: Boolean(m.fromMe), formatWhatsApp: activeThread.canal === "whatsapp" })}
+                      </div>
                       <div style={{ fontSize: 10, opacity: 0.65, textAlign: "right", marginTop: 4 }}>{fmtShortTime(m.ts)}</div>
                     </div>
                   </div>

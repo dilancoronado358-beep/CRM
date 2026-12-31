@@ -41,7 +41,7 @@ const LANDING_PACKED_TABLES = new Set([
   "wa_bot_config", "wa_campanas", "encuestas_nps",
   "proyectos_entrega", "enlaces_cobro", "web_widgets",
   "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes",
-  "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "audit_logs", "papelera"
+  "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "caja_gastos_fijos", "audit_logs", "papelera"
 ]);
 
 const STATE_PRESERVE_TABLES = new Set([
@@ -392,6 +392,18 @@ const prepareSupabaseWrite = (tabla, registro, activeOrgId) => {
       config: { __type: "caja_mov", __org_id: p.org_id || activeOrgId, ...p }
     });
     dbPayload = isBatch ? payload.map(pack) : pack(payload);
+  } else if (tabla === "caja_gastos_fijos") {
+    targetTable = "landing_pages";
+    const pack = (p) => ({
+      id: p.id,
+      org_id: p.org_id || activeOrgId,
+      slug: `caja-gf-${p.id}`,
+      nombre: p.nombre || "Gasto Fijo",
+      activa: p.activo !== false,
+      contenido: { monto: p.monto || 0, dia_vencimiento: p.dia_vencimiento || 1 },
+      config: { __type: "caja_fixed_exp", __org_id: p.org_id || activeOrgId, ...p }
+    });
+    dbPayload = isBatch ? payload.map(pack) : pack(payload);
   } else if (tabla === "audit_logs") {
     targetTable = "landing_pages";
     const pack = (p) => ({
@@ -527,7 +539,7 @@ const ALL_SYNC_TABLES = new Set([
   "wa_bot_config", "wa_campanas", "encuestas_nps",
   "proyectos_entrega", "enlaces_cobro", "web_widgets",
   "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes",
-  "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "audit_logs", "papelera",
+  "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "caja_gastos_fijos", "audit_logs", "papelera",
   "team_chat_rooms", "team_chat_messages"
 ]);
 
@@ -789,6 +801,16 @@ const unpackLandingRow = (row) => {
   if (cfg.__type === "caja_mov") {
     return {
       table: "caja_movimientos",
+      record: {
+        ...cfg,
+        id: row.id,
+        org_id: row.org_id || cfg.org_id || cfg.__org_id
+      }
+    };
+  }
+  if (cfg.__type === "caja_fixed_exp") {
+    return {
+      table: "caja_gastos_fijos",
       record: {
         ...cfg,
         id: row.id,
@@ -1536,6 +1558,7 @@ export function useSupaState() {
           const publicCatalogs = [];
           const cajaSesiones = [];
           const cajaMovs = [];
+          const cajaGastosFijos = [];
           const auditBuckets = [];
           const trashItems = [];
           const tRooms = hasDedicatedTeamRooms ? [...estadoFondo.team_chat_rooms] : [];
@@ -1590,6 +1613,8 @@ export function useSupaState() {
               if (!cajaSesiones.find(cs => cs.id === unpacked.id)) cajaSesiones.push(unpacked);
             } else if (targetT === "caja_movimientos") {
               if (!cajaMovs.find(cm => cm.id === unpacked.id)) cajaMovs.push(unpacked);
+            } else if (targetT === "caja_gastos_fijos") {
+              if (!cajaGastosFijos.find(gf => gf.id === unpacked.id)) cajaGastosFijos.push(unpacked);
             } else if (targetT === "audit_logs") {
               if (!auditBuckets.find(ab => ab.id === unpacked.id)) auditBuckets.push(unpacked);
             } else if (targetT === "papelera") {
@@ -1628,6 +1653,7 @@ export function useSupaState() {
           estadoFondo.catalogos_publicos = publicCatalogs;
           estadoFondo.caja_sesiones = cajaSesiones;
           estadoFondo.caja_movimientos = cajaMovs;
+          estadoFondo.caja_gastos_fijos = cajaGastosFijos;
           estadoFondo.audit_logs = auditBuckets;
           estadoFondo.papelera = trashItems;
           let fallbackTeamRooms = [];
@@ -1709,7 +1735,7 @@ export function useSupaState() {
             const cacheData = (prevCache._org_id && String(prevCache._org_id).toLowerCase() === String(oi).toLowerCase()) ? { ...prevCache } : {};
             cacheData._org_id = oi;
             cacheData._user_id = userId || nuevoEstado.usuario?.id || null;
-            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "audit_logs", "papelera", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
+            [...TABLAS_CRITICAS, ...TABLAS_FONDO, "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "caja_gastos_fijos", "audit_logs", "papelera", "team_chat_rooms", "team_chat_messages"].forEach(t => { if (nuevoEstado[t]) cacheData[t] = nuevoEstado[t]; });
             sessionStorage.setItem("crm_db_cache", JSON.stringify(cacheData));
           } catch (e) { }
           scheduleSnapshotSave(oi, userId || nuevoEstado.usuario?.id, nuevoEstado);
@@ -2166,7 +2192,7 @@ export function useSupaState() {
 
         if (eventType === 'DELETE' && old?.id) {
           if (table === "landing_pages") {
-            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "audit_logs", "papelera", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
+            ["landing_pages", "formularios_publicos", "automatizaciones", "finanzas_gastos", "whatsapp_plantillas", "cotizaciones", "scheduled_messages", "booking_links", "client_portals", "cobros_recurrentes", "wa_bot_config", "wa_campanas", "encuestas_nps", "proyectos_entrega", "enlaces_cobro", "web_widgets", "planes_pago", "tickets_soporte", "contratos_legales", "activos_clientes", "ordenes_trabajo", "tarjetas_digitales", "catalogos_publicos", "caja_sesiones", "caja_movimientos", "caja_gastos_fijos", "audit_logs", "papelera", "team_chat_rooms", "team_chat_messages"].forEach(vt => {
               applyRemoteDbChange({ action: "delete", table: vt, id: old.id });
             });
             return;

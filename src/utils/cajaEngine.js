@@ -308,6 +308,8 @@ export function buildAutomaticCashReconciliation(db, options = {}) {
       tercero: m.tercero || m.categoria || "Caja",
       referencia: m.referencia || "",
       categoria: m.categoria || "",
+      comprobante_img: m.comprobante_img || "",
+      gasto_fijo_id: m.gasto_fijo_id || null,
       monto,
       fecha: m.fecha || m.creado,
       usuario: m.usuario_nombre || "Cajero"
@@ -752,4 +754,200 @@ export function evaluateCashVariance({
     difTotal,
     estado
   };
+}
+
+const MONTH_NAMES_ES = [
+  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+];
+
+/**
+ * Calcula el Punto de Equilibrio Mensual y estado de Gastos Fijos del mes (sin doble conteo).
+ */
+export function evaluateMonthlyBreakEven(db, targetYmOverride = "", todayYmdOverride = "") {
+  const todayYmd = todayYmdOverride || toLocalYmd(new Date());
+  const ym = /^\d{4}-\d{2}$/.test(targetYmOverride) ? targetYmOverride : todayYmd.slice(0, 7);
+  const [yrStr, moStr] = ym.split("-");
+  const yr = Number(yrStr) || new Date().getFullYear();
+  const mo = Number(moStr) || (new Date().getMonth() + 1);
+  const lastDayOfMonth = new Date(yr, mo, 0).getDate();
+  const desdeYmd = `${ym}-01`;
+  const hastaYmd = `${ym}-${String(lastDayOfMonth).padStart(2, "0")}`;
+  const mesLabel = `${MONTH_NAMES_ES[(mo - 1) % 12] || moStr} ${yr}`;
+
+  const todayDate = new Date(todayYmd + "T00:00:00");
+
+  const rawFixed = (db?.caja_gastos_fijos || []).filter(g => g && g.activo !== false);
+  const fixedItems = rawFixed.map(g => {
+    const monto = round2(g.monto);
+    const dia = Math.max(1, Math.min(lastDayOfMonth, Math.floor(Number(g.dia_vencimiento) || 1)));
+    const dueYmd = `${ym}-${String(dia).padStart(2, "0")}`;
+    const pagoInfo = (g.pagos_meses && typeof g.pagos_meses === "object") ? g.pagos_meses[ym] || null : null;
+    const pagadoMes = Boolean(pagoInfo?.pagado);
+    const dueDate = new Date(dueYmd + "T00:00:00");
+    const diasRestantes = Math.round((dueDate.getTime() - todayDate.getTime()) / 86400000);
+
+    let estadoMes = "pendiente";
+    if (pagadoMes) estadoMes = "pagado";
+    else if (diasRestantes < 0) estadoMes = "vencido";
+    else if (diasRestantes <= 5) estadoMes = "por_vencer";
+
+    return {
+      ...g,
+      monto,
+      dia_vencimiento: dia,
+      dueYmd,
+      diasRestantes,
+      pagadoMes,
+      pagoInfo,
+      estadoMes
+    };
+  }).sort((a, b) => a.dia_vencimiento - b.dia_vencimiento);
+
+  let totalGastosFijosMes = 0;
+  let fijosPagadosMes = 0;
+  let fijosPendientesMes = 0;
+  let fijosPagadosCount = 0;
+  let fijosPendientesCount = 0;
+
+  for (const f of fixedItems) {
+    totalGastosFijosMes = round2(totalGastosFijosMes + f.monto);
+    if (f.pagadoMes) {
+      fijosPagadosMes = round2(fijosPagadosMes + f.monto);
+      fijosPagadosCount += 1;
+    } else {
+      fijosPendientesMes = round2(fijosPendientesMes + f.monto);
+      fijosPendientesCount += 1;
+    }
+  }
+
+  // Reconciliación real del mes objetivo para ingresos cobrados y gastos variables (excluyendo pagos de gastos fijos ya incluidos arriba)
+  const monthRec = buildAutomaticCashReconciliation(db, { desdeYmd, hastaYmd });
+  const ingresosMesActual = round2(monthRec.totalIngresos);
+
+  let gastosVariablesMes = 0;
+  for (const mv of monthRec.movimientos) {
+    if (mv.tipo !== "egreso") continue;
+    if (mv.gasto_fijo_id) continue; // Ya contabilizado en totalGastosFijosMes (cero doble conteo)
+    gastosVariablesMes = round2(gastosVariablesMes + round2(mv.monto));
+  }
+
+  const puntoEquilibrioMes = round2(totalGastosFijosMes + gastosVariablesMes);
+  const faltanteEquilibrio = puntoEquilibrioMes > 0
+    ? round2(Math.max(0, puntoEquilibrioMes - ingresosMesActual))
+    : 0;
+  const utilidadLimpiaMes = round2(ingresosMesActual - puntoEquilibrioMes);
+  const pctEquilibrioReal = puntoEquilibrioMes > 0
+    ? round2((ingresosMesActual / puntoEquilibrioMes) * 100)
+    : (ingresosMesActual > 0 ? 100 : 0);
+  const pctEquilibrio = Math.min(100, Math.max(0, pctEquilibrioReal));
+  const cubierto = puntoEquilibrioMes > 0 && ingresosMesActual >= puntoEquilibrioMes;
+  const alertasVencimiento = fixedItems.filter(f => !f.pagadoMes && (f.estadoMes === "vencido" || f.estadoMes === "por_vencer"));
+
+  return {
+    ym,
+    mesLabel,
+    desdeYmd,
+    hastaYmd,
+    fixedItems,
+    totalGastosFijosMes,
+    fijosPagadosMes,
+    fijosPendientesMes,
+    fijosPagadosCount,
+    fijosPendientesCount,
+    gastosVariablesMes,
+    puntoEquilibrioMes,
+    ingresosMesActual,
+    faltanteEquilibrio,
+    utilidadLimpiaMes,
+    pctEquilibrio,
+    pctEquilibrioReal,
+    cubierto,
+    alertasVencimiento
+  };
+}
+
+/**
+ * Construye el texto ejecutivo del Reporte de Cierre de Caja listo para enviar por WhatsApp a Gerencia.
+ */
+export function buildWhatsAppCloseReportText({
+  empresa = "Ensing",
+  codigo = "",
+  periodoLabel = "",
+  responsable = "",
+  reconciliation,
+  variance,
+  portfolio = null,
+  breakEven = null,
+  observaciones = ""
+} = {}) {
+  const fmt = (n) => `USD ${round2(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fmtSigned = (n) => {
+    const v = round2(n);
+    if (Math.abs(v) < 0.005) return "USD 0.00";
+    return `${v > 0 ? "+" : "-"}${fmt(Math.abs(v))}`;
+  };
+
+  const dif = round2(variance?.difTotal ?? 0);
+  const estadoTxt = Math.abs(dif) < 0.005
+    ? "CUADRE EXACTO (USD 0.00)"
+    : dif > 0
+    ? `SOBRANTE (${fmtSigned(dif)})`
+    : `FALTANTE (${fmtSigned(dif)})`;
+
+  const lines = [
+    `*REPORTE DE CAJA — ${String(empresa || "Ensing").toUpperCase()}*`,
+    codigo ? `Ref: ${codigo}` : null,
+    periodoLabel ? `Periodo: ${periodoLabel}` : null,
+    responsable ? `Responsable: ${responsable}` : null,
+    "",
+    "*RESUMEN DE CUADRE*",
+    `- Saldo inicial: ${fmt(reconciliation?.saldoInicialTotal || 0)}`,
+    `- Ingresos: ${fmt(reconciliation?.totalIngresos || 0)}`,
+    `- Egresos: ${fmt(reconciliation?.totalEgresos || 0)}`,
+    `- Esperado sistema: ${fmt(variance?.esperadoTotal ?? reconciliation?.esperadoTotal ?? 0)}`,
+    `- Contado real: ${fmt(variance?.contadoTotal ?? 0)}`,
+    `- *Estado: ${estadoTxt}*`
+  ].filter(v => v !== null);
+
+  if (reconciliation?.byMethod) {
+    lines.push(
+      "",
+      "*DESGLOSE POR CANAL*",
+      `- Efectivo: ${fmt(variance?.contadoEfectivo ?? reconciliation.byMethod.efectivo?.esperado ?? 0)}`,
+      `- Banco / Transf.: ${fmt(variance?.contadoTransferencia ?? reconciliation.byMethod.transferencia?.esperado ?? 0)}`,
+      `- Tarjetas (POS): ${fmt(variance?.contadoTarjeta ?? reconciliation.byMethod.tarjeta?.esperado ?? 0)}`,
+      `- Otros: ${fmt(variance?.contadoOtro ?? reconciliation.byMethod.otro?.esperado ?? 0)}`
+    );
+  }
+
+  if (portfolio && (portfolio.cuotasTotalesCount > 0 || portfolio.totalCuotasYVentas > 0)) {
+    lines.push(
+      "",
+      "*PORTAL & COBROS (CUOTAS Y GANANCIAS)*",
+      `- Total con todas las cuotas: ${fmt(portfolio.totalCuotasYVentas)}`,
+      `- Ya cobrado (${portfolio.porcentajeCobrado}%): ${fmt(portfolio.totalCobrado)}`,
+      `- Pendiente por cobrar: ${fmt(portfolio.totalPorCobrar)}`,
+      `- Ganancia neta actual: ${fmt(portfolio.gananciaNetaActual)}`,
+      `- Ganancia neta proyectada: ${fmt(portfolio.gananciaNetaProyectada)}`
+    );
+  }
+
+  if (breakEven && breakEven.puntoEquilibrioMes > 0) {
+    lines.push(
+      "",
+      `*PUNTO DE EQUILIBRIO (${breakEven.mesLabel.toUpperCase()})*`,
+      `- Meta mensual (fijos + variables): ${fmt(breakEven.puntoEquilibrioMes)}`,
+      `- Recaudado del mes: ${fmt(breakEven.ingresosMesActual)} (${breakEven.pctEquilibrioReal}%)`,
+      breakEven.cubierto
+        ? `- Utilidad limpia sobre equilibrio: *${fmtSigned(breakEven.utilidadLimpiaMes)}*`
+        : `- Falta para cubrir equilibrio: ${fmt(breakEven.faltanteEquilibrio)}`
+    );
+  }
+
+  if (observaciones && String(observaciones).trim()) {
+    lines.push("", `*Observaciones:* ${String(observaciones).trim()}`);
+  }
+
+  return lines.join("\n");
 }

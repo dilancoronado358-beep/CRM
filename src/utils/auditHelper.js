@@ -25,6 +25,7 @@ export const AUDIT_TABLE_META = {
   finanzas_gastos: { label: "Finanzas / Gastos", recoverable: true },
   caja_sesiones: { label: "Caja (Cierres)", recoverable: true },
   caja_movimientos: { label: "Caja (Movimientos)", recoverable: true },
+  caja_gastos_fijos: { label: "Caja (Gastos Fijos)", recoverable: true },
   notas: { label: "Notas Internas", recoverable: true },
   booking_links: { label: "Agenda de Citas", recoverable: true },
   encuestas_nps: { label: "Encuestas & Reseñas", recoverable: true },

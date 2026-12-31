@@ -7,6 +7,7 @@ import { getApiUrl } from "../utils";
 import { sileo as toast } from "../utils/sileo";
 import { getAccessibleWhatsAppAccounts } from "../utils/whatsappAccess";
 import { WhatsAppTemplatePickerModal, WhatsAppSlashBar } from "../components/WhatsAppTemplatesUI";
+import { renderClickableText } from "../utils/linkifyText";
 
 export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo }) {
   const WA_SERVER_URL = getApiUrl(db);
@@ -659,7 +660,9 @@ export function WhatsAppHistoryLead({ telefono, nombre, dealId, db, setModulo })
                 )}
 
                 {m.body && !(isDoc && m.body === m.fileName) && (
-                  <div style={{ whiteSpace: "pre-wrap", padding: isImg || isVid ? "5px 6px 2px" : 0 }}>{m.body}</div>
+                  <div style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", padding: isImg || isVid ? "5px 6px 2px" : 0 }}>
+                    {renderClickableText(m.body, { isMe, formatWhatsApp: true })}
+                  </div>
                 )}
                 {!m.body && !m.mediaData && m.hasMedia && (
                   <div style={{ fontSize: 11.5, opacity: 0.75 }}>📎 Archivo multimedia</div>
